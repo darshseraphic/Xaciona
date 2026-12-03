@@ -1,4 +1,4 @@
-# Xaciona (MVP) 
+# Xaciona (MVP)
 
 Private chat for an office network. One computer runs the server; everyone else opens it in a browser.
 No internet needed, nothing is sent to any outside service, and no fonts, scripts or images load from the web.
@@ -6,7 +6,8 @@ No internet needed, nothing is sent to any outside service, and no fonts, script
 ## What's in this MVP
 
 - Sign-in with username and password (passwords stored with Argon2, locked for a minute after 5 wrong tries)
-- Channels, announcement channels (only group admins can post), and direct messages
+- Two-step sign-up with a required 20-character display name, unique username, optional 30-character bio, and an optional profile picture (up to 30 MB, with an interactive circular cropper)
+- Channels, announcement channels (only group admins can post), and direct messages; sender names appear in group chats but stay hidden above messages in one-to-one chats; profile pictures stay visible beside each message in both, with the other participant's picture also shown in DM lists and headers
 - Roles per group: **admin**, **member**, **read only**. Server admins create people and groups
 - Live messages over WebSocket, with history kept on the server so people who were offline catch up
 - File sharing in 8 MB pieces that **resume** after a dropped connection. Drag and drop, images preview inline, and a quick picker for files, pictures, documents, music, and folders
@@ -91,7 +92,7 @@ until they add themselves.
 ## Tests
 
 `pip install -r requirements-dev.txt`, then `python -m pytest tests`. They cover login, lockout, roles, announcement
-rules, live chat, resumable upload and download, direct messages, deactivation and cross-site request blocking.
+rules, live chat, resumable upload and download, direct messages, profile registration and avatars, deactivation and cross-site request blocking.
 
 ## Layout
 
@@ -106,4 +107,3 @@ app/security.py   password and token hashing
 app/static/       the web app (HTML, CSS, JavaScript)
 tests/            automated tests
 ```
-<center><b>UNDER DEVELOPMENT</b></center>

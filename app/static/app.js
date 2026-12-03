@@ -192,10 +192,50 @@ function dayLabel(ts) {
   if (dayKey(ts) === dayKey(now - 86400)) return "Yesterday";
   return new Date(ts * 1000).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
 }
-function avatar(name, id) {
+// Avatar images use the authenticated fetch path rather than relying on a bare <img>
+// request. This is important for DMs: avatar resources are session-protected, and
+// an explicit same-origin fetch guarantees the session cookie is sent on every view.
+const avatarObjectUrls = new Map();
+const avatarFetches = new Map();
+async function loadAvatarObjectUrl(imageUrl) {
+  if (avatarObjectUrls.has(imageUrl)) return avatarObjectUrls.get(imageUrl);
+  if (avatarFetches.has(imageUrl)) return avatarFetches.get(imageUrl);
+  const pending = (async () => {
+    const response = await fetch(imageUrl, {
+      method: "GET", credentials: "same-origin", cache: "no-store",
+      headers: { Accept: "image/avif,image/webp,image/png,image/jpeg,image/gif" },
+    });
+    if (!response.ok) throw new Error(`Avatar request failed (${response.status})`);
+    const blob = await response.blob();
+    if (!blob.type.startsWith("image/")) throw new Error("Avatar response was not an image");
+    const objectUrl = URL.createObjectURL(blob);
+    avatarObjectUrls.set(imageUrl, objectUrl);
+    return objectUrl;
+  })().finally(() => avatarFetches.delete(imageUrl));
+  avatarFetches.set(imageUrl, pending);
+  return pending;
+}
+
+function clearAvatarImageCache() {
+  for (const url of avatarObjectUrls.values()) URL.revokeObjectURL(url);
+  avatarObjectUrls.clear();
+  avatarFetches.clear();
+}
+
+function avatar(name, id, imageUrl = null, bio = "") {
   const initials = name.trim().split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "?";
   const a = h("span", { class: "avatar", "aria-hidden": "true" }, initials);
   a.style.setProperty("--avatar-tone", `${91 - (Math.abs(Number(id) || 0) % 4) * 5}%`);
+  a.title = bio ? `${name} — ${bio}` : name;
+  if (imageUrl) {
+    const img = h("img", { alt: "", decoding: "async", draggable: "false" });
+    img.addEventListener("load", () => a.classList.add("has-image"), { once: true });
+    img.addEventListener("error", () => { img.remove(); a.classList.remove("has-image"); }, { once: true });
+    a.append(img);
+    loadAvatarObjectUrl(imageUrl)
+      .then((objectUrl) => { img.src = objectUrl; })
+      .catch(() => { img.remove(); a.classList.remove("has-image"); });
+  }
   return a;
 }
 const activeGroup = () => state.groups.find((g) => g.id === state.activeId) || null;
@@ -232,6 +272,155 @@ function askText(title, label, { password = false, confirmLabel = "Save" } = {})
   });
 }
 
+
+/* Native, dependency-free circular profile-picture cropper. The chosen crop is
+   previewed locally immediately and saved with the account when sign-up completes. */
+async function cropProfilePicture(file) {
+  const objectUrl = URL.createObjectURL(file);
+  const source = new Image();
+  try {
+    source.src = objectUrl;
+    if (source.decode) await source.decode();
+    else await new Promise((resolve, reject) => {
+      source.onload = resolve;
+      source.onerror = () => reject(new Error("Could not open that picture"));
+    });
+  } catch {
+    URL.revokeObjectURL(objectUrl);
+    throw new Error("Could not open that picture");
+  }
+
+  return new Promise((resolve) => {
+    const dlg = h("dialog", { class: "avatar-crop-dialog", "aria-label": "Crop profile picture" });
+    const title = h("h2", {}, "Adjust profile picture");
+    const closeButton = h("button", { class: "icon-btn", type: "button", title: "Close cropper", "aria-label": "Close cropper" }, icon("close"));
+    const header = h("header", {}, title, closeButton);
+    const stage = h("div", { class: "avatar-crop-stage", role: "img", "aria-label": "Circular crop preview. Drag the picture to reposition it." });
+    const cropImage = h("img", { alt: "", draggable: "false" });
+    cropImage.src = objectUrl;
+    stage.append(cropImage);
+    const hint = h("p", { class: "avatar-crop-hint" }, "Drag to choose the visible area");
+    const zoomLabel = h("label", { class: "avatar-crop-zoom" }, h("span", {}, "Zoom"));
+    const zoom = h("input", { type: "range", min: "100", max: "300", value: "100", step: "1", "aria-label": "Zoom profile picture" });
+    const zoomValue = h("span", { class: "avatar-crop-zoom-value" }, "100%");
+    zoomLabel.append(zoom, zoomValue);
+    const cancel = h("button", { class: "btn small", type: "button" }, "Cancel");
+    const usePhoto = h("button", { class: "btn primary small", type: "button" }, "Use photo");
+    const actions = h("div", { class: "dlg-actions avatar-crop-actions" }, cancel, usePhoto);
+    dlg.append(header, h("div", { class: "avatar-crop-body" }, stage, hint, zoomLabel, actions));
+    document.body.append(dlg);
+
+    let stageSize = 0;
+    let baseScale = 1;
+    let scale = 1;
+    let left = 0;
+    let top = 0;
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+    let result = null;
+    let settled = false;
+
+    const clampPosition = () => {
+      const width = source.naturalWidth * scale;
+      const height = source.naturalHeight * scale;
+      left = Math.min(0, Math.max(stageSize - width, left));
+      top = Math.min(0, Math.max(stageSize - height, top));
+    };
+    const paint = () => {
+      cropImage.style.width = `${source.naturalWidth * scale}px`;
+      cropImage.style.height = `${source.naturalHeight * scale}px`;
+      cropImage.style.left = `${left}px`;
+      cropImage.style.top = `${top}px`;
+    };
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(objectUrl);
+      dlg.remove();
+      resolve(value);
+    };
+    const close = () => { result = null; if (dlg.open) dlg.close(); else finish(null); };
+
+    dlg.addEventListener("close", () => finish(result));
+    dlg.addEventListener("click", (event) => { if (event.target === dlg) close(); });
+    dlg.addEventListener("cancel", () => { result = null; });
+    closeButton.addEventListener("click", close);
+    cancel.addEventListener("click", close);
+
+    const initialize = () => {
+      stageSize = stage.clientWidth;
+      baseScale = Math.max(stageSize / source.naturalWidth, stageSize / source.naturalHeight);
+      scale = baseScale;
+      left = (stageSize - source.naturalWidth * scale) / 2;
+      top = (stageSize - source.naturalHeight * scale) / 2;
+      clampPosition();
+      paint();
+    };
+    requestAnimationFrame(initialize);
+
+    stage.addEventListener("pointerdown", (event) => {
+      dragging = true;
+      lastX = event.clientX;
+      lastY = event.clientY;
+      stage.setPointerCapture?.(event.pointerId);
+    });
+    stage.addEventListener("pointermove", (event) => {
+      if (!dragging) return;
+      left += event.clientX - lastX;
+      top += event.clientY - lastY;
+      lastX = event.clientX;
+      lastY = event.clientY;
+      clampPosition();
+      paint();
+    });
+    const stopDragging = () => { dragging = false; };
+    stage.addEventListener("pointerup", stopDragging);
+    stage.addEventListener("pointercancel", stopDragging);
+    stage.addEventListener("lostpointercapture", stopDragging);
+
+    zoom.addEventListener("input", () => {
+      const factor = Number(zoom.value) / 100;
+      const focusX = (stageSize / 2 - left) / scale;
+      const focusY = (stageSize / 2 - top) / scale;
+      scale = baseScale * factor;
+      left = stageSize / 2 - focusX * scale;
+      top = stageSize / 2 - focusY * scale;
+      clampPosition();
+      paint();
+      zoomValue.textContent = `${zoom.value}%`;
+    });
+
+    usePhoto.addEventListener("click", () => {
+      try {
+        const cropX = (0 - left) / scale;
+        const cropY = (0 - top) / scale;
+        const cropSide = stageSize / scale;
+        const canvas = document.createElement("canvas");
+        canvas.width = 512;
+        canvas.height = 512;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Your browser could not crop this picture");
+        context.clearRect(0, 0, 512, 512);
+        context.save();
+        context.beginPath();
+        context.arc(256, 256, 256, 0, Math.PI * 2);
+        context.clip();
+        context.drawImage(source, cropX, cropY, cropSide, cropSide, 0, 0, 512, 512);
+        context.restore();
+        const webp = canvas.toDataURL("image/webp", 0.92);
+        result = webp.startsWith("data:image/webp,") ? webp : canvas.toDataURL("image/png");
+        dlg.close();
+      } catch (error) {
+        hint.textContent = error.message || "Could not crop that picture";
+        hint.classList.add("error");
+      }
+    });
+
+    dlg.showModal();
+  });
+}
+
 /* ---------------------------------------------------------------- sign in */
 async function boot() {
   try {
@@ -246,42 +435,133 @@ async function boot() {
 function renderAuth() {
   document.title = "Log into Xaciona";
   let mode = "login";
+  let signupStage = "credentials";
+  let credentials = { username: "", password: "", confirm: "" };
+  let avatarData = "";
   const card = h("section", { class: "auth-card" });
+
+  const makePasswordControl = (input, label) => h("label", { class: "field password-field" },
+    h("span", {}, label),
+    h("span", { class: "password-control" }, input,
+      h("button", { class: "icon-btn password-eye", type: "button", title: "Show password", "aria-label": "Show password", onclick: (e) => {
+        const visible = input.type === "password";
+        input.type = visible ? "text" : "password";
+        e.currentTarget.setAttribute("aria-label", visible ? "Hide password" : "Show password");
+        e.currentTarget.title = visible ? "Hide password" : "Show password";
+      } }, icon("eye"))));
+
   const render = () => {
-    const signup = mode === "signup";
-    const err = h("p", { class: "error", role: "alert" });
-    const username = h("input", { type: "text", autocomplete: "username", required: true, autocapitalize: "off", spellcheck: "false", minlength: "3", maxlength: "32" });
-    const password = h("input", { type: "password", autocomplete: signup ? "new-password" : "current-password", required: true });
-    const confirm = signup ? h("input", { type: "password", autocomplete: "new-password", required: true }) : null;
-    const submit = h("button", { class: "btn primary", type: "submit" }, signup ? "Sign up" : "Login");
-    const form = h("form", { onsubmit: async (e) => {
-      e.preventDefault(); err.textContent = ""; submit.disabled = true;
-      try {
-        state.user = await api(signup ? "/api/signup" : "/api/login", {
-          method: "POST", quiet401: true,
-          json: signup
-            ? { username: username.value, password: password.value, confirm_password: confirm.value }
-            : { username: username.value, password: password.value },
-        });
-        await startApp();
-      } catch (ex) { err.textContent = ex.message; submit.disabled = false; }
-    } },
-      h("label", { class: "field" }, h("span", {}, "Username"), username),
-      h("label", { class: "field" }, h("span", {}, signup ? "Set Password" : "Password"), password),
-      signup && h("label", { class: "field password-field" }, h("span", {}, "Confirm Password"),
-        h("span", { class: "password-control" }, confirm,
-          h("button", { class: "icon-btn password-eye", type: "button", title: "Show password", "aria-label": "Show password", onclick: (e) => {
-            const visible = confirm.type === "password"; confirm.type = visible ? "text" : "password";
-            e.currentTarget.setAttribute("aria-label", visible ? "Hide password" : "Show password");
-            e.currentTarget.title = visible ? "Hide password" : "Show password";
-          } }, icon("eye")))),
-      err, submit);
+    const login = mode === "login";
+    const profileStage = !login && signupStage === "profile";
+    const err = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+    let form;
+
+    if (login) {
+      const username = h("input", { type: "text", autocomplete: "username", required: true, autocapitalize: "off", spellcheck: "false", minlength: "3", maxlength: "32" });
+      const password = h("input", { type: "password", autocomplete: "current-password", required: true });
+      const submit = h("button", { class: "btn primary", type: "submit" }, "Login");
+      form = h("form", { onsubmit: async (e) => {
+        e.preventDefault(); err.textContent = ""; submit.disabled = true;
+        try {
+          state.user = await api("/api/login", { method: "POST", quiet401: true, json: { username: username.value.trim(), password: password.value } });
+          await startApp();
+        } catch (ex) { err.textContent = ex.message; submit.disabled = false; }
+      } },
+        h("label", { class: "field" }, h("span", {}, "Username"), username),
+        h("label", { class: "field" }, h("span", {}, "Password"), password), err, submit);
+    } else if (!profileStage) {
+      const username = h("input", { type: "text", autocomplete: "username", required: true, autocapitalize: "off", spellcheck: "false", minlength: "3", maxlength: "32", value: credentials.username });
+      const password = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: "8", value: credentials.password });
+      const confirm = h("input", { type: "password", autocomplete: "new-password", required: true, value: credentials.confirm });
+      const submit = h("button", { class: "btn primary", type: "submit" }, "Sign up");
+      form = h("form", { onsubmit: (e) => {
+        e.preventDefault(); err.textContent = "";
+        credentials = { username: username.value.trim(), password: password.value, confirm: confirm.value };
+        if (credentials.password !== credentials.confirm) { err.textContent = "Passwords do not match"; return; }
+        if (credentials.password.length < 8) { err.textContent = "Password must be at least 8 characters"; return; }
+        signupStage = "profile"; render();
+      } },
+        h("label", { class: "field" }, h("span", {}, "Username"), username),
+        h("label", { class: "field" }, h("span", {}, "Set Password"), password),
+        makePasswordControl(confirm, "Confirm Password"), err, submit);
+    } else {
+      const fileInput = h("input", { class: "profile-file-input", type: "file", accept: "image/png,image/jpeg,image/gif,image/webp", tabindex: "-1", "aria-label": "Choose profile picture" });
+      const preview = h("span", { class: "profile-photo-preview" }, h("span", { class: "profile-photo-placeholder" }, "＋"));
+      if (avatarData) preview.replaceChildren(h("img", { src: avatarData, alt: "Profile picture preview" }));
+      const photoPicker = h("button", { class: "profile-photo-picker", type: "button", title: "Add profile picture", onclick: () => fileInput.click() },
+        preview, h("span", { class: "profile-photo-edit", "aria-hidden": "true" }, icon("edit")));
+      fileInput.addEventListener("change", async () => {
+        const file = fileInput.files?.[0];
+        if (!file) return;
+        err.textContent = "";
+        if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.type)) {
+          err.textContent = "Choose a PNG, JPEG, GIF or WebP image";
+          fileInput.value = "";
+          return;
+        }
+        if (file.size > 30 * 1024 * 1024) {
+          err.textContent = "Profile pictures must be 30 MB or smaller";
+          fileInput.value = "";
+          return;
+        }
+        photoPicker.disabled = true;
+        photoPicker.classList.add("is-loading");
+        try {
+          const cropped = await cropProfilePicture(file);
+          if (cropped) {
+            avatarData = cropped;
+            preview.replaceChildren(h("img", { src: avatarData, alt: "Cropped profile picture preview" }));
+            photoHelp.textContent = "Profile picture ready · Tap to change";
+          }
+        } catch (ex) {
+          err.textContent = ex.message || "Could not open that picture";
+        } finally {
+          photoPicker.disabled = false;
+          photoPicker.classList.remove("is-loading");
+          fileInput.value = "";
+        }
+      });
+
+      const displayName = h("input", { type: "text", required: true, maxlength: "20", autocomplete: "name", placeholder: "Your name (up to 20 characters)" });
+      const username = h("input", { type: "text", required: true, minlength: "3", maxlength: "32", autocapitalize: "off", spellcheck: "false", autocomplete: "username", value: credentials.username });
+      const bio = h("input", { type: "text", maxlength: "30", placeholder: "Share a little about yourself" });
+      const done = h("button", { class: "btn profile-done", type: "submit", disabled: true }, "Done");
+      const validate = () => {
+        const ready = displayName.value.trim().length > 0 && username.value.trim().length >= 3;
+        done.disabled = !ready;
+        done.classList.toggle("ready", ready);
+      };
+      displayName.addEventListener("input", validate);
+      username.addEventListener("input", validate);
+      const photoHelp = h("span", { class: "profile-photo-help" }, "Profile picture · Up to 30 MB");
+      form = h("form", { class: "profile-form", onsubmit: async (e) => {
+        e.preventDefault(); err.textContent = "";
+        if (!displayName.value.trim() || !username.value.trim()) { validate(); return; }
+        done.disabled = true;
+        try {
+          state.user = await api("/api/signup", { method: "POST", quiet401: true, json: {
+            username: username.value.trim(), password: credentials.password, confirm_password: credentials.confirm,
+            display_name: displayName.value.trim(), bio: bio.value.trim(), avatar_data: avatarData || null,
+          } });
+          await startApp();
+        } catch (ex) { err.textContent = ex.message; validate(); }
+      } },
+        h("div", { class: "profile-photo-row" }, photoPicker, fileInput, photoHelp),
+        h("label", { class: "field" }, h("span", {}, "Name · Required"), displayName),
+        h("label", { class: "field" }, h("span", {}, "Username · Required"), username),
+        h("label", { class: "field" }, h("span", {}, "Bio"), bio),
+        err, done);
+      validate();
+    }
+
     card.replaceChildren(
-      h("h1", { class: "auth-title" }, "Log into Xaciona"),
+      h("h1", { class: "auth-title" }, profileStage ? "Complete your profile" : "Log into Xaciona"),
       form,
       h("div", { class: "auth-switch" },
-        h("span", {}, signup ? "Already have an account?" : "New Here?"),
-        h("button", { class: "auth-link", type: "button", onclick: () => { mode = signup ? "login" : "signup"; render(); } }, signup ? "Login" : "Sign up")));
+        h("span", {}, login ? "New Here?" : "Already have an account?"),
+        h("button", { class: "auth-link", type: "button", onclick: () => {
+          mode = login ? "signup" : "login"; signupStage = "credentials"; credentials = { username: "", password: "", confirm: "" }; avatarData = ""; render();
+        } }, login ? "Sign up" : "Login")));
   };
   render();
   $("#root").replaceChildren(h("main", { class: "auth" }, card));
@@ -289,6 +569,7 @@ function renderAuth() {
 }
 
 async function signedOut() {
+  clearAvatarImageCache();
   state.closing = true;
   if (state.ws) { try { state.ws.close(); } catch { /* already closed */ } }
   Object.assign(state, { user: null, groups: [], activeId: null, users: [], membersOpen: false });
@@ -316,7 +597,7 @@ function buildShell() {
       h("header", { class: "rail-head" },
         h("div", { class: "brand-row" },
           h("div", { class: "brand-lockup" }, h("span", { class: "brand-mark" }, "Z"),
-            h("div", { class: "brand-copy" }, h("strong", { class: "brand" }, "Xaciona"), h("span", {}, "Private workspace"))),
+            h("div", { class: "brand-copy" }, h("strong", { class: "brand" }, "Xaciona"))),
           h("div", { class: "brand-actions" },
             h("button", { class: "icon-btn theme-toggle", id: "theme-toggle", type: "button", title: "System theme — click to change", "aria-label": "System theme. Click to change theme", onclick: cycleThemeMode }, icon(THEME_META[state.themeMode].icon)),
             h("button", { class: "icon-btn new-chat-icon", type: "button", title: "Start a new chat", "aria-label": "Start a new chat", onclick: openNewChat }, icon("edit")))),
@@ -341,7 +622,7 @@ function renderFoot() {
     h("button", { class: "btn small", onclick: openPassword }, "Password"),
     h("button", { class: "btn small", onclick: async () => { try { await api("/api/logout", { method: "POST" }); } catch { /* ignore */ } signedOut(); } }, "Sign out"));
   $("#railfoot").replaceChildren(
-    h("div", { class: "me" }, avatar(u.display_name, u.id),
+    h("div", { class: "me" }, avatar(u.display_name, u.id, u.avatar_url, u.bio),
       h("div", { class: "who" }, h("b", {}, u.display_name), h("span", {}, u.is_admin ? "Administrator" : "@" + u.username)),
       h("span", { class: "account-status", title: "Signed in" })),
     h("button", { class: "btn primary start-chat", onclick: openNewChat }, icon("edit"), "Start a new chat"),
@@ -353,7 +634,19 @@ async function refreshGroups() {
   if (state.activeId && !activeGroup()) state.activeId = null;
   renderRail();
 }
-async function refreshUsers() { state.users = await api("/api/users"); }
+async function refreshUsers() {
+  state.users = await api("/api/users");
+  // DM rows use the other participant's public profile for their conversation avatar.
+  renderRail();
+}
+
+function conversationAvatar(g) {
+  if (g.kind === "dm") {
+    const peer = userById(g.other_id);
+    if (peer) return avatar(peer.display_name, peer.id, peer.avatar_url, peer.bio);
+  }
+  return avatar(g.title, g.id);
+}
 
 function renderRail() {
   const list = $("#grouplist");
@@ -391,7 +684,7 @@ function renderRail() {
       onclick: () => selectGroup(g.id),
       "aria-current": g.id === state.activeId ? "page" : null,
     },
-    h("span", { class: "gitem-avatar" }, avatar(g.title, g.id),
+    h("span", { class: "gitem-avatar" }, conversationAvatar(g),
       online && h("i", { class: "presence-dot", title: "Online" })),
     h("span", { class: "gitem-copy" },
       h("span", { class: "gitem-top" }, h("span", { class: "name" }, g.title), h("time", { class: "stamp" }, fmtListTime(g.last_at))),
@@ -430,7 +723,7 @@ function renderConvo() {
     onclick: () => { searchInput.classList.toggle("hidden"); if (searchInput.classList.contains("hidden")) { searchInput.value = ""; state.chatSearch = ""; renderRows(); } else searchInput.focus(); } }, icon("search"));
   const head = h("header", { class: "convo-head" + (isNotice ? " notice-head" : "") },
     h("button", { class: "icon-btn back", type: "button", title: "Back to chats", "aria-label": "Back to chats", onclick: () => $("#app").classList.remove("chat-open") }, icon("back")),
-    h("div", { class: "head-avatar" }, avatar(g.title, g.id), g.kind === "dm" && h("i", { class: "presence-dot" + (state.online.has(g.other_id) ? " online" : ""), title: state.online.has(g.other_id) ? "Online" : "Offline" })),
+    h("div", { class: "head-avatar" }, conversationAvatar(g), g.kind === "dm" && h("i", { class: "presence-dot" + (state.online.has(g.other_id) ? " online" : ""), title: state.online.has(g.other_id) ? "Online" : "Offline" })),
     h("div", { class: "titles" }, h("h2", {}, g.title), h("div", { class: "sub", id: "sub" })),
     h("div", { class: "head-tools" }, searchInput, searchButton,
       g.kind !== "dm" && h("button", { class: "icon-btn", id: "membersbtn", type: "button", title: "View members", "aria-label": "View members", onclick: toggleMembers }, icon("users"))));
@@ -551,6 +844,12 @@ function renderOlder() {
 
 function messageRows(m, prev, notice) {
   const rows = [];
+  // Older message payloads may not carry profile fields. Resolve them from the
+  // freshly-loaded user directory so both DM participants see the sender's photo.
+  const sender = userById(m.user_id);
+  const senderName = m.display_name || sender?.display_name || m.username || "Unknown user";
+  const senderAvatarUrl = m.avatar_url || sender?.avatar_url || null;
+  const senderBio = m.bio || sender?.bio || "";
   if (!prev || dayKey(prev.created_at) !== dayKey(m.created_at)) {
     rows.push(h("div", { class: "day" }, h("span", {}, dayLabel(m.created_at))));
   }
@@ -593,15 +892,17 @@ function messageRows(m, prev, notice) {
 
   if (notice) {
     rows.push(h("article", { class: "notice-card" },
-      h("div", { class: "meta" }, h("b", {}, m.display_name)),
+      h("div", { class: "meta" }, h("b", {}, senderName)),
       ...content));
   } else {
     const cont = prev && prev.user_id === m.user_id && dayKey(prev.created_at) === dayKey(m.created_at)
       && m.created_at - prev.created_at < 300;
-    rows.push(h("div", { class: "msg" + (cont ? " cont" : "") + (m.user_id === state.user.id ? " mine" : "") },
-      avatar(m.display_name, m.user_id),
+    const group = activeGroup();
+    const showSenderName = group?.kind !== "dm";
+    rows.push(h("div", { class: "msg" + (cont ? " cont" : "") + (m.user_id === state.user.id ? " mine" : "") + (!showSenderName ? " private-message" : "") },
+      avatar(senderName, m.user_id, senderAvatarUrl, senderBio),
       h("div", { class: "msg-content" },
-        h("div", { class: "meta" }, h("b", {}, m.display_name)),
+        showSenderName && !cont && h("div", { class: "meta" }, h("b", {}, senderName)),
         ...content)));
   }
   return rows;
@@ -809,8 +1110,10 @@ function openNewChat() {
       const people = state.users.filter((u) => u.id !== state.user.id && u.is_active !== false
         && (u.display_name + " " + u.username).toLowerCase().includes(q));
       list.replaceChildren(...(people.length ? people.map((u) => h("div", { class: "row" },
-        avatar(u.display_name, u.id),
-        h("span", { class: "grow" }, u.display_name, " ", h("span", { class: "muted" }, "@" + u.username)),
+        avatar(u.display_name, u.id, u.avatar_url, u.bio),
+        h("span", { class: "grow user-choice-copy" },
+          h("span", { class: "user-choice-name" }, u.display_name, " ", h("span", { class: "muted" }, "@" + u.username)),
+          u.bio && h("span", { class: "user-choice-bio" }, u.bio)),
         h("span", { class: "dot" + (state.online.has(u.id) ? " on" : "") }),
         h("button", { class: "btn small primary", onclick: async () => {
           try { const g = await api("/api/dm", { method: "POST", json: { user_id: u.id } }); close(); await refreshGroups(); selectGroup(g.id); }

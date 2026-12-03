@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import base64
+import binascii
 import mimetypes
 import os
 import re
@@ -93,8 +95,11 @@ def admin_user(user: dict = Depends(current_user)) -> dict:
 
 
 def public_user(u) -> dict:
+    keys = set(u.keys()) if hasattr(u, "keys") else set(u)
+    avatar_url = f"/api/users/{u['id']}/avatar" if "avatar_mime" in keys and u["avatar_mime"] else None
+    bio = u["bio"] if "bio" in keys else ""
     return {"id": u["id"], "username": u["username"], "display_name": u["display_name"],
-            "is_admin": bool(u["is_admin"])}
+            "bio": bio, "avatar_url": avatar_url, "is_admin": bool(u["is_admin"])}
 
 
 _fails: dict[tuple[str, str], list[float]] = {}   # (ip, username) -> [count, locked_until]
@@ -201,7 +206,7 @@ def group_dict(c, g, role: str | None, user: dict) -> dict:
 
 
 MESSAGE_SQL = (
-    "SELECT m.id, m.group_id, m.user_id, m.body, m.created_at, u.username, u.display_name, "
+    "SELECT m.id, m.group_id, m.user_id, m.body, m.created_at, u.username, u.display_name, u.avatar_mime, u.bio, "
     "f.id AS file_id, f.name AS file_name, f.size AS file_size, f.mime AS file_mime "
     "FROM messages m JOIN users u ON u.id = m.user_id LEFT JOIN files f ON f.id = m.file_id ")
 
@@ -213,7 +218,8 @@ def message_dict(r) -> dict:
                 "image": r["file_mime"] in INLINE_IMAGE_TYPES}
     return {"id": r["id"], "group_id": r["group_id"], "user_id": r["user_id"],
             "username": r["username"], "display_name": r["display_name"],
-            "body": r["body"], "created_at": r["created_at"], "file": file}
+            "avatar_url": f"/api/users/{r['user_id']}/avatar" if r["avatar_mime"] else None,
+            "bio": r["bio"], "body": r["body"], "created_at": r["created_at"], "file": file}
 
 
 def store_message(c, gid: int, uid: int, body: str, file_id: str | None = None) -> dict:
@@ -261,21 +267,72 @@ class SignupIn(BaseModel):
     username: str
     password: str
     confirm_password: str
+    display_name: str = Field(min_length=1, max_length=20)
+    bio: str = Field(default="", max_length=30)
+    avatar_data: str | None = None
+
+
+def parse_profile_avatar(data_url: str | None) -> tuple[str | None, bytes | None]:
+    if not data_url:
+        return None, None
+    match = re.fullmatch(r"data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)", data_url)
+    if not match:
+        raise HTTPException(422, "Profile picture must be a PNG, JPEG, GIF or WebP image")
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "The profile picture could not be read")
+    if not raw or len(raw) > 30 * 1024 * 1024:
+        raise HTTPException(413, "Profile pictures must be 30 MB or smaller")
+    mime = match.group(1)
+    signatures = {
+        "image/png": raw.startswith(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg": raw.startswith(b"\xff\xd8\xff"),
+        "image/gif": raw.startswith((b"GIF87a", b"GIF89a")),
+        "image/webp": len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP",
+    }
+    if not signatures[mime]:
+        raise HTTPException(422, "The uploaded file is not a valid image")
+    return mime, raw
 
 
 @app.post("/api/signup")
 def signup(body: SignupIn, request: Request, response: Response):
-    """Public registration creates a standard member account, never an admin."""
+    """Public registration creates a standard member account with its profile, never an admin."""
     if body.password != body.confirm_password:
         raise HTTPException(422, "Passwords do not match")
+    display_name = body.display_name.strip()
+    bio = body.bio.strip()
+    if not display_name:
+        raise HTTPException(422, "Name is required")
+    if len(display_name) > 20:
+        raise HTTPException(422, "Name must be 20 characters or fewer")
+    if len(bio) > 30:
+        raise HTTPException(422, "Bio must be 30 characters or fewer")
+    avatar_mime, avatar_blob = parse_profile_avatar(body.avatar_data)
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         if c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
             raise HTTPException(503, "The server administrator must finish first-time setup before sign-up")
-        uid = create_user(c, body.username, body.password, body.username, is_admin=False)
+        uid = create_user(c, body.username, body.password, display_name, is_admin=False)
+        c.execute("UPDATE users SET bio = ?, avatar_mime = ?, avatar_blob = ? WHERE id = ?",
+                  (bio, avatar_mime, avatar_blob, uid))
         row = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         _start_session(c, uid, request, response)
     return public_user(row)
+
+
+@app.get("/api/users/{uid}/avatar")
+def get_user_avatar(uid: int, _: dict = Depends(current_user)):
+    with db() as c:
+        row = c.execute("SELECT avatar_mime, avatar_blob FROM users WHERE id = ? AND is_active = 1", (uid,)).fetchone()
+    if not row or not row["avatar_blob"] or not row["avatar_mime"]:
+        raise HTTPException(404, "Profile picture not found")
+    # Do not let browsers cache a missing/stale avatar across conversations or sessions.
+    # The client performs an authenticated fetch and keeps a per-session object-URL cache.
+    return Response(content=row["avatar_blob"], media_type=row["avatar_mime"],
+                    headers={"Cache-Control": "private, no-store", "Vary": "Cookie",
+                             "X-Content-Type-Options": "nosniff"})
 
 
 @app.post("/api/login")

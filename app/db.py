@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY,
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   display_name TEXT NOT NULL,
+  bio TEXT NOT NULL DEFAULT '',
+  avatar_mime TEXT,
+  avatar_blob BLOB,
   password_hash TEXT NOT NULL,
   is_admin INTEGER NOT NULL DEFAULT 0,
   is_active INTEGER NOT NULL DEFAULT 1,
@@ -88,5 +91,13 @@ def init_db() -> None:
     conn = _connect()
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    # Forward-only, non-destructive migrations for existing Xaciona databases.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+    if "bio" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+    if "avatar_mime" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN avatar_mime TEXT")
+    if "avatar_blob" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN avatar_blob BLOB")
     conn.commit()
     conn.close()
