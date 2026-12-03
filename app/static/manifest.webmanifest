@@ -1,10 +1,17 @@
 {
-  "name": "Xaciona",
-  "short_name": "Xaciona",
+  "name": "XACIONA",
+  "short_name": "XACIONA",
   "description": "Private messaging for your local network",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f3f3f3",
+  "background_color": "#000000",
   "theme_color": "#272727",
-  "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+  "icons": [
+    {
+      "src": "/static/brand-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
 }

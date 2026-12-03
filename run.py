@@ -1,4 +1,4 @@
-"""Start Xaciona.   python run.py            (plain HTTP on port 8000)
+"""Start XACIONA.   python run.py            (plain HTTP on port 8000)
                        python run.py --https    (self-signed certificate, port 8484)
 """
 import argparse
@@ -25,7 +25,7 @@ def announce_mdns(port: int, scheme: str):
     except ImportError:
         return None
     try:
-        info = ServiceInfo("_http._tcp.local.", "Xaciona._http._tcp.local.", port=port,
+        info = ServiceInfo("_http._tcp.local.", "XACIONA._http._tcp.local.", port=port,
                            addresses=[socket.inet_aton(lan_ip())], server="xaciona.local.",
                            properties={"path": "/", "scheme": scheme})
         zc = Zeroconf()
@@ -65,7 +65,7 @@ def main() -> None:
     with db() as conn:
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     if user_count == 0:
-        print("\nFirst-time Xaciona server setup — create the administrator account.", flush=True)
+        print("\nFirst-time XACIONA server setup — create the administrator account.", flush=True)
         username = input("Username: ").strip()
         password = getpass.getpass("Password: ")
         if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", username):
@@ -80,7 +80,7 @@ def main() -> None:
             gid = conn.execute("INSERT INTO groups (name, kind, created_by, created_at) VALUES ('General','chat',?,?)",
                                (uid, int(time.time()))).lastrowid
             conn.execute("INSERT INTO members VALUES (?,?,?)", (gid, uid, "admin"))
-        print("Administrator account created. You can now sign in to Xaciona.\n", flush=True)
+        print("Administrator account created. You can now sign in to XACIONA.\n", flush=True)
 
     cert, key = args.cert, args.key
     if args.https and not cert:
@@ -95,7 +95,7 @@ def main() -> None:
     scheme = "https" if https else "http"
     port = args.port or (8484 if https else 8000)
 
-    print("\nXaciona is starting.", flush=True)
+    print("\nXACIONA is starting.", flush=True)
     print(f"  On this computer:  {scheme}://localhost:{port}")
     if args.host != "127.0.0.1":
         print(f"  On the network:    {scheme}://{lan_ip()}:{port}")
@@ -104,7 +104,7 @@ def main() -> None:
     if not https:
         print("  Note: without --https, passwords cross the network unencrypted. Fine for a trial, not for confidential use.")
     print(f"  Data folder:       {DATA_DIR}")
-    print("\n  Xaciona is running. Leave this window open. Close it or press Ctrl+C to stop.\n", flush=True)
+    print("\n  XACIONA is running. Leave this window open. Close it or press Ctrl+C to stop.\n", flush=True)
     mdns = {} if args.no_mdns or args.host == "127.0.0.1" else start_mdns(port, scheme)
     try:
         uvicorn.run("app.main:app", host=args.host, port=port, ssl_certfile=cert, ssl_keyfile=key, log_level="warning")

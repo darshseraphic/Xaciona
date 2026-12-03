@@ -1,5 +1,5 @@
 "use strict";
-/* Xaciona browser app. All user text is inserted with textContent (never innerHTML). */
+/* XACIONA browser app. All user text is inserted with textContent (never innerHTML). */
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -23,14 +23,18 @@ function h(tag, props = {}, ...kids) {
 function icon(name) {
   const paths = {
     search: "M11 19a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM17 17l4 4",
+    refresh: "M20 7v5h-5M4 17v-5h5M5.6 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.4-3",
     bell: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4",
     more: "M5 12h.01M12 12h.01M19 12h.01",
     plus: "M12 5v14M5 12h14",
     edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z",
+    settings: "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7ZM19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.7 2.94-.09-.03a1.7 1.7 0 0 0-1.84.5l-.05.07h-3.4l-.04-.08a1.7 1.7 0 0 0-1.58-1.07 1.7 1.7 0 0 0-.53.08l-.08.03-2.94-1.7.03-.09a1.7 1.7 0 0 0-.5-1.84l-.07-.05v-3.4l.08-.04a1.7 1.7 0 0 0 1.07-1.58 1.7 1.7 0 0 0-.08-.53l-.03-.08 1.7-2.94.09.03a1.7 1.7 0 0 0 1.84-.5l.05-.07h3.4l.04.08a1.7 1.7 0 0 0 1.58 1.07 1.7 1.7 0 0 0 .53-.08l.08-.03 2.94 1.7-.03.09a1.7 1.7 0 0 0 .5 1.84l.07.05v3.4l-.08.04a1.7 1.7 0 0 0-1.39.95Z",
+    profile: "M20 21a8 8 0 0 0-16 0M12 13a5 5 0 1 0 0-10 5 5 0 0 0 0 10Z",
+    privacy: "M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11ZM9 12l2 2 4-4",
+    back: "m15 18-6-6 6-6M9 12h12",
     clip: "m21.4 11.1-8.5 8.5a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5",
     send: "m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13",
     users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75",
-    back: "m15 18-6-6 6-6M9 12h12",
     close: "M18 6 6 18M6 6l12 12",
     moon: "M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5 8.5 8.5 0 1 0 20.5 14.5Z",
     monitor: "M3 4h18v13H3zM8 21h8M12 17v4",
@@ -67,6 +71,8 @@ const state = {
   retry: 0, closing: false,
   themeMode: document.documentElement.dataset.theme || "system",
   attachmentMenu: null, attachmentButton: null,
+  view: "chat", settingsSection: "profile", settingsData: null, settingsAccordion: null,
+  blockDrawerOpen: false,
 };
 
 const THEME_MODES = ["system", "dark", "light"];
@@ -91,12 +97,12 @@ function setThemeMode(mode, notify = false) {
     button.setAttribute("aria-label", `${meta.label}. Click to change theme`);
     button.dataset.mode = mode;
   }
-  if (notify) toast(`${THEME_META[mode].label} enabled`);
+  // Theme changes are intentionally silent; they should never open a notice dialog.
 }
 
 function cycleThemeMode() {
   const current = THEME_MODES.indexOf(state.themeMode);
-  setThemeMode(THEME_MODES[(current + 1) % THEME_MODES.length], true);
+  setThemeMode(THEME_MODES[(current + 1) % THEME_MODES.length], false);
 }
 
 function updateViewportMetrics() {
@@ -111,6 +117,12 @@ updateViewportMetrics();
 window.addEventListener("resize", updateViewportMetrics, { passive: true });
 window.visualViewport?.addEventListener("resize", updateViewportMetrics, { passive: true });
 window.visualViewport?.addEventListener("scroll", updateViewportMetrics, { passive: true });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.user) {
+    renderRows();
+    refreshGroups().catch(() => { /* the normal reconnect path will refresh */ });
+  }
+});
 const systemColorScheme = window.matchMedia?.("(prefers-color-scheme: dark)");
 systemColorScheme?.addEventListener?.("change", () => {
   if (state.themeMode === "system") setThemeMode("system");
@@ -163,12 +175,56 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// App feedback is presented in the same accessible, theme-aware modal style as
+// account and privacy confirmations, rather than a transient browser-style toast.
+const noticeQueue = [];
+let noticeDialogOpen = false;
 function toast(text) {
-  const t = $("#toast");
-  t.textContent = text;
-  t.classList.add("show");
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
+  const message = String(text ?? "").trim();
+  if (!message) return;
+  noticeQueue.push(message);
+  showNextNoticeDialog();
+}
+
+function showNextNoticeDialog() {
+  if (noticeDialogOpen || noticeQueue.length === 0) return;
+  noticeDialogOpen = true;
+  const message = noticeQueue.shift();
+  const dlg = h("dialog", { class: "message-dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "message-dialog-title" });
+  const close = () => { if (dlg.open) dlg.close(); };
+  const ok = h("button", { class: "btn primary", type: "button", onclick: close }, "OK");
+  dlg.append(
+    h("header", {}, h("h2", { id: "message-dialog-title" }, "XACIONA")),
+    h("div", { class: "message-dialog-body" }, h("p", {}, message)),
+    h("footer", { class: "message-dialog-actions" }, ok),
+  );
+  dlg.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+  dlg.addEventListener("close", () => {
+    dlg.remove();
+    noticeDialogOpen = false;
+    showNextNoticeDialog();
+  }, { once: true });
+  document.body.append(dlg);
+  dlg.showModal();
+  ok.focus();
+}
+
+function confirmDialog(title, message, confirmLabel = "Confirm", danger = false) {
+  return new Promise((resolve) => {
+    let accepted = false;
+    const dlg = dialog(title, (body, close) => {
+      body.append(
+        h("p", { class: "confirm-dialog-message" }, message),
+        h("div", { class: "dlg-actions" },
+          h("button", { class: "btn", type: "button", onclick: close }, "Cancel"),
+          h("button", { class: "btn " + (danger ? "danger" : "primary"), type: "button", onclick: () => { accepted = true; close(); } }, confirmLabel)),
+      );
+    });
+    dlg.setAttribute("role", "alertdialog");
+    dlg.setAttribute("aria-modal", "true");
+    dlg.setAttribute("aria-label", title);
+    dlg.addEventListener("close", () => resolve(accepted), { once: true });
+  });
 }
 
 function fmtSize(n) {
@@ -433,7 +489,7 @@ async function boot() {
 }
 
 function renderAuth() {
-  document.title = "Log into Xaciona";
+  document.title = "Log into XACIONA";
   let mode = "login";
   let signupStage = "credentials";
   let credentials = { username: "", password: "", confirm: "" };
@@ -555,7 +611,7 @@ function renderAuth() {
     }
 
     card.replaceChildren(
-      h("h1", { class: "auth-title" }, profileStage ? "Complete your profile" : "Log into Xaciona"),
+      h("h1", { class: "auth-title" }, profileStage ? "Complete your profile" : "Log into XACIONA"),
       form,
       h("div", { class: "auth-switch" },
         h("span", {}, login ? "New Here?" : "Already have an account?"),
@@ -569,12 +625,13 @@ function renderAuth() {
 }
 
 async function signedOut() {
+  clearTimeout(state.disappearingRefreshTimer);
   clearAvatarImageCache();
   state.closing = true;
   if (state.ws) { try { state.ws.close(); } catch { /* already closed */ } }
-  Object.assign(state, { user: null, groups: [], activeId: null, users: [], membersOpen: false });
+  Object.assign(state, { user: null, groups: [], activeId: null, users: [], membersOpen: false, view: "chat", settingsData: null, settingsAccordion: null, blockDrawerOpen: false });
   state.msgs.clear(); state.hasMore.clear(); state.members.clear(); state.unread.clear(); state.online = new Set();
-  document.title = "Xaciona";
+  document.title = "XACIONA";
   try { await api("/api/setup-status"); } catch { /* show sign-in regardless */ }
   renderAuth();
 }
@@ -596,11 +653,12 @@ function buildShell() {
     h("aside", { class: "rail" },
       h("header", { class: "rail-head" },
         h("div", { class: "brand-row" },
-          h("div", { class: "brand-lockup" }, h("span", { class: "brand-mark" }, "Z"),
-            h("div", { class: "brand-copy" }, h("strong", { class: "brand" }, "Xaciona"))),
+          h("div", { class: "brand-lockup" }, h("span", { class: "brand-mark" },
+            h("img", { src: "/static/brand-logo.png", alt: "XACIONA logo" })),
+            h("div", { class: "brand-copy" }, h("strong", { class: "brand" }, "XACIONA"))),
           h("div", { class: "brand-actions" },
             h("button", { class: "icon-btn theme-toggle", id: "theme-toggle", type: "button", title: "System theme — click to change", "aria-label": "System theme. Click to change theme", onclick: cycleThemeMode }, icon(THEME_META[state.themeMode].icon)),
-            h("button", { class: "icon-btn new-chat-icon", type: "button", title: "Start a new chat", "aria-label": "Start a new chat", onclick: openNewChat }, icon("edit")))),
+            h("button", { class: "icon-btn settings-toggle", id: "settings-toggle", type: "button", title: "Settings", "aria-label": "Settings", onclick: toggleSettings }, icon("settings")))),
         h("label", { class: "searchbar" }, icon("search"),
           h("input", { id: "chat-search", type: "search", placeholder: "Search chats", autocomplete: "off", value: state.railSearch,
             oninput: (e) => { state.railSearch = e.target.value; renderRail(); } })),
@@ -618,14 +676,12 @@ function renderFoot() {
   const u = state.user;
   const actions = h("div", { class: "actions" },
     u.is_admin && h("button", { class: "btn small", onclick: openNewGroup }, "New group"),
-    u.is_admin && h("button", { class: "btn small", onclick: openAdmin }, "People and groups"),
-    h("button", { class: "btn small", onclick: openPassword }, "Password"),
-    h("button", { class: "btn small", onclick: async () => { try { await api("/api/logout", { method: "POST" }); } catch { /* ignore */ } signedOut(); } }, "Sign out"));
+    u.is_admin && h("button", { class: "btn small", onclick: openAdmin }, "People and groups"));
   $("#railfoot").replaceChildren(
     h("div", { class: "me" }, avatar(u.display_name, u.id, u.avatar_url, u.bio),
       h("div", { class: "who" }, h("b", {}, u.display_name), h("span", {}, u.is_admin ? "Administrator" : "@" + u.username)),
       h("span", { class: "account-status", title: "Signed in" })),
-    h("button", { class: "btn primary start-chat", onclick: openNewChat }, icon("edit"), "Start a new chat"),
+    state.view !== "settings" && h("button", { class: "btn primary start-chat", onclick: openNewChat }, icon("edit"), "Start a new chat"),
     actions);
 }
 
@@ -633,9 +689,13 @@ async function refreshGroups() {
   state.groups = await api("/api/groups");
   if (state.activeId && !activeGroup()) state.activeId = null;
   renderRail();
+  scheduleDisappearingRefresh();
 }
 async function refreshUsers() {
   state.users = await api("/api/users");
+  // Presence payloads are also filtered server-side; this is a second UI guard if the
+  // contact directory has just changed due to a privacy preference update.
+  state.online = new Set([...state.online].filter((id) => userById(id)?.can_see_activity));
   // DM rows use the other participant's public profile for their conversation avatar.
   renderRail();
 }
@@ -648,9 +708,43 @@ function conversationAvatar(g) {
   return avatar(g.title, g.id);
 }
 
+function toggleSettings() {
+  state.view = state.view === "settings" ? "chat" : "settings";
+  state.settingsSection = state.settingsSection || "profile";
+  state.settingsAccordion = null;
+  const app = $("#app");
+  app?.classList.toggle("settings-open", state.view === "settings");
+  if (state.view === "settings") {
+    if (!state.settingsData) api("/api/me/settings").then((data) => { state.settingsData = data; renderRail(); renderSettingsMain(); }).catch((e) => toast(e.message));
+  }
+  const button = $("#settings-toggle");
+  if (button) { button.replaceChildren(icon(state.view === "settings" ? "back" : "settings")); button.title = state.view === "settings" ? "Back to chats" : "Settings"; button.setAttribute("aria-label", button.title); }
+  renderFoot();
+  renderRail();
+  if (state.view === "settings") renderSettingsMain(); else renderConvo();
+}
+
 function renderRail() {
   const list = $("#grouplist");
   if (!list) return;
+  const settingsView = state.view === "settings";
+  list.classList.toggle("settings-list", settingsView);
+  $(".searchbar")?.classList.toggle("hidden", settingsView);
+  $("#rail-tabs")?.classList.toggle("hidden", settingsView);
+  $("#app")?.classList.toggle("settings-open", settingsView);
+  if (settingsView) {
+    const sections = [
+      ["profile", "Profile", "profile"],
+      ["privacy", "Privacy", "privacy"],
+      ["account", "Account", "users"],
+    ];
+    list.replaceChildren(
+      h("div", { class: "settings-nav-title" }, "Settings"),
+      ...sections.map(([id, label, ico]) => h("button", { class: "settings-nav-item" + (state.settingsSection === id ? " active" : ""), type: "button", onclick: () => { state.settingsSection = id; state.settingsAccordion = null; renderRail(); renderSettingsMain(); } }, icon(ico), h("span", {}, label))),
+      h("div", { class: "settings-nav-spacer" }),
+      h("button", { class: "settings-nav-back", type: "button", onclick: toggleSettings }, icon("back"), "Back to chats"));
+    return;
+  }
   const friends = state.groups.filter((g) => g.kind === "dm");
   const groups = state.groups.filter((g) => g.kind !== "dm");
   const tabs = [
@@ -693,10 +787,281 @@ function renderRail() {
   });
   list.replaceChildren(...(nodes.length ? nodes : [h("div", { class: "list-empty" }, query ? "No chats match your search." : "Nothing here yet. Start a new chat.")]));
   const total = [...state.unread.values()].reduce((a, b) => a + b, 0);
-  document.title = (total ? `(${total}) ` : "") + "Xaciona";
+  document.title = (total ? `(${total}) ` : "") + "XACIONA";
+}
+
+const PRIVACY_CHOICES = [
+  ["everyone", "Everyone", "Anyone on this server"],
+  ["contacts", "My Contacts", "People you have chatted with"],
+  ["except", "My contacts except…", "Choose people to exclude"],
+  ["nobody", "Nobody", "Only you"],
+];
+const PRIVACY_FIELDS_UI = [
+  ["avatar_visibility", "Who can see my profile picture", "avatar_url"],
+  ["about_visibility", "Who can see my About", "bio"],
+  ["activity_visibility", "Who can see my Activity?", "activity"],
+];
+function getSettingsData() { return state.settingsData || { profile: state.user, privacy: { show_activity: true, avatar_visibility: "everyone", about_visibility: "everyone", activity_visibility: "everyone", default_disappearing_seconds: 0, exceptions: {} }, blocked: [] }; }
+function contactUsers() {
+  const ids = new Set(state.groups.filter((g) => g.kind === "dm").map((g) => g.other_id));
+  return state.users.filter((u) => ids.has(u.id) && u.id !== state.user.id);
+}
+function settingsMobileTabs() {
+  return h("nav", { class: "settings-mobile-tabs", "aria-label": "Settings sections" },
+    ...[["profile", "Profile"], ["privacy", "Privacy"], ["account", "Account"]].map(([id, label]) =>
+      h("button", { type: "button", class: state.settingsSection === id ? "active" : "", onclick: () => { state.settingsSection = id; state.settingsAccordion = null; renderRail(); renderSettingsMain(); } }, label)));
+}
+async function reloadSettings() {
+  state.settingsData = await api("/api/me/settings");
+  state.user = state.settingsData.profile;
+  clearAvatarImageCache();
+  await Promise.all([refreshUsers(), refreshGroups()]);
+  renderFoot();
+  if (state.view === "settings") { renderRail(); renderSettingsMain(); }
+  else if (activeGroup()?.kind === "dm") renderConvo();
+}
+async function savePrivacy(patch) {
+  try {
+    await api("/api/me/privacy", { method: "PATCH", json: patch });
+    state.settingsData = await api("/api/me/settings");
+    await refreshUsers();
+    state.online = new Set([...state.online].filter((id) => userById(id)?.can_see_activity));
+    renderRail(); renderSettingsMain();
+  } catch (e) { toast(e.message); }
+}
+function renderSettingsMain() {
+  const convo = $("#convo");
+  if (!convo || state.view !== "settings") return;
+  const data = getSettingsData();
+  const header = h("header", { class: "settings-head" },
+    h("button", { class: "icon-btn settings-mobile-back", type: "button", title: "Back to chats", onclick: toggleSettings }, icon("back")),
+    h("div", {}, h("h1", {}, "Settings")));
+  const content = h("section", { class: "settings-content", id: "settings-content" });
+  convo.replaceChildren(header, settingsMobileTabs(), content);
+  if (!state.settingsData) { content.append(h("p", { class: "muted" }, "Loading settings…")); return; }
+  if (state.settingsSection === "profile") renderProfileSettings(content, data);
+  else if (state.settingsSection === "privacy") renderPrivacySettings(content, data);
+  else renderAccountSettings(content, data);
+}
+function renderProfileSettings(root, data) {
+  const profile = data.profile || state.user;
+  const err = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+  const file = h("input", { class: "settings-file-input", type: "file", accept: "image/png,image/jpeg,image/gif,image/webp", tabindex: "-1", "aria-label": "Change profile picture" });
+  let avatarData = "";
+  const picture = h("button", { class: "settings-photo", type: "button", title: "Change profile picture", onclick: () => file.click() },
+    avatar(profile.display_name, profile.id, profile.avatar_url, profile.bio), h("span", { class: "settings-photo-edit" }, icon("edit")));
+  file.addEventListener("change", async () => {
+    const selected = file.files?.[0]; file.value = ""; if (!selected) return;
+    if (!selected.type.startsWith("image/") || !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(selected.type)) { toast("Choose a PNG, JPEG, GIF or WebP image"); return; }
+    if (selected.size > 30 * 1024 * 1024) { toast("Profile pictures must be 30 MB or smaller"); return; }
+    picture.disabled = true;
+    try {
+      avatarData = await cropProfilePicture(selected) || avatarData;
+      if (avatarData) { picture.querySelector(".avatar")?.remove(); picture.prepend(h("span", { class: "avatar has-image" }, h("img", { src: avatarData, alt: "New profile picture preview" }))); toast("Profile picture preview updated. Save changes to apply it."); }
+    } catch (e) { toast(e.message); } finally { picture.disabled = false; }
+  });
+  const name = h("input", { type: "text", maxlength: "20", required: true, value: profile.display_name || "", autocomplete: "name" });
+  const username = h("input", { type: "text", maxlength: "32", minlength: "3", required: true, value: profile.username || "", autocapitalize: "off", spellcheck: "false", autocomplete: "username" });
+  const bio = h("input", { type: "text", maxlength: "30", value: profile.bio || "", placeholder: "A few words about you" });
+  const cooldown = data.username_change_after ? Math.max(0, data.username_change_after - Math.floor(Date.now() / 1000)) : 0;
+  const currentUsername = profile.username || "";
+  if (cooldown > 0) {
+    username.disabled = true;
+    const date = new Date(data.username_change_after * 1000).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" });
+    username.setAttribute("title", `Username changes available on ${date}`);
+  }
+  const usernameHint = h("p", { class: "settings-hint" }, cooldown > 0 ? `You can change your username again on ${new Date(data.username_change_after * 1000).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" })}.` : "Usernames can be changed once every 12 days.");
+  const save = h("button", { class: "btn primary settings-save", type: "button", onclick: async () => {
+    err.textContent = "";
+    if (!name.value.trim()) { err.textContent = "Name is required."; name.focus(); return; }
+    if (!/^[A-Za-z0-9_.-]{3,32}$/.test(username.value.trim())) { err.textContent = "Username must be 3–32 characters: letters, numbers, dot, dash or underscore."; username.focus(); return; }
+    const payload = { display_name: name.value.trim(), bio: bio.value.trim() };
+    if (!username.disabled && username.value.trim().toLowerCase() !== currentUsername.toLowerCase()) payload.username = username.value.trim();
+    if (avatarData) payload.avatar_data = avatarData;
+    save.disabled = true;
+    try { state.user = await api("/api/me/profile", { method: "PATCH", json: payload }); await reloadSettings(); toast("Profile updated"); }
+    catch (e) { err.textContent = e.message; }
+    finally { save.disabled = false; }
+  } }, "Save changes");
+  root.append(
+    h("div", { class: "settings-section-title" }, h("h2", {}, "Profile"), h("p", {}, "The details people see when they chat with you.")),
+    h("div", { class: "settings-profile-form" },
+      h("div", { class: "settings-photo-row" }, picture, file, h("span", {}, "Profile picture")),
+      h("label", { class: "field" }, h("span", {}, "Name"), name),
+      h("label", { class: "field" }, h("span", {}, "Username"), username, usernameHint),
+      h("label", { class: "field" }, h("span", {}, "Bio"), bio),
+      err, save));
+}
+function renderPrivacySettings(root, data) {
+  const privacy = data.privacy;
+  const intro = h("div", { class: "settings-section-title" }, h("h2", {}, "Privacy"), h("p", {}, "Choose what other people can see about you."));
+  const activity = h("div", { class: "privacy-toggle-row" },
+    h("div", { class: "privacy-copy" }, h("b", {}, "Show active indicator"), h("span", {}, "When off, you also won't see other people's activity indicators.")),
+    h("button", { class: "switch" + (privacy.show_activity ? " on" : ""), type: "button", role: "switch", "aria-checked": privacy.show_activity ? "true" : "false", "aria-label": "Show active indicator", onclick: () => savePrivacy({ show_activity: !privacy.show_activity }) }, h("span")));
+  const rows = PRIVACY_FIELDS_UI.map(([field, label]) => {
+    const isOpen = state.settingsAccordion === field;
+    const current = privacy[field] || "everyone";
+    const chosen = PRIVACY_CHOICES.find(([id]) => id === current)?.[1] || "Everyone";
+    const drawer = h("div", { class: "privacy-drawer" + (isOpen ? " open" : ""), "aria-hidden": isOpen ? "false" : "true" });
+    const optionList = h("div", { class: "privacy-options" }, ...PRIVACY_CHOICES.map(([value, title, desc]) =>
+      h("button", { class: "privacy-option" + (current === value ? " selected" : ""), type: "button", onclick: () => {
+        const exceptions = privacy.exceptions?.[field] || [];
+        if (value === "except") {
+          savePrivacy({ [field]: value, exceptions: { [field]: exceptions } });
+        } else savePrivacy({ [field]: value });
+      } }, h("span", {}, h("b", {}, title), h("small", {}, desc)), current === value && h("span", { class: "privacy-radio-dot", "aria-label": "Selected" }))));
+    drawer.append(optionList);
+    if (current === "except" && isOpen) {
+      const contacts = contactUsers();
+      const selected = new Set(privacy.exceptions?.[field] || []);
+      const exceptionList = h("div", { class: "privacy-exception-list" },
+        h("b", {}, "Hide from these contacts"),
+        ...(contacts.length ? contacts.map((u) => h("label", { class: "privacy-exception" },
+          h("input", { type: "checkbox", checked: selected.has(u.id), onchange: async (e) => {
+            const ids = new Set(privacy.exceptions?.[field] || []);
+            if (e.target.checked) ids.add(u.id); else ids.delete(u.id);
+            await savePrivacy({ exceptions: { [field]: [...ids] } });
+          } }), avatar(u.display_name, u.id, u.avatar_url, u.bio), h("span", {}, u.display_name)))
+          : [h("p", { class: "muted" }, "Your contacts will appear here after you start a direct chat.")]));
+      drawer.append(exceptionList);
+    }
+    return h("div", { class: "privacy-card" + (isOpen ? " expanded" : "") },
+      h("button", { class: "privacy-row", type: "button", "aria-expanded": isOpen ? "true" : "false", onclick: (event) => {
+        const card = event.currentTarget.closest(".privacy-card");
+        const opening = !card.classList.contains("expanded");
+        document.querySelectorAll(".privacy-card").forEach((other) => {
+          other.classList.remove("expanded");
+          other.querySelector(".privacy-drawer")?.classList.remove("open");
+          other.querySelector(".privacy-row")?.setAttribute("aria-expanded", "false");
+        });
+        state.settingsAccordion = opening ? field : null;
+        if (opening) { card.classList.add("expanded"); drawer.classList.add("open"); event.currentTarget.setAttribute("aria-expanded", "true"); }
+      } },
+        h("span", {}, h("b", {}, label), h("small", {}, chosen)), ),
+      drawer);
+  });
+  const timerSeconds = privacy.default_disappearing_seconds || 0;
+  const timerTitle = ({ 0: "Off", 86400: "24 hours", 604800: "7 days", 7776000: "90 days" })[timerSeconds] || "Off";
+  const timerOpen = state.settingsAccordion === "disappearing";
+  const timerDrawer = h("div", { class: "privacy-drawer" + (timerOpen ? " open" : ""), "aria-hidden": timerOpen ? "false" : "true" },
+    h("div", { class: "privacy-options" }, ...[
+      [0, "Off", "Messages stay available in the conversation."],
+      [86400, "24 hours", "New direct chats clear messages after 24 hours."],
+      [604800, "7 days", "New direct chats clear messages after 7 days."],
+      [7776000, "90 days", "New direct chats clear messages after 90 days."],
+    ].map(([value, title, desc]) => h("button", {
+      class: "privacy-option" + (timerSeconds === value ? " selected" : ""), type: "button",
+      onclick: () => savePrivacy({ default_disappearing_seconds: value }),
+    }, h("span", {}, h("b", {}, title), h("small", {}, desc)), timerSeconds === value && h("span", { class: "privacy-radio-dot", "aria-label": "Selected" })))));
+  const timerCard = h("div", { class: "privacy-card" + (timerOpen ? " expanded" : "") },
+    h("button", { class: "privacy-row", type: "button", "aria-expanded": timerOpen ? "true" : "false", onclick: (event) => {
+      const card = event.currentTarget.closest(".privacy-card");
+      const opening = !card.classList.contains("expanded");
+      document.querySelectorAll(".privacy-card").forEach((other) => {
+        other.classList.remove("expanded");
+        other.querySelector(".privacy-drawer")?.classList.remove("open");
+        other.querySelector(".privacy-row")?.setAttribute("aria-expanded", "false");
+      });
+      state.settingsAccordion = opening ? "disappearing" : null;
+      if (opening) { card.classList.add("expanded"); timerDrawer.classList.add("open"); event.currentTarget.setAttribute("aria-expanded", "true"); }
+    } }, h("span", {}, h("b", {}, "Disappearing messages"), h("small", {}, timerTitle)), ), timerDrawer);
+  root.append(intro, activity, h("div", { class: "privacy-fields" }, ...rows, timerCard),
+    h("p", { class: "settings-hint disappearing-note" }, "This default applies only to new one-to-one chats. Existing chats are not changed. The selected timer applies to both participants; expired messages are hidden from both sides while retained in the server database."));
+  renderBlockedSettings(root, data);
+}
+function renderBlockedSettings(root, data) {
+  const blocked = data.blocked || [];
+  const others = state.users.filter((u) => u.id !== state.user.id && !blocked.some((b) => b.id === u.id) && u.is_active !== false);
+  const search = h("input", { type: "search", placeholder: "Find a person to block", autocomplete: "off" });
+  const list = h("div", { class: "blocked-picker-list" });
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    const matches = others.filter((u) => `${u.display_name} ${u.username}`.toLowerCase().includes(q));
+    list.replaceChildren(...(matches.length ? matches.map((u) => h("div", { class: "blocked-picker-row" }, avatar(u.display_name, u.id, u.avatar_url), h("span", {}, h("b", {}, u.display_name), h("small", {}, "@" + u.username)), h("button", { class: "btn small", type: "button", onclick: async () => {
+      if (!await confirmDialog("Block contact", `Block ${u.display_name}? They won't be able to start or send you direct messages.`, "Block", true)) return;
+      try { await api("/api/me/blocked", { method: "POST", json: { user_id: u.id } }); await reloadSettings(); } catch (e) { toast(e.message); }
+    } }, "Block"))) : [h("p", { class: "muted" }, "No people found.")]));
+  };
+  search.addEventListener("input", draw);
+  const picker = h("div", { class: "blocked-picker-drawer" + (state.blockDrawerOpen ? " open" : "") },
+    h("label", { class: "field" }, h("span", {}, "Find someone"), search), list);
+  draw();
+  const rows = blocked.map((u) => h("div", { class: "blocked-contact-row" }, avatar(u.display_name, u.id, u.avatar_url), h("span", {}, h("b", {}, u.display_name), h("small", {}, "@" + u.username)), h("button", { class: "btn small", type: "button", onclick: async () => {
+    try { await api(`/api/me/blocked/${u.id}`, { method: "DELETE" }); await reloadSettings(); } catch (e) { toast(e.message); }
+  } }, "Unblock")));
+  root.append(
+    h("div", { class: "settings-section-title blocked-section-title" }, h("h2", {}, "Blocked contacts"), h("p", {}, "People you block cannot start or send you direct messages.")),
+    h("button", { class: "btn block-add", type: "button", onclick: (event) => { state.blockDrawerOpen = !state.blockDrawerOpen; picker.classList.toggle("open", state.blockDrawerOpen); event.currentTarget.setAttribute("aria-expanded", state.blockDrawerOpen ? "true" : "false"); } }, icon("plus"), "Block a contact"),
+    picker,
+    h("div", { class: "blocked-list" }, h("h3", {}, `Blocked (${blocked.length})`), ...(rows.length ? rows : [h("p", { class: "muted" }, "No blocked contacts.")])));
+}
+
+function renderAccountSettings(root) {
+  const sectionTitle = h("div", { class: "settings-section-title" },
+    h("h2", {}, "Account"), h("p", {}, "Manage your password and account status."));
+  const passwordRow = h("div", { class: "account-setting-row" },
+    h("div", {}, h("b", {}, "Change password"), h("small", {}, "Update your password after confirming your current one.")),
+    h("button", { class: "btn", type: "button", onclick: openPassword }, "Change"));
+  const logoutRow = h("div", { class: "account-setting-row" },
+    h("div", {}, h("b", {}, "Log out"), h("small", {}, "Sign out of this device.")),
+    h("button", { class: "btn", type: "button", onclick: logoutCurrentUser }, "Log out"));
+
+  const period = h("select", { "aria-label": "Deactivation period" },
+    h("option", { value: "7_days" }, "7 days"),
+    h("option", { value: "1_month" }, "1 month"),
+    h("option", { value: "6_months" }, "6 months"),
+    h("option", { value: "custom" }, "Choose a date"));
+  const localDateValue = (value) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+  const minDate = new Date(); minDate.setDate(minDate.getDate() + 1);
+  const maxDate = new Date(); maxDate.setDate(maxDate.getDate() + 366);
+  const customDate = h("input", { type: "date", min: localDateValue(minDate), max: localDateValue(maxDate), "aria-label": "Reactivate on" });
+  const customField = h("label", { class: "field", hidden: true }, h("span", {}, "Reactivate on"), customDate);
+  const password = h("input", { type: "password", required: true, autocomplete: "current-password", "aria-label": "Confirm your password" });
+  const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+  const submit = h("button", { class: "btn primary", type: "submit" }, "Deactivate account");
+  const panel = h("div", { class: "account-dropdown" });
+  const form = h("form", { class: "account-deactivate-form", onsubmit: async (event) => {
+    event.preventDefault(); error.textContent = ""; submit.disabled = true;
+    if (period.value === "custom" && !customDate.value) {
+      error.textContent = "Choose a reactivation date."; submit.disabled = false; return;
+    }
+    try {
+      await api("/api/me/deactivate", { method: "POST", json: {
+        period: period.value,
+        custom_until: period.value === "custom" ? Math.floor(new Date(`${customDate.value}T00:00:00`).getTime() / 1000) : null,
+        password: password.value,
+      } });
+      await signedOut();
+    } catch (ex) { error.textContent = ex.message; submit.disabled = false; }
+  } },
+    h("p", { class: "muted" }, "Your account will be hidden until the selected reactivation date. You can sign in again after that date."),
+    h("label", { class: "field" }, h("span", {}, "Deactivate for"), period), customField,
+    h("label", { class: "field" }, h("span", {}, "Confirm your password"), password),
+    error, h("div", { class: "dlg-actions" }, submit));
+  panel.append(form);
+  const resizePanel = () => { if (panel.classList.contains("open")) panel.style.maxHeight = `${panel.scrollHeight}px`; };
+  period.addEventListener("change", () => { customField.hidden = period.value !== "custom"; resizePanel(); });
+  const trigger = h("button", { class: "account-setting-row account-setting-trigger", type: "button", "aria-expanded": "false", onclick: () => {
+    const opening = trigger.getAttribute("aria-expanded") !== "true";
+    trigger.setAttribute("aria-expanded", opening ? "true" : "false");
+    trigger.querySelector(".account-setting-action").textContent = opening ? "Close" : "Choose duration";
+    panel.classList.toggle("open", opening);
+    panel.style.maxHeight = opening ? `${panel.scrollHeight}px` : "0px";
+    if (opening) password.focus({ preventScroll: true });
+  } },
+    h("div", {}, h("b", {}, "Deactivate account"), h("small", {}, "Temporarily disable your account and reactivate it automatically later.")),
+    h("span", { class: "account-setting-action" }, "Choose duration"));
+  const deactivateCard = h("div", { class: "account-deactivate-card" }, trigger, panel);
+  const deleteRow = h("div", { class: "account-setting-row danger" },
+    h("div", {}, h("b", {}, "Delete account"), h("small", {}, "Permanently remove your access and personal profile information.")),
+    h("button", { class: "btn danger-btn", type: "button", onclick: openDeleteAccount }, "Delete account"));
+
+  root.append(sectionTitle, h("div", { class: "account-settings-list" }, passwordRow, logoutRow, deactivateCard, deleteRow));
 }
 
 async function selectGroup(id, { openPane = true } = {}) {
+  state.view = "chat";
+  $("#app")?.classList.remove("settings-open");
   state.activeId = id;
   state.chatSearch = "";
   state.unread.delete(id);
@@ -721,11 +1086,13 @@ function renderConvo() {
     oninput: (e) => { state.chatSearch = e.target.value; renderRows(); } });
   const searchButton = h("button", { class: "icon-btn", type: "button", title: "Search messages", "aria-label": "Search messages",
     onclick: () => { searchInput.classList.toggle("hidden"); if (searchInput.classList.contains("hidden")) { searchInput.value = ""; state.chatSearch = ""; renderRows(); } else searchInput.focus(); } }, icon("search"));
+  const refreshButton = h("button", { class: "icon-btn convo-refresh", type: "button", title: "Refresh conversation", "aria-label": "Refresh conversation",
+    onclick: (event) => refreshActiveConversation(event.currentTarget) }, icon("refresh"));
   const head = h("header", { class: "convo-head" + (isNotice ? " notice-head" : "") },
     h("button", { class: "icon-btn back", type: "button", title: "Back to chats", "aria-label": "Back to chats", onclick: () => $("#app").classList.remove("chat-open") }, icon("back")),
     h("div", { class: "head-avatar" }, conversationAvatar(g), g.kind === "dm" && h("i", { class: "presence-dot" + (state.online.has(g.other_id) ? " online" : ""), title: state.online.has(g.other_id) ? "Online" : "Offline" })),
     h("div", { class: "titles" }, h("h2", {}, g.title), h("div", { class: "sub", id: "sub" })),
-    h("div", { class: "head-tools" }, searchInput, searchButton,
+    h("div", { class: "head-tools" }, searchInput, searchButton, refreshButton,
       g.kind !== "dm" && h("button", { class: "icon-btn", id: "membersbtn", type: "button", title: "View members", "aria-label": "View members", onclick: toggleMembers }, icon("users"))));
 
   const messages = h("div", { class: "messages", id: "messages" },
@@ -812,6 +1179,34 @@ function renderSub() {
   }
 }
 
+async function refreshActiveConversation(button) {
+  const gid = state.activeId;
+  if (!gid || button?.disabled) return;
+  const originalScroll = $("#messages")?.scrollTop ?? 0;
+  const draft = $(".composer textarea")?.value ?? "";
+  if (button) { button.disabled = true; button.classList.add("is-refreshing"); }
+  try {
+    // Re-fetch both sides of the conversation metadata so profile changes,
+    // group membership and media references are reflected for every participant.
+    clearAvatarImageCache();
+    await Promise.all([refreshUsers(), refreshGroups()]);
+    if (!activeGroup() || state.activeId !== gid) return;
+    await loadHistory(gid);
+    if (activeGroup()?.kind !== "dm") await loadMembers(gid);
+    renderConvo();
+    const composer = $(".composer textarea");
+    if (composer) composer.value = draft;
+    renderRows();
+    renderOlder();
+    const scroller = $("#messages");
+    if (scroller) scroller.scrollTop = Math.min(originalScroll, scroller.scrollHeight);
+  } catch (error) {
+    toast(error.message || "Couldn't refresh this conversation.");
+  } finally {
+    if (button?.isConnected) { button.disabled = false; button.classList.remove("is-refreshing"); }
+  }
+}
+
 async function loadHistory(gid, before) {
   try {
     const q = before ? `?before=${before}&limit=50` : "?limit=50";
@@ -820,6 +1215,7 @@ async function loadHistory(gid, before) {
     const merged = before ? [...data.messages, ...existing] : mergeById(existing, data.messages);
     state.msgs.set(gid, merged);
     if (before || !state.hasMore.has(gid)) state.hasMore.set(gid, data.has_more);
+    scheduleDisappearingRefresh();
   } catch (e) { toast(e.message); }
 }
 function mergeById(a, b) {
@@ -847,9 +1243,9 @@ function messageRows(m, prev, notice) {
   // Older message payloads may not carry profile fields. Resolve them from the
   // freshly-loaded user directory so both DM participants see the sender's photo.
   const sender = userById(m.user_id);
-  const senderName = m.display_name || sender?.display_name || m.username || "Unknown user";
-  const senderAvatarUrl = m.avatar_url || sender?.avatar_url || null;
-  const senderBio = m.bio || sender?.bio || "";
+  const senderName = sender?.display_name || m.display_name || m.username || "Unknown user";
+  const senderAvatarUrl = sender ? sender.avatar_url : (m.avatar_url || null);
+  const senderBio = sender ? sender.bio : (m.bio || "");
   if (!prev || dayKey(prev.created_at) !== dayKey(m.created_at)) {
     rows.push(h("div", { class: "day" }, h("span", {}, dayLabel(m.created_at))));
   }
@@ -911,7 +1307,8 @@ function messageRows(m, prev, notice) {
 function renderRows() {
   const box = $("#rows"), g = activeGroup();
   if (!box || !g) return;
-  const all = state.msgs.get(g.id) || [];
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const all = (state.msgs.get(g.id) || []).filter((m) => !m.expires_at || m.expires_at > nowSeconds);
   const query = state.chatSearch.trim().toLocaleLowerCase();
   const list = query ? all.filter((m) => `${m.body || ""} ${m.display_name || ""} ${m.file?.name || ""}`.toLocaleLowerCase().includes(query)) : all;
   if (!list.length) {
@@ -920,6 +1317,21 @@ function renderRows() {
     return;
   }
   box.replaceChildren(...list.flatMap((m, i) => messageRows(m, list[i - 1], g.kind === "announcement")));
+}
+
+function scheduleDisappearingRefresh() {
+  clearTimeout(state.disappearingRefreshTimer);
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const expiries = state.groups.map((g) => g.last_expires_at).filter((t) => t && t > nowSeconds);
+  for (const messages of state.msgs.values()) {
+    for (const message of messages) if (message.expires_at && message.expires_at > nowSeconds) expiries.push(message.expires_at);
+  }
+  if (!expiries.length) return;
+  const next = Math.min(...expiries);
+  state.disappearingRefreshTimer = setTimeout(async () => {
+    renderRows();
+    try { await refreshGroups(); } catch { /* next normal refresh will update previews */ }
+  }, Math.max(50, (next - nowSeconds) * 1000 + 80));
 }
 
 function scrollDown(force) {
@@ -939,6 +1351,7 @@ function onIncoming(m) {
     g.last_message = m.body || (m.file ? "Shared a file" : "");
     g.last_at = m.created_at;
     g.last_user_id = m.user_id;
+    g.last_expires_at = m.expires_at || null;
   }
   if (m.group_id === state.activeId && g) {
     const box = $("#rows");
@@ -949,6 +1362,7 @@ function onIncoming(m) {
     state.unread.set(m.group_id, (state.unread.get(m.group_id) || 0) + 1);
   }
   renderRail();
+  scheduleDisappearingRefresh();
 }
 
 /* ---------------------------------------------------------------- members panel */
@@ -1003,7 +1417,10 @@ async function setRole(gid, uid, role) {
   catch (e) { toast(e.message); loadMembers(gid); }
 }
 async function removeMember(gid, uid, name, self = false) {
-  if (!confirm(self ? "Leave this group? You'll need an admin to add you back." : `Remove ${name} from this group?`)) return;
+  const accepted = await confirmDialog(self ? "Leave group" : "Remove member",
+    self ? "Leave this group? You'll need an admin to add you back." : `Remove ${name} from this group?`,
+    self ? "Leave group" : "Remove", true);
+  if (!accepted) return;
   try { await api(`/api/groups/${gid}/members/${uid}`, { method: "DELETE" }); if (!self) await loadMembers(gid); }
   catch (e) { toast(e.message); }
 }
@@ -1084,10 +1501,21 @@ function connectSocket() {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === "message") onIncoming(msg.message);
     else if (msg.type === "error") toast(msg.message);
-    else if (msg.type === "presence") { state.online = new Set(msg.online); renderRail(); renderSub(); renderMembers(); }
+    else if (msg.type === "presence") { state.online = new Set(msg.online.filter((id) => userById(id)?.can_see_activity)); renderRail(); renderSub(); renderMembers(); }
     else if (msg.type === "groups_changed") refreshGroups().then(() => { if (!activeGroup()) { renderConvo(); } else renderMembers(); });
     else if (msg.type === "members_changed") { if (msg.group_id === state.activeId) loadMembers(msg.group_id); }
-    else if (msg.type === "users_changed") refreshUsers().then(renderMembers);
+    else if (msg.type === "users_changed") {
+      clearAvatarImageCache();
+      Promise.all([refreshUsers(), refreshGroups()]).then(() => {
+        if (state.view === "settings") { renderRail(); renderSettingsMain(); }
+        else if (activeGroup()) {
+          const sc = $("#messages")?.scrollTop || 0;
+          renderConvo(); renderRows();
+          if ($("#messages")) $("#messages").scrollTop = sc;
+        }
+        renderMembers();
+      });
+    }
   };
   ws.onclose = async () => {
     clearInterval(ping);
@@ -1174,6 +1602,38 @@ function openPassword() {
   });
 }
 
+async function logoutCurrentUser() {
+  try { await api("/api/logout", { method: "POST" }); } catch { /* session may already be invalid */ }
+  await signedOut();
+}
+
+function openDeleteAccount() {
+  dialog("Delete account", (body, close) => {
+    const warning = h("p", { class: "account-warning" },
+      "This will sign you out and remove your profile details and account access. Historical chat messages remain in conversations as messages from Deleted User.");
+    const password = h("input", { type: "password", required: true, autocomplete: "current-password" });
+    const confirmation = h("input", { type: "text", required: true, autocomplete: "off", autocapitalize: "characters", spellcheck: "false", placeholder: "Type DELETE" });
+    const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+    const submit = h("button", { class: "btn danger-btn", type: "submit", disabled: true }, "CONFIRM");
+    const validate = () => { submit.disabled = !(password.value.length > 0 && confirmation.value === "DELETE"); };
+    password.addEventListener("input", validate);
+    confirmation.addEventListener("input", validate);
+    body.append(h("form", { onsubmit: async (event) => {
+      event.preventDefault(); error.textContent = "";
+      if (confirmation.value !== "DELETE") { error.textContent = 'Type "DELETE" exactly to continue.'; return; }
+      try {
+        await api("/api/me/delete", { method: "POST", json: { password: password.value, confirmation: confirmation.value } });
+        close(); await signedOut();
+      } catch (ex) { error.textContent = ex.message; }
+    } }, warning,
+    h("label", { class: "field" }, h("span", {}, "Current password"), password),
+    h("label", { class: "field" }, h("span", {}, 'Type "DELETE" to confirm'), confirmation),
+    error, h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit)));
+    password.focus();
+  });
+}
+
+
 function openAdmin() {
   dialog("People and groups", (body) => {
     const render = async () => {
@@ -1215,7 +1675,7 @@ function openAdmin() {
       const groupRows = groups.map((g) => h("div", { class: "row" },
         h("span", { class: "grow" }, g.name, " ", h("span", { class: "muted" }, `${g.members} members`), " ", g.kind === "announcement" && h("span", { class: "tag warn" }, "Announcements")),
         g.name !== "General" && h("button", { class: "btn small danger", onclick: async () => {
-          if (!confirm(`Delete "${g.name}" with all its messages and files? This can't be undone.`)) return;
+          if (!await confirmDialog("Delete group", `Delete "${g.name}" with all its messages and files? This can't be undone.`, "Delete group", true)) return;
           try { await api(`/api/groups/${g.id}`, { method: "DELETE" }); await refreshGroups(); renderConvo(); await render(); } catch (e) { toast(e.message); }
         } }, "Delete")));
 

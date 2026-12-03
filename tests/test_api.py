@@ -238,3 +238,157 @@ def test_public_signup_profile_and_avatar(admin):
         "username": "namecheck", "password": PW, "confirm_password": PW, "display_name": "A name that is way too long"
     })
     assert too_long.status_code == 422
+
+
+def test_profile_privacy_activity_username_cooldown_and_blocking(admin):
+    boss, _ = login("boss")
+    for name in ("privacy_a", "privacy_b", "privacy_c"):
+        response = boss.post("/api/admin/users", json={"username": name, "password": PW, "display_name": name.title()})
+        assert response.status_code == 200, response.text
+    a, _ = login("privacy_a")
+    b, _ = login("privacy_b")
+    c, _ = login("privacy_c")
+    ids = {u["username"]: u["id"] for u in boss.get("/api/users").json()}
+
+    # A direct chat makes the two people contacts for privacy purposes.
+    assert a.post("/api/dm", json={"user_id": ids["privacy_b"]}).status_code == 200
+    assert a.patch("/api/me/profile", json={"display_name": "Privacy A", "bio": "Just for contacts", "username": "privacy_a_new"}).status_code == 200
+    settings = a.get("/api/me/settings").json()
+    assert settings["profile"]["username"] == "privacy_a_new"
+    assert settings["username_change_after"] is not None
+    assert a.patch("/api/me/profile", json={"username": "privacy_a_again"}).status_code == 429
+
+    assert a.patch("/api/me/privacy", json={
+        "about_visibility": "contacts", "activity_visibility": "nobody", "show_activity": True
+    }).status_code == 200
+    b_users = {u["id"]: u for u in b.get("/api/users").json()}
+    c_users = {u["id"]: u for u in c.get("/api/users").json()}
+    assert b_users[ids["privacy_a"]]["bio"] == "Just for contacts"
+    assert c_users[ids["privacy_a"]]["bio"] == ""
+
+    from app.main import visible_online_ids
+    assert ids["privacy_a"] not in visible_online_ids(ids["privacy_b"], [ids["privacy_a"], ids["privacy_b"]])
+    assert a.patch("/api/me/privacy", json={"show_activity": False}).status_code == 200
+    assert visible_online_ids(ids["privacy_a"], [ids["privacy_a"], ids["privacy_b"]]) == []
+
+    assert a.post("/api/me/blocked", json={"user_id": ids["privacy_b"]}).status_code == 200
+    assert a.get("/api/me/blocked").json()[0]["id"] == ids["privacy_b"]
+    assert b.post("/api/dm", json={"user_id": ids["privacy_a"]}).status_code == 403
+    assert a.delete(f"/api/me/blocked/{ids['privacy_b']}").status_code == 200
+    assert a.post("/api/dm", json={"user_id": ids["privacy_b"]}).status_code == 200
+
+
+def test_avatar_privacy_and_contacts_except(admin):
+    import base64
+    boss, _ = login("boss")
+    for name in ("profile_owner", "profile_contact", "profile_other"):
+        assert boss.post("/api/admin/users", json={"username": name, "password": PW, "display_name": name}).status_code == 200
+    owner, _ = login("profile_owner")
+    contact, _ = login("profile_contact")
+    other, _ = login("profile_other")
+    ids = {u["username"]: u["id"] for u in boss.get("/api/users").json()}
+    assert owner.post("/api/dm", json={"user_id": ids["profile_contact"]}).status_code == 200
+    png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" +
+           b"\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00" +
+           b"\x1f\x15\xc4\x89" + b"\x00\x00\x00\x0bIDATx\x9cc````\x00\x00\x00\x05\x00\x01" +
+           b"\xa5\xf6\x1e\x00" + b"\x00\x00\x00\x00IEND\xaeB`\x82")
+    data_url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    updated = owner.patch("/api/me/profile", json={"avatar_data": data_url, "bio": "hello contacts"})
+    assert updated.status_code == 200, updated.text
+    avatar_url = updated.json()["avatar_url"]
+    assert avatar_url
+
+    assert owner.patch("/api/me/privacy", json={"avatar_visibility": "nobody", "about_visibility": "except",
+                                                   "exceptions": {"about_visibility": [ids["profile_contact"]]}}).status_code == 200
+    assert owner.get(avatar_url).status_code == 200
+    assert contact.get(avatar_url).status_code == 404
+    assert other.get(avatar_url).status_code == 404
+    contact_rows = {u["id"]: u for u in contact.get("/api/users").json()}
+    other_rows = {u["id"]: u for u in other.get("/api/users").json()}
+    assert contact_rows[ids["profile_owner"]]["bio"] == ""
+    assert other_rows[ids["profile_owner"]]["bio"] == ""
+
+    assert owner.patch("/api/me/privacy", json={"avatar_visibility": "contacts", "about_visibility": "contacts"}).status_code == 200
+    assert contact.get(avatar_url).status_code == 200
+    assert other.get(avatar_url).status_code == 404
+    contact_rows = {u["id"]: u for u in contact.get("/api/users").json()}
+    assert contact_rows[ids["profile_owner"]]["bio"] == "hello contacts"
+
+
+def test_disappearing_message_default_applies_to_new_dms_and_both_participants(admin):
+    from app.db import db
+    from app.main import now, store_message
+
+    boss, boss_login = login("boss")
+    assert boss_login.status_code == 200
+    for name in ("timer_a", "timer_b", "timer_c"):
+        assert boss.post("/api/admin/users", json={"username": name, "password": PW}).status_code == 200
+    a, _ = login("timer_a")
+    b, _ = login("timer_b")
+    c, _ = login("timer_c")
+    ids = {u["username"]: u["id"] for u in boss.get("/api/users").json()}
+
+    # A DM that already exists must keep its original Off value when the default changes.
+    existing = a.post("/api/dm", json={"user_id": ids["timer_b"]}).json()
+    assert existing["disappearing_seconds"] == 0
+    with db() as conn:
+        permanent = store_message(conn, existing["id"], ids["timer_a"], "This one stays")
+    assert permanent["expires_at"] is None
+    assert a.patch("/api/me/privacy", json={"default_disappearing_seconds": 86400}).status_code == 200
+    assert a.get("/api/me/settings").json()["privacy"]["default_disappearing_seconds"] == 86400
+    assert a.patch("/api/me/privacy", json={"default_disappearing_seconds": 123}).status_code == 422
+    assert a.post("/api/dm", json={"user_id": ids["timer_b"]}).json()["disappearing_seconds"] == 0
+
+    # A newly-created DM takes the opener's default; the peer does not need to opt in.
+    new_dm = a.post("/api/dm", json={"user_id": ids["timer_c"]}).json()
+    assert new_dm["disappearing_seconds"] == 86400
+    with db() as conn:
+        sent = store_message(conn, new_dm["id"], ids["timer_a"], "This disappears for both people")
+    assert sent["expires_at"] is not None
+    assert abs(sent["expires_at"] - (now() + 86400)) <= 1
+    peer_history = c.get(f"/api/groups/{new_dm['id']}/messages").json()["messages"]
+    assert peer_history[-1]["body"] == "This disappears for both people"
+    # Expiry removes it from both users' visible history without deleting the database row.
+    with db() as conn:
+        conn.execute("UPDATE messages SET expires_at=? WHERE id=?", (now() - 1, sent["id"]))
+        assert conn.execute("SELECT 1 FROM messages WHERE id=?", (sent["id"],)).fetchone()
+    assert a.get(f"/api/groups/{new_dm['id']}/messages").json()["messages"] == []
+    assert c.get(f"/api/groups/{new_dm['id']}/messages").json()["messages"] == []
+
+
+def test_account_delete_and_timed_deactivation(admin):
+    from app.db import db
+    from app.main import now
+
+    boss, boss_login = login("boss")
+    assert boss_login.status_code == 200
+    assert boss.post("/api/admin/users", json={"username": "delete_target", "password": PW}).status_code == 200
+    deleter, _ = login("delete_target")
+    assert deleter.post("/api/me/delete", json={"password": PW, "confirmation": "no"}).status_code == 422
+    assert deleter.post("/api/me/delete", json={"password": "wrong password", "confirmation": "DELETE"}).status_code == 403
+    deleted = deleter.post("/api/me/delete", json={"password": PW, "confirmation": "DELETE"})
+    assert deleted.status_code == 200, deleted.text
+    assert deleter.get("/api/me").status_code == 401
+    assert login("delete_target")[1].status_code == 401
+
+    assert boss.post("/api/admin/users", json={"username": "pause_target", "password": PW}).status_code == 200
+    paused, _ = login("pause_target")
+    result = paused.post("/api/me/deactivate", json={"period": "7_days", "password": PW})
+    assert result.status_code == 200, result.text
+    assert paused.get("/api/me").status_code == 401
+    assert login("pause_target")[1].status_code == 403
+    with db() as conn:
+        uid = conn.execute("SELECT id FROM users WHERE username='pause_target'").fetchone()[0]
+        conn.execute("UPDATE users SET deactivated_until=? WHERE id=?", (now() - 1, uid))
+    reactivated, login_result = login("pause_target")
+    assert login_result.status_code == 200
+    assert reactivated.get("/api/me").status_code == 200
+
+    assert boss.post("/api/admin/users", json={"username": "custom_pause", "password": PW}).status_code == 200
+    custom_client, _ = login("custom_pause")
+    custom_until = now() + 3 * 86400
+    custom = custom_client.post("/api/me/deactivate", json={
+        "period": "custom", "custom_until": custom_until, "password": PW,
+    })
+    assert custom.status_code == 200, custom.text
+    assert custom.json()["deactivated_until"] == custom_until

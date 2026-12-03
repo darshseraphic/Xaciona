@@ -27,7 +27,7 @@ def make_cert(cert_path: Path, key_path: Path) -> None:
     from cryptography.x509.oid import NameOID
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Xaciona")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "XACIONA")])
     names = [x509.DNSName("localhost"), x509.DNSName("xaciona.local"), x509.DNSName(socket.gethostname()),
              x509.IPAddress(ipaddress.ip_address("127.0.0.1")), x509.IPAddress(ipaddress.ip_address(lan_ip()))]
     now = datetime.datetime.now(datetime.timezone.utc)

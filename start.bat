@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-title Xaciona
+title XACIONA
 
 if exist ".venv\Scripts\python.exe" goto run
 
@@ -16,7 +16,7 @@ pause
 exit /b 1
 
 :make
-echo Setting up Xaciona for the first time.
+echo Setting up XACIONA for the first time.
 echo This downloads about 30 MB, needs internet this one time only, and can take a few minutes.
 echo.
 %PY% -m venv .venv
@@ -27,10 +27,10 @@ if errorlevel 1 goto fail
 
 :run
 echo.
-echo Starting Xaciona...
+echo Starting XACIONA...
 ".venv\Scripts\python.exe" run.py --https %*
 echo.
-echo Xaciona has stopped.
+echo XACIONA has stopped.
 pause
 exit /b 0
 

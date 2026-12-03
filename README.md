@@ -1,7 +1,11 @@
-# Xaciona (MVP)
+# XACIONA (MVP)
 
 Private chat for an office network. One computer runs the server; everyone else opens it in a browser.
 No internet needed, nothing is sent to any outside service, and no fonts, scripts or images load from the web.
+
+## Brand assets
+
+The official XACIONA mark is `app/static/brand-logo.png`; the sidebar, browser icon, Apple touch icon, and installable app manifest all use the same artwork.
 
 ## What's in this MVP
 
@@ -17,6 +21,8 @@ No internet needed, nothing is sent to any outside service, and no fonts, script
 - Message times sit at the lower-right of each bubble or media preview; attachment downloads use a compact icon button at the upper-right
 - Online dots, unread counts, and a responsive full-screen layout that fills the browser viewport and responds to mobile keyboard resizing
 - Squircle-style 28px inner corners and 43px outer/login-card corners
+- Optional disappearing-message defaults for newly-created one-to-one chats: Off, 24 hours, 7 days, or 90 days
+- Account controls for password changes, sign-out, temporary deactivation, and confirmed account deletion
 - Installable as an app from the browser menu
 - Optional HTTPS and the name `xaciona.local` so nobody types an IP address
 
@@ -32,7 +38,7 @@ Needs Python 3.10 or newer.
 The first run installs what it needs. It then prints the addresses to share, for example
 `https://192.168.1.20:8484`.
 
-On the first launch, the server terminal prompts for the administrator **Username** and **Password**. This creates the server admin account before the app starts. Keep this terminal window open while Xaciona is running.
+On the first launch, the server terminal prompts for the administrator **Username** and **Password**. This creates the server admin account before the app starts. Keep this terminal window open while XACIONA is running.
 
 People can then open the address and use **New Here?** to create their own standard member account, or **Login** if they already have one. New sign-ups never receive admin privileges. The server admin can also manage people and groups from *People and groups*.
 
@@ -41,11 +47,11 @@ Manual start instead: `pip install -r requirements.txt`, then `python run.py --h
 
 ### If start.bat seems stuck
 
-- **"Setting up Xaciona for the first time"**: it's downloading about 30 MB. This needs internet **once**, and you'll see
+- **"Setting up XACIONA for the first time"**: it's downloading about 30 MB. This needs internet **once**, and you'll see
   progress lines. After that it starts instantly and works offline. On a computer with no internet, run the first setup
   elsewhere and copy the whole folder (including `.venv`) to the server computer, which must have the same Windows and Python version.
-- **"Xaciona is running. Leave this window open."**: that's the normal finished state. The window shows nothing more because
-  the server is running. Open the printed address in a browser. Closing the window stops Xaciona.
+- **"XACIONA is running. Leave this window open."**: that's the normal finished state. The window shows nothing more because
+  the server is running. Open the printed address in a browser. Closing the window stops XACIONA.
 - **"Python 3.10 or newer was not found"**: install Python from python.org and tick "Add python.exe to PATH".
 - **Setup failed**: scroll up for the reason, fix it, and run `start.bat` again. It cleans up after a failed setup.
 
@@ -72,6 +78,32 @@ Camera and microphone (for the future calls feature) only work on HTTPS pages, s
 A group you aren't in looks like it doesn't exist. Server admins can manage a group without being able to read it
 until they add themselves.
 
+## Account and privacy settings
+
+Open **Settings** from the top-left toolbar. The left conversation list becomes the settings navigation,
+and the main panel displays the selected settings page.
+
+- **Profile:** update your profile picture (30 MB upload maximum, with a circular cropper), display name
+  (20 characters maximum), username, and About bio (30 characters maximum). Usernames are unique and can
+  be changed once every 12 days after a successful change.
+- **Privacy:** control who can see your profile picture, About, and activity: Everyone, My Contacts,
+  My contacts except, or Nobody. Contacts are people with whom you have an existing direct chat.
+  The exception drawer lets you choose individual contacts to exclude. Turning off **Show active indicator**
+  also opts you out of seeing other users' online indicators. Block and unblock contacts from the same
+  Privacy page; a blocked relationship prevents new direct chats and
+  message/file sending in an existing one, and hides each person's presence and private profile fields
+  from the other. **Disappearing messages** sets the default for new one-to-one conversations only;
+  existing chats are not changed. The person who creates the new DM sets its timer, which applies to both
+  participants. Expired messages disappear from both participants' visible history but are retained in
+  the server database; files are not automatically purged from server storage.
+- **Account:** change your password after confirming the current password, log out, temporarily deactivate
+  for 7 days, 1 month, 6 months or until a chosen date, or delete your account after password and typed-word
+  confirmation. Deactivated accounts become available for sign-in again after their reactivation date.
+  Deleting an account removes its credentials and personal profile fields; historical messages remain and
+  are attributed to **Deleted User**.
+
+These preferences are stored server-side in SQLite and are preserved when the server restarts.
+
 ## Settings (environment variables)
 
 | Variable | Default | Meaning |
@@ -92,7 +124,9 @@ until they add themselves.
 ## Tests
 
 `pip install -r requirements-dev.txt`, then `python -m pytest tests`. They cover login, lockout, roles, announcement
-rules, live chat, resumable upload and download, direct messages, profile registration and avatars, deactivation and cross-site request blocking.
+rules, live chat, resumable upload and download, direct messages, profile registration and avatars, account profile edits,
+username cooldown, privacy visibility, online presence filtering, contact blocking, disappearing-message expiry,
+account deletion, timed deactivation and cross-site request blocking.
 
 ## Layout
 
@@ -107,3 +141,7 @@ app/security.py   password and token hashing
 app/static/       the web app (HTML, CSS, JavaScript)
 tests/            automated tests
 ```
+
+## Interface feedback dialogs
+
+Transient top/bottom toast notifications have been replaced with centered, theme-aware XACIONA dialog boxes. Success and error messages now require an explicit **OK** acknowledgement. Destructive confirmations (such as blocking a contact, leaving/removing a group member, or deleting a group) use matching in-app confirmation dialogs instead of native JavaScript `confirm()` popups.
