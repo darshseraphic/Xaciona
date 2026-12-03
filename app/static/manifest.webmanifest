@@ -1,0 +1,10 @@
+{
+  "name": "Xaciona",
+  "short_name": "Xaciona",
+  "description": "Private messaging for your local network",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f3f3",
+  "theme_color": "#272727",
+  "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
