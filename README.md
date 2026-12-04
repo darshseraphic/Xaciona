@@ -1,147 +1,549 @@
-# XACIONA (MVP)
+# XACIONA
 
-Private chat for an office network. One computer runs the server; everyone else opens it in a browser.
-No internet needed, nothing is sent to any outside service, and no fonts, scripts or images load from the web.
+XACIONA is a self-hosted messaging application for a private office or local network. One computer runs the application server; other people connect to it using a web browser on the same network. The application serves its own interface assets and stores accounts, conversations, settings, and uploaded files on the host computer.
 
-## Brand assets
+This document describes the code and features in this repository revision. It includes installation, first-run setup, account lifecycle, administration, messaging, storage, security, testing, and the purpose of each project file.
 
-The official XACIONA mark is `app/static/brand-logo.png`; the sidebar, browser icon, Apple touch icon, and installable app manifest all use the same artwork.
+## Contents
 
-## What's in this MVP
+1. [Project capabilities](#project-capabilities)
+2. [Requirements](#requirements)
+3. [Installation and startup](#installation-and-startup)
+4. [First-run administrator setup](#first-run-administrator-setup)
+5. [Creating and approving a user account](#creating-and-approving-a-user-account)
+6. [Signing in and signing out](#signing-in-and-signing-out)
+7. [Messaging and file sharing](#messaging-and-file-sharing)
+8. [Groups, roles, and administration](#groups-roles-and-administration)
+9. [Profile, privacy, and account management](#profile-privacy-and-account-management)
+10. [Deleting an account](#deleting-an-account)
+11. [Message retention, reports, and attachment removal](#message-retention-reports-and-attachment-removal)
+12. [Security model and operational guidance](#security-model-and-operational-guidance)
+13. [Configuration and persistent data](#configuration-and-persistent-data)
+14. [Project file reference](#project-file-reference)
+15. [API and real-time interface overview](#api-and-real-time-interface-overview)
+16. [Tests](#tests)
+17. [Known limitations](#known-limitations)
 
-- Sign-in with username and password (passwords stored with Argon2, locked for a minute after 5 wrong tries)
-- Profile sign-up requests with a required 20-character display name, unique username, optional 30-character bio, and optional profile picture (up to 30 MB, with an interactive circular cropper); a server administrator must approve each request before the account can sign in
-- Channels, announcement channels (only group admins can post), and direct messages; sender names appear in group chats but stay hidden above messages in one-to-one chats; profile pictures stay visible beside each message in both, with the other participant's picture also shown in DM lists and headers
-- Roles per group: **admin**, **member**, **read only**. Server admins create people and groups
-- Live messages over WebSocket, with history kept on the server so people who were offline catch up
-- File sharing in 8 MB pieces that **resume** after a dropped connection. Drag and drop, images preview inline, and a quick picker for files, pictures, documents, music, and folders
-- Light, dark, and system theme modes, saved between visits
-- Theme-aware login fields that remain readable when focused or autofilled on phones
-- Compact message bubbles with tighter spacing inside consecutive message groups
-- Message times sit at the lower-right of each bubble or media preview; attachment downloads use a compact icon button at the upper-right
-- Online dots, unread counts, and a responsive full-screen layout that fills the browser viewport and responds to mobile keyboard resizing
-- Squircle-style 28px inner corners and 43px outer/login-card corners
-- Optional disappearing-message defaults for newly-created one-to-one chats: Off, 24 hours, 7 days, or 90 days
-- Account controls for password changes, sign-out, temporary deactivation, confirmed account deletion, and optional authenticator-app two-factor authentication using rotating 30-second TOTP codes
-- Installable as an app from the browser menu
-- Optional HTTPS and the name `xaciona.local` so nobody types an IP address
+## Project capabilities
 
-The **Drive** attachment picker currently selects a local folder from the device (browser support required); a cloud Drive provider is not connected.
+### Accounts and authentication
 
-Not in this MVP yet: video and voice calls, message edit/delete, end-to-end encryption, notifications, and cloud-drive integrations.
+- First-run creation of a server administrator from the server terminal.
+- User registration through a join request that requires administrator approval.
+- Administrator-created user accounts through the People and groups interface.
+- Unique usernames containing letters, numbers, periods, hyphens, or underscores; usernames are 3 to 32 characters long.
+- Passwords of at least 8 characters.
+- Password hashing using Argon2.
+- Login throttling after repeated failed attempts.
+- Optional authenticator-app two-factor authentication using six-digit, time-based one-time passwords (TOTP).
+- Session cookies with a 14-day maximum lifetime.
 
-## Start it
+### Conversations and messages
 
-Needs Python 3.10 or newer.
+- One-to-one direct messages.
+- Chat groups and announcement channels.
+- Live message delivery over WebSocket connections.
+- Stored message history and loading of earlier messages.
+- Message search within the open conversation and conversation-list search.
+- Replies, message forwarding, emoji reactions, message pinning, and personal starred messages.
+- A right-click message menu on desktop and a long-press menu on touch devices.
+- A recently used emoji row and a searchable emoji picker. The recent emoji list is kept in the browser's local storage.
+- Message reporting with a 60 percent eligible-member threshold and immediate administrator-report moderation.
+- Message deletion restricted to the sender or an administrator, with server-side authorization and an attributed tombstone.
+- Unread counts and online-presence indicators, subject to each user's privacy settings.
 
-**Windows:** double-click `start.bat`. **Linux/macOS:** run `./start.sh`.
-The launcher checks `requirements.txt` each time and installs any missing or newly-added packages (including the authenticator QR-code component). It then prints the addresses to share, for example
-`https://192.168.1.20:8484`.
+### Image and file sharing
 
-On the first launch, the server terminal prompts for the administrator **Username** and **Password**. This creates the server admin account before the app starts. Keep this terminal window open while XACIONA is running.
+- File uploads divided into 8 MiB chunks, with upload status and resumable transfer support.
+- Drag-and-drop uploads and an attachment picker for files, pictures, documents, audio, and local folders.
+- Inline previews for PNG, JPEG, GIF, and WebP images.
+- Consecutive image messages from the same sender, sent within a 120-second interval, are displayed as a gallery. The gallery shows up to four tiles and indicates additional images with a count. Selecting a tile opens the gallery viewer.
+- Individual attachment downloads.
+- A grouped image download is packaged as a ZIP file. Text messages can be downloaded as TXT files.
+- Attachment removal by the original sender or an administrator, with an immutable username snapshot and deletion timestamp retained on the message.
+- Missing server-side media is distinguished from an attachment removed through XACIONA; the interface does not guess who deleted an externally missing file.
 
-People can then open the address and use **New Here?** to submit a standard member join request, or **Login** if they already have an approved account. The account is not created or allowed to sign in until an administrator approves it from **Settings → Admin Management**. Administrators receive in-app join-request alerts; pending applicants can see their request status and resend it after a rejection. After three rejections, the submitted password hash and profile fields (including the picture and bio) are erased. Approved users receive standard member privileges only. The server admin can also manage people and groups from *People*.
+The attachment picker item labelled **Drive** currently opens the browser's local folder picker where supported. It is not connected to Google Drive, OneDrive, or another cloud storage provider.
 
-Manual start instead: `pip install -r requirements.txt`, then `python run.py --https`
-(or `python run.py` for plain HTTP on port 8000).
+### Interface and settings
 
-### If start.bat seems stuck
+- Light, dark, and system theme modes.
+- Responsive, full-screen interface for desktop and mobile browsers.
+- A single-row message composer with the attachment button, text field, and send button; the reply preview sits above that row.
+- Centered settings pages for Profile, Privacy, Account, and Admin Management, including centered profile labels and blocked-contact empty states.
+- Animated in-app dialogs for confirmations, emoji selection, image galleries, and message actions.
+- Rounded, squircle-style interface components and XACIONA branding.
+- Browser-installable web app manifest and locally served branding assets.
 
-- **Missing `qrcode` / `ModuleNotFoundError`**: run `start.bat` again; it now checks dependencies even when `.venv` already exists. Starting `run.py` directly also attempts to install this component automatically.
+## Requirements
 
-- **"Setting up XACIONA for the first time"**: it's downloading about 30 MB. This needs internet **once**, and you'll see
-  progress lines. After that it starts instantly and works offline. On a computer with no internet, run the first setup
-  elsewhere and copy the whole folder (including `.venv`) to the server computer, which must have the same Windows and Python version.
-- **"XACIONA is running. Leave this window open."**: that's the normal finished state. The window shows nothing more because
-  the server is running. Open the printed address in a browser. Closing the window stops XACIONA.
-- **"Python 3.10 or newer was not found"**: install Python from python.org and tick "Add python.exe to PATH".
-- **Setup failed**: scroll up for the reason, fix it, and run `start.bat` again. It cleans up after a failed setup.
+- Python 3.10 or newer.
+- A supported Windows, Linux, or macOS environment.
+- A modern browser with JavaScript enabled.
+- Network access between the server and client devices. The server computer must permit inbound connections on the selected port when other devices are expected to connect.
 
-### HTTPS (recommended for anything confidential)
+The launch scripts install Python dependencies from `requirements.txt`. An internet connection is normally required the first time dependencies are installed. Once dependencies are present, the application itself operates as a self-hosted service and does not require a cloud account or external messaging provider.
 
-Without HTTPS, passwords cross the network in plain text. `--https` creates a self-signed certificate,
-so each person sees a browser warning once and clicks through it. To avoid the warning, use
-[mkcert](https://github.com/FiloSottile/mkcert): install its root certificate on each office computer, then run
-`mkcert 192.168.1.20 xaciona.local localhost` and start with `python run.py --cert <file>.pem --key <file>-key.pem`.
+## Installation and startup
 
-Camera and microphone (for the future calls feature) only work on HTTPS pages, so set this up now.
+### Windows
 
-## Who can do what
+1. Install Python 3.10 or newer. During installation, enable the option to add Python to `PATH`.
+2. Extract the XACIONA project folder to a location where the Windows user account can write files.
+3. Double-click `start.bat`.
+4. On the first launch, the script creates a `.venv` virtual environment and installs the packages in `requirements.txt`. On later launches, it checks the requirements again so packages added by an update are installed into an existing environment.
+5. Complete the administrator setup described below.
+6. Open the local address printed in the terminal. With the default HTTPS launcher, this is normally `https://localhost:8484` on the server computer and `https://<server-LAN-address>:8484` from another device.
 
-| | Server admin | Group admin | Member | Read only |
-|---|---|---|---|---|
-| Add people, reset passwords, deactivate | yes | | | |
-| Create or delete groups | yes | | | |
-| Add/remove members, change roles | yes | yes | | |
-| Post in a chat group | if member | yes | yes | |
-| Post in an announcement channel | if group admin | yes | | |
-| Read and download files | members only | members only | members only | members only |
+Keep the terminal window open while XACIONA is running. Closing it or pressing Ctrl+C stops the server.
 
-A group you aren't in looks like it doesn't exist. Server admins can manage a group without being able to read it
-until they add themselves.
+### Linux and macOS
 
-## Account and privacy settings
+From a terminal, change to the extracted project directory and run:
 
-Open **Settings** from the top-left toolbar. The left conversation list becomes the settings navigation,
-and the main panel displays the selected settings page.
+```sh
+chmod +x start.sh
+./start.sh
+```
 
-- **Profile:** update your profile picture (30 MB upload maximum, with a circular cropper), display name
-  (20 characters maximum), username, and About bio (30 characters maximum). Usernames are unique and can
-  be changed once every 12 days after a successful change.
-- **Privacy:** control who can see your profile picture, About, and activity: Everyone, My Contacts,
-  My contacts except, or Nobody. Contacts are people with whom you have an existing direct chat.
-  The exception drawer lets you choose individual contacts to exclude. Turning off **Show active indicator**
-  also opts you out of seeing other users' online indicators. Block and unblock contacts from the same
-  Privacy page; a blocked relationship prevents new direct chats and
-  message/file sending in an existing one, and hides each person's presence and private profile fields
-  from the other. **Disappearing messages** sets the default for new one-to-one conversations only;
-  existing chats are not changed. The person who creates the new DM sets its timer, which applies to both
-  participants. Expired messages disappear from both participants' visible history but are retained in
-  the server database; files are not automatically purged from server storage.
-- **Account:** optionally enable authenticator-app two-factor authentication (standard TOTP: six digits, refresh every 30 seconds), change your password after confirming the current password, log out, temporarily deactivate for 7 days, 1 month, 6 months or until a chosen date, or delete your account after password and typed-word confirmation. Deactivated accounts become available for sign-in again after their reactivation date. When 2FA is enabled, sign-in requires the six-digit code after the password. Compatible apps include Google Authenticator, Microsoft Authenticator, Authy, 2FAS, 1Password and other TOTP apps.
-  Deleting an account removes its credentials and personal profile fields; historical messages remain and
-  are attributed to **Deleted User**.
+The script creates `.venv` if it does not exist, installs or updates the packages in `requirements.txt`, and starts XACIONA with HTTPS enabled.
 
-These preferences are stored server-side in SQLite and are preserved when the server restarts. TOTP seeds are encrypted at rest using the server-local `data/totp.key`; include this file in secure backups alongside the database. If that key is lost, enabled authenticator seeds cannot be decrypted.
+### Manual installation
 
-## Settings (environment variables)
+Windows PowerShell:
 
-| Variable | Default | Meaning |
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe run.py --https
+```
+
+Linux or macOS:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python run.py --https
+```
+
+For a local development run without HTTPS, use `python run.py`. Plain HTTP defaults to port `8000`; HTTPS defaults to port `8484`.
+
+### Startup options
+
+`run.py` supports the following command-line options:
+
+| Option | Purpose |
+|---|---|
+| `--host ADDRESS` | Interface to bind. The default is `0.0.0.0`, which makes the service reachable from the LAN. Use `127.0.0.1` to restrict it to the local computer. |
+| `--port PORT` | Override the default port: `8000` for HTTP or `8484` for HTTPS. |
+| `--https` | Enable HTTPS and create a self-signed certificate in the data folder when a certificate has not been supplied. |
+| `--cert FILE --key FILE` | Use a supplied TLS certificate and private key. Both options must be supplied together. |
+| `--no-mdns` | Disable optional local network name discovery for `xaciona.local`. |
+
+For example, to run HTTPS on port 9443 with a supplied certificate:
+
+```sh
+python run.py --port 9443 --cert server.pem --key server-key.pem
+```
+
+The optional `zeroconf` dependency advertises the service as `xaciona.local` on networks that support multicast DNS. If discovery is unavailable, use the IP address printed by the server.
+
+### Connecting from other devices
+
+Use the network URL printed by the server terminal. Both devices should be able to reach each other on the local network, and the server firewall must allow the configured port. A VPN or separate routed network may require additional firewall and routing configuration.
+
+The default HTTPS certificate is self-signed. Browsers therefore show a certificate warning until the certificate is trusted. For a managed deployment, use a certificate issued by a trusted internal certificate authority or a tool such as `mkcert`, and pass the resulting certificate and key using `--cert` and `--key`. Do not treat a browser warning as proof that the server identity has been verified.
+
+## First-run administrator setup
+
+When the database contains no user accounts, `run.py` initializes the database and prompts in the terminal for:
+
+- Administrator username.
+- Administrator password.
+
+The username must be 3 to 32 characters and may contain letters, numbers, periods, hyphens, and underscores. The password must contain at least 8 characters. The password is stored as an Argon2 hash, not as plaintext.
+
+The first-run account becomes the server administrator. XACIONA also creates the default **General** chat group and gives the administrator the group-admin role in that group.
+
+This prompt appears only when the configured database has no users. If an existing `data/officechat.db` is present and contains accounts, the first-run setup is skipped. Protect the data folder: it contains the database and other server-side secrets.
+
+## Creating and approving a user account
+
+There are two supported account-creation paths.
+
+### User-submitted join request
+
+1. Open the XACIONA sign-in page.
+2. Select **New Here?**.
+3. Enter a username, password, password confirmation, display name, and optional bio.
+4. Optionally select a profile picture. The supported picture formats are PNG, JPEG, GIF, and WebP, with a maximum upload size of 30 MiB.
+5. Submit the request.
+6. Wait for a server administrator to review it in **Settings → Admin Management**.
+
+A submitted request is pending, not an active account. The person cannot sign in until the administrator approves the request. The server administrator receives an in-app notification when a request arrives. The applicant can check the request status and resubmit a rejected request while the rejection limit has not been reached.
+
+After the third rejection, the submitted password hash and profile fields are erased from the join-request record. The minimal request-status record remains so that the old request token can report that the request was rejected and its submitted data was purged. A new request cannot be resubmitted using that exhausted request token.
+
+Once approved, the user is created as a standard member and is added to the General group if it exists. Approval does not grant administrator privileges.
+
+### Administrator-created account
+
+A server administrator can create an account directly:
+
+1. Open **People** from the application sidebar.
+2. Use the **Add a person** form.
+3. Enter the username, display name, and a temporary password of at least 8 characters.
+4. Select the administrator option only when the new person should receive server-wide administrator privileges.
+5. Select **Add person**.
+6. Give the new user their temporary password through an appropriate private channel.
+
+Administrator-created users do not need to pass through join-request approval. The administrator can later reset a password, change a user's administrator status, or deactivate/reactivate the account from the same People interface.
+
+## Signing in and signing out
+
+Approved users sign in with their username and password. If authenticator-app two-factor authentication is enabled, the sign-in flow asks for a six-digit code after the password has been accepted.
+
+Sessions are represented by an opaque cookie. The session lifetime is 14 days. The cookie is configured as HttpOnly and SameSite Strict; the Secure attribute is enabled when the application is served over HTTPS.
+
+To sign out, open **Settings → Account** and choose **Log out**. The server invalidates the current session and clears the browser cookie.
+
+## Messaging and file sharing
+
+### Direct messages
+
+Select **Start a new chat**, choose a person, and open the conversation. A direct conversation can only be created with an active, non-blocked user. Blocking between either participant makes the direct conversation unavailable for sending and downloading.
+
+### Groups and announcement channels
+
+Server administrators can create a group from **New group**. Choose a name, select either a chat group or an announcement channel, and optionally add members. Group membership and roles can later be managed from the group member panel by a group manager.
+
+A chat group allows its members with the Member or Admin role to post. In an announcement channel, only group members with the Admin role can post; other members can read but cannot send messages. A Read only member cannot post in either group type.
+
+### Message actions
+
+Open a message's interaction menu by right-clicking it on desktop or pressing and holding it on a touch screen. The menu provides the actions available to the current user:
+
+- **React:** choose one of the recent emojis or open the searchable emoji picker. Reactions are saved on the server and can be removed by the person who added them.
+- **Reply:** quote the selected message in the composer and send a reply linked to the original message.
+- **Forward:** copy a message to another conversation in which the user can post. Attachments are copied into the destination conversation.
+- **Pin / Unpin:** available to group managers in non-DM groups. A server administrator can manage non-DM groups; a group admin can manage the group where they hold that role.
+- **Star / Remove from Starred:** save a personal bookmark. The star icon beside conversation search opens **Starred items**. The server returns up to 200 starred messages for the signed-in user.
+- **Report:** submit a message report to moderation. Reporting one's own message is not allowed.
+- **Download:** download an individual file, a grouped image ZIP, or a TXT representation of a text message.
+- **Delete:** available for the sender's own message, a group administrator in that group, or a global administrator. A regular member cannot delete another member's message and does not see a Delete action for it. The server independently enforces this authorization and rejects unauthorized delete requests. An authorized deletion removes the message content and attachment for everyone and leaves a tombstone identifying the actor. When the sender deletes their own message the tombstone reads **@username deleted the message**. When an administrator removes another member's message it reads **Deleted by @admin**.
+- **Delete attachment:** available to the sender, a group administrator in that group, or a global administrator when the message contains an attachment. This removes only the media reference while keeping any text in the message. If a user deletes the attachment through XACIONA, the media placeholder reads **Deleted by @username**. If the file disappears outside XACIONA, only the media placeholder reads **This message is deleted from the server**. A regular member cannot remove another member's attachment.
+
+Consecutive image messages from the same sender are combined into a gallery when each adjacent upload is no more than 120 seconds apart. The gallery displays a maximum of four preview tiles and overlays a remaining-image count when more images belong to the group. Selecting a tile opens the gallery dialog. The grouped download endpoint builds a ZIP archive for the image sequence.
+
+### File upload behavior
+
+Files are transferred in 8 MiB chunks. The server records upload progress so a client can resume a transfer after a connection interruption. Temporary uploads older than seven days are cleaned up on server startup. The default configured maximum size for one file is 1024 GiB; this is a configured ceiling, not a performance guarantee. Actual transfer limits also depend on available disk space, filesystem limits, browser behavior, network throughput, and deployment resources.
+
+## Groups, roles, and administration
+
+XACIONA has a server-wide administrator role and three group membership roles.
+
+| Capability | Server administrator | Group admin | Member | Read only |
+|---|---:|---:|---:|---:|
+| Create accounts and manage server-wide users | Yes | No | No | No |
+| Create or delete non-DM groups | Yes | No | No | No |
+| Add/remove group members and change group roles | Yes, in groups they can manage | Yes, in their group | No | No |
+| Post in a chat group | When a member with posting permission | Yes | Yes | No |
+| Post in an announcement channel | When a group admin member | Yes | No | No |
+| Read or download group content | Only if a member | Yes | Yes | Yes |
+| Pin or unpin messages | In groups they can manage | In their group | No | No |
+
+Server administrators can use **People** to add accounts, reset passwords, grant or remove server-admin status, deactivate or reactivate accounts, and inspect group membership counts. The **Admin Management** settings page is for approving or rejecting pending join requests.
+
+A server administrator does not automatically become a member of every private group. Group membership is required to read that group's messages and files.
+
+## Profile, privacy, and account management
+
+Open **Settings** from the application toolbar. The settings workspace contains Profile, Privacy, Account, and, for server administrators, Admin Management. Settings pages use a centered layout on desktop and mobile.
+
+### Profile
+
+- Display name: required, up to 20 characters.
+- Username: unique, 3 to 32 characters; once changed successfully, it cannot be changed again for 12 days.
+- Bio: optional, up to 30 characters.
+- Profile picture: PNG, JPEG, GIF, or WebP; maximum upload size 30 MiB. The interface includes a circular cropper.
+
+The current profile editing screen centers the Name, Username, and Bio labels and their input text. The Profile picture label appears below the circular picture.
+
+### Privacy
+
+The user can configure visibility for the profile picture, About/bio, and activity indicator. Each visibility field supports:
+
+- Everyone.
+- My Contacts.
+- My Contacts Except.
+- Nobody.
+
+A contact is a user with whom a direct conversation exists. The exception controls can exclude selected contacts from a visibility category. The **Show active indicator** setting controls whether the user's activity is shared and also opts the user out of seeing other users' online indicators when disabled.
+
+The blocked-contacts area lists blocked accounts and provides controls to block or unblock users. A block prevents starting a new direct message and prevents messaging/file access in an existing direct conversation. It also hides presence and private profile fields between the two users.
+
+### Disappearing-message defaults
+
+The Privacy settings page can set a default duration for newly created one-to-one chats:
+
+- Off.
+- 24 hours.
+- 7 days.
+- 90 days.
+
+The person who creates a new direct conversation supplies the default that is stored on that conversation and applies to both participants. Changing the preference later does not alter existing conversations. The current setting is a default for new direct messages, not a per-message timer control for existing groups.
+
+### Account
+
+The Account section provides:
+
+- Authenticator-app two-factor authentication setup and disable controls.
+- Password change after confirming the current password.
+- Log out.
+- Temporary deactivation for 7 days, 1 month, 6 months, or a custom date within the next year.
+- Permanent account deletion with password verification and typed confirmation.
+
+When a password is changed, other active sessions and outstanding two-factor login challenges for that user are removed. The current session is retained.
+
+### Two-factor authentication setup
+
+1. Open **Settings → Account** and begin authenticator setup.
+2. Scan the displayed QR code with a TOTP-compatible authenticator application, or enter the displayed secret manually.
+3. Enter the current six-digit authenticator code to confirm enrollment.
+4. After enrollment, future sign-ins require a code that changes every 30 seconds.
+
+To disable two-factor authentication, the user must provide both their account password and a valid authenticator code. TOTP secrets are encrypted on the server using the local `data/totp.key` key file. This key must be included in secure backups. If it is lost or replaced while encrypted TOTP secrets remain in the database, those secrets cannot be decrypted and users may be unable to complete two-factor sign-in.
+
+## Deleting an account
+
+A user can delete their own account from **Settings → Account → Delete account**:
+
+1. Open the Delete account dialog.
+2. Enter the current account password.
+3. Type `DELETE` exactly into the confirmation field.
+4. Confirm the operation.
+
+The server signs the user out, removes the active sessions and login challenges, clears the personal profile data and avatar, disables two-factor authentication, removes the user's privacy settings and block relationships, and replaces the account identity with the **Deleted User** display name. The account can no longer be used to sign in.
+
+Historical messages are retained in conversations and attributed to **Deleted User**. Account deletion is therefore not a request to erase every historical message or attachment previously shared by the account. Group membership records and message history may remain to preserve conversation history.
+
+The only active server administrator cannot delete or deactivate their account. Another active server administrator must be added first. The same safeguard applies to self-deactivation of the only active server administrator.
+
+Temporary deactivation is different from deletion. A deactivated account is signed out and cannot sign in until its configured reactivation time. After that time, it becomes active again when the account next attempts to sign in or is checked by an authenticated request.
+
+## Message retention, reports, and attachment removal
+
+### Reports and moderation
+
+A user cannot report their own message. Reports are recorded once per user per message. The server calculates a community threshold equal to 60 percent of eligible non-admin group members, rounded up with a minimum threshold of one report. Group administrators and global administrators are excluded from the community threshold. When the threshold is reached, the message body and attachment reference are removed and the message is replaced with the label **Mass report take placed**.
+
+A server administrator's report or a group administrator's report triggers immediate moderation. The replacement label identifies the reporter as **Reported by @username**. If a moderated attachment is not referenced by another message, its file record and server-side blob are deleted.
+
+### Attachment removal and deleted-file attribution
+
+The sender or a group manager can remove an attachment from a message. The message row and any text remain, while only the attachment is removed. XACIONA records the deleting user's ID, a snapshot of the username at the time of deletion, the deletion timestamp, and the deletion source. The username snapshot preserves accurate historical attribution if the account is later deleted or the username changes. The media placeholder displays **Deleted by @username** for an in-app deletion; it does not also display the server-missing notice.
+
+XACIONA also detects an attachment whose file record or physical server-side blob is missing even though the message retains its attachment metadata. Those cases are classified as **server_missing** and display **This message is deleted from the server** without assigning responsibility to the sender or another user. If an image disappears after the conversation has already loaded, its preview or gallery tile is replaced with the same server-deletion notice. Moderated attachments are represented by their moderation label rather than by an attachment-deletion attribution.
+
+Existing databases are migrated without discarding message history. For rows created by earlier XACIONA builds, the migration recovers the deleting username from the prior `deleted_by_user_id` field where possible and snapshots it into the new attachment-attribution fields. Older externally missing files for which no actor was recorded remain unattributed rather than being assigned to the message sender.
+
+### Message deletion
+
+Message deletion is restricted by both the interface and the server API. A regular member may delete only messages they sent. They do not see a Delete option on another member's message, and a direct API request to delete another member's message is rejected with HTTP 403. There is no viewer-only **Delete for me** action in this version. Messages previously hidden locally by an earlier application version are included in history again; the legacy per-viewer deletion records are no longer used to filter conversation history or Starred Items.
+
+The sender can delete their own message for everyone. A group administrator can delete another member's message in the group they administer, and a global administrator can delete another member's message. XACIONA soft-deletes the message content and media, removes its reactions and pin state, retains the deletion actor's username snapshot, and displays a tombstone. A sender deleting their own message is shown as **@username deleted the message**. When an administrator deletes another member's message, the notice is **Deleted by @admin**. Already deleted or moderated notices cannot be deleted again; they remain visible as conversation context.
+
+### Disappearing messages and server cleanup
+
+Expired messages are filtered from the conversation history and are permanently deleted from the database when the server's expiry-cleanup routine runs. That routine runs during application startup and when message history or grouped-message download is requested. Files that are no longer referenced by any message are removed from the file table and server-side file directory.
+
+The browser also schedules a UI refresh for the next message expiry. This refresh is a presentation behavior; server-side cleanup remains responsible for database and file removal. If the application is idle after a message expires, the database cleanup may wait until the next startup or applicable history/download request.
+
+## Security model and operational guidance
+
+XACIONA includes application-level security controls, but it is not an end-to-end encrypted messenger and should be deployed as a service whose server computer and administrators are trusted.
+
+### Authentication and sessions
+
+- Passwords are hashed with Argon2 through `argon2-cffi`.
+- Session tokens are generated from cryptographically secure random bytes. Only SHA-256 hashes of session tokens are stored in SQLite.
+- Session cookies are HttpOnly and SameSite Strict. The Secure cookie attribute is enabled for HTTPS requests.
+- Sessions expire after 14 days.
+- Five failed password attempts for the same client-address and username key trigger a 60-second login lockout. The failed-attempt counters are held in server memory and reset when the server restarts.
+- Two-factor authentication uses time-based six-digit codes. The server prevents reuse of an already accepted time-step counter and limits attempts for a pending login challenge.
+- TOTP secrets are encrypted at rest with a Fernet key stored in `data/totp.key`.
+
+### Request and browser protections
+
+- Cross-origin write requests are blocked when the supplied Origin host does not match the request host.
+- WebSocket connections apply the same origin-host check and require an authenticated session.
+- The application sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `X-Frame-Options: DENY` response headers.
+- A Content Security Policy restricts script and connection sources to the application origin, disallows plugin objects, prevents base-URL changes, and prevents framing. File responses use a separate sandbox policy.
+- File and avatar access checks the signed-in user's group membership and relevant privacy/blocking rules.
+- Profile-picture uploads are restricted to PNG, JPEG, GIF, and WebP, and the server checks the content signature as well as the declared image type.
+- The API documentation and OpenAPI schema endpoints are disabled in the FastAPI application configuration.
+
+These controls reduce common risks but do not replace secure network configuration, server patching, backups, operating-system access controls, or a security review before exposing the service beyond a trusted LAN.
+
+### Transport security
+
+Use HTTPS for real accounts and confidential conversations. Plain HTTP does not encrypt usernames, passwords, session cookies, message content, or file transfers in transit. The default `--https` mode creates a self-signed certificate for the server computer and its LAN address. A self-signed certificate encrypts the connection but is not automatically trusted by client browsers. For a managed installation, provision and trust an appropriate certificate and private key.
+
+Do not expose the default server directly to the public internet without additional deployment controls, network protection, monitoring, and a security assessment.
+
+### Data at rest and server trust
+
+Messages, ordinary uploaded files, profile pictures, and the SQLite database are stored on the server without application-level encryption at rest. The server administrator and anyone who obtains access to the server filesystem or database may be able to read this information. TOTP seeds are separately encrypted using `data/totp.key`.
+
+Use full-disk encryption such as BitLocker, FileVault, or LUKS on the server computer. Restrict filesystem permissions for the project and data directories. Protect backups as confidential data. Keep the database, files directory, and TOTP key in consistent backups; losing `totp.key` can make existing encrypted authenticator secrets unusable. TLS certificate private keys should also be protected.
+
+### Deployment and availability
+
+- XACIONA runs as one application server process and uses SQLite for persistent storage.
+- Login lockout counters are in memory and are reset by a server restart.
+- The upload limit is configurable, but large-file performance depends on the server's disk, memory, browser, and network resources. Test the intended file sizes and user load before relying on the service for production workloads.
+- The server process must remain running for users to connect and exchange live messages.
+
+## Configuration and persistent data
+
+Configuration is read from environment variables in `app/config.py`.
+
+| Variable | Default | Description |
 |---|---|---|
-| `XACIONA_DATA` | `./data` | Where the database and shared files live. Back this folder up. The previous `OFFICECHAT_DATA` name is still accepted. |
-| `XACIONA_MAX_FILE_GB` | `1024` | Largest single file accepted. The previous `OFFICECHAT_MAX_FILE_GB` name is still accepted. |
+| `XACIONA_DATA` | `./data` | Root directory for the SQLite database, uploaded files, temporary uploads, certificates, and TOTP key. The legacy `OFFICECHAT_DATA` variable is accepted when `XACIONA_DATA` is not set. |
+| `XACIONA_MAX_FILE_GB` | `1024` | Maximum configured size of one uploaded file, in GiB. The legacy `OFFICECHAT_MAX_FILE_GB` variable is accepted when the current variable is not set. |
 
-## Be aware
+The default data directory contains:
 
-- The server can read everything stored on it. Files and messages are **not encrypted on disk**; use BitLocker or
-  similar on the server computer and limit who can log in to it.
-- Large files are written straight to disk in pieces, so memory use stays small, but this MVP has only been tested
-  with files up to a few MB. Try your real workload before relying on 100 GB+ transfers. At gigabit speed, expect
-  roughly 100 MB/s, so 1 TB takes about 3 hours.
-- It's one server process with SQLite, which is comfortable for an office of a few hundred people.
-- Login lockouts are kept in memory and reset when the server restarts.
+| Path | Purpose |
+|---|---|
+| `data/officechat.db` | SQLite database containing users, credentials hashes, groups, membership, message metadata, settings, reactions, stars, reports, sessions, and upload records. |
+| `data/files/` | Uploaded file contents. File metadata is stored in the database. |
+| `data/uploads_tmp/` | In-progress and temporary upload content. Stale upload records and temporary content are cleaned up after seven days. |
+| `data/totp.key` | Server-local Fernet key used to encrypt authenticator secrets. Keep this file private and include it in protected backups. |
+| `data/cert.pem` and `data/key.pem` | Default self-signed HTTPS certificate and private key, generated when starting with `--https` and no custom certificate. |
+
+The data folder is excluded from source-control commits by `.gitignore`. Do not delete it when updating the application if existing accounts, messages, files, certificates, or TOTP setup must be preserved.
+
+Example custom data directory:
+
+Windows PowerShell:
+
+```powershell
+$env:XACIONA_DATA = "D:\XACIONA-data"
+.\start.bat
+```
+
+Linux or macOS:
+
+```sh
+XACIONA_DATA=/srv/xaciona-data ./start.sh
+```
+
+Before performing an update, stop the server and make a backup of the entire data directory. For a consistent backup, do not copy a live SQLite database and its related files while the server is actively writing to them.
+
+## Project file reference
+
+The repository is organized as follows:
+
+```text
+Xaciona/
+├── README.md
+├── .gitignore
+├── requirements.txt
+├── requirements-dev.txt
+├── run.py
+├── make_cert.py
+├── start.bat
+├── start.sh
+├── app/
+│   ├── __init__.py
+│   ├── config.py
+│   ├── db.py
+│   ├── hub.py
+│   ├── main.py
+│   ├── security.py
+│   └── static/
+│       ├── app.js
+│       ├── brand-logo.png
+│       ├── emoji-data.js
+│       ├── icon.svg
+│       ├── index.html
+│       ├── manifest.webmanifest
+│       ├── style.css
+│       └── theme-init.js
+└── tests/
+    └── test_api.py
+```
+
+| File or directory | Contents and responsibility |
+|---|---|
+| `README.md` | Project overview, feature guide, installation, account workflows, security notes, configuration, and maintenance documentation. |
+| `.gitignore` | Excludes the runtime `data/` directory, Python virtual environments, bytecode caches, and pytest caches from source control. |
+| `requirements.txt` | Runtime Python dependencies: FastAPI, Uvicorn, WebSocket support, Argon2, cryptography, optional local network discovery, and QR-code generation. |
+| `requirements-dev.txt` | Includes runtime requirements plus HTTPX and pytest for development and automated tests. |
+| `run.py` | Command-line entry point. Initializes the database, prompts for the first administrator when needed, repairs the `qrcode` dependency if it is missing, configures HTTP/HTTPS, prints connection addresses, and starts Uvicorn. |
+| `make_cert.py` | Generates a self-signed HTTPS certificate with localhost, hostname, and detected LAN IP subject alternative names. Also detects the LAN IP address used by the launcher. |
+| `start.bat` | Windows launcher. Creates `.venv` when missing, installs or updates dependencies on each run, and starts XACIONA with HTTPS. |
+| `start.sh` | Linux/macOS launcher. Creates `.venv` when missing, installs or updates dependencies, and starts XACIONA with HTTPS. |
+| `app/__init__.py` | Marks `app` as a Python package. |
+| `app/config.py` | Reads environment variables and defines data paths, upload limits, chunk size, session duration, message length, and minimum password length. |
+| `app/db.py` | Defines the SQLite schema, connection context manager, data-directory initialization, and forward-only migrations for attachment attribution, whole-message soft deletion, deletion actor snapshots, and per-user hidden-message records. |
+| `app/security.py` | Password hashing and verification with Argon2, cryptographically secure session-token generation, and token hashing before storage. |
+| `app/hub.py` | Tracks authenticated WebSocket connections, broadcasts live messages and user-state events, filters online presence per recipient, and closes sessions when accounts are revoked or deactivated. |
+| `app/main.py` | FastAPI application. Implements authentication, sessions, TOTP, signup and approval, profile and privacy settings, blocking, account management, user and group administration, roles, direct messages, message history, reactions, pins, stars, reports, sender and administrator message deletion, attachment deletion, uploads, downloads, expiry cleanup, WebSocket messaging, security middleware, and static-file delivery. |
+| `app/static/index.html` | HTML shell for the single-page application. Loads the theme initializer, web-app manifest, stylesheet, emoji data, and main JavaScript bundle. Also defines asset cache-version query strings. |
+| `app/static/app.js` | Client-side application logic: sign-in and registration screens, layout rendering, navigation, chat and group controls, settings views, message composer, WebSocket handling, galleries, attachment uploads, message menus, reactions, emoji picker, replies, forwarding, starring, pinning, reporting, sender-only and administrator message deletion, deletion tombstones, downloads, account dialogs, and admin interfaces. |
+| `app/static/style.css` | Visual system and responsive layout: monochrome themes, typography, controls, dialogs, chat bubbles, gallery layout, message interaction menus, composer alignment, settings centering, mobile behavior, and animation. |
+| `app/static/theme-init.js` | Applies the saved light, dark, or system theme before the main stylesheet is painted to reduce theme flicker. |
+| `app/static/emoji-data.js` | Locally bundled emoji catalogue and searchable emoji names used by the reaction picker. |
+| `app/static/brand-logo.png` | Official XACIONA raster logo used by the interface, browser icon, and installable app manifest. |
+| `app/static/icon.svg` | Vector XACIONA icon asset. |
+| `app/static/manifest.webmanifest` | Web application metadata for browser installation, standalone display, theme colors, and application icon. |
+| `tests/test_api.py` | Automated API and application tests for users, groups, roles, authentication, lockout, live messaging, resumable uploads, direct messages, registration approvals, TOTP, profile/privacy, blocking, disappearing messages, account deletion/deactivation, reactions, stars, pins, forwarding, community/admin reporting, local/global message deletion, deletion actor attribution, grouped image downloads, and deleted attachment attribution. |
+
+## API and real-time interface overview
+
+The API is implemented in `app/main.py`. It requires a valid session for protected operations. The main route families are:
+
+| Route family | Purpose |
+|---|---|
+| `/api/setup*` | First-run setup status and initial administrator creation. |
+| `/api/signup`, `/api/join-request/*` | Submit, inspect, and resubmit account join requests. |
+| `/api/login`, `/api/login/2fa`, `/api/logout`, `/api/me` | Authentication, second-factor challenge, sign-out, and current-user profile. |
+| `/api/me/profile`, `/api/me/privacy`, `/api/me/blocked*`, `/api/me/password`, `/api/me/delete`, `/api/me/deactivate`, `/api/me/totp/*` | User profile, privacy, block list, password, account lifecycle, and TOTP management. |
+| `/api/admin/*` | Join-request decisions, account management, and group administration. |
+| `/api/users`, `/api/groups`, `/api/dm`, `/api/groups/{id}/members/*` | User directory, group and direct-message discovery, and group membership. |
+| `/api/groups/{id}/messages` | Authorized conversation history with pagination. |
+| `/api/messages/{id}`, `/api/messages/{id}/reactions`, `/pin`, `/star`, `/report`, `/attachment`, `/download` | Local or global message deletion, reactions, pin, star, moderation report, attachment removal, and download operations. |
+| `/api/uploads/*`, `/api/files/*` | Chunked upload lifecycle and authorized file retrieval. |
+| `/ws` | Authenticated WebSocket connection for live messages, message refresh events, group/user updates, join-request notifications, and presence. |
+
+The automatic FastAPI Swagger and ReDoc pages are disabled in the application configuration. The route table above is a maintainer overview, not an externally versioned API contract.
 
 ## Tests
 
-`pip install -r requirements-dev.txt`, then `python -m pytest tests`. They cover login, lockout, roles, announcement
-rules, live chat, resumable upload and download, direct messages, profile registration and avatars, account profile edits,
-username cooldown, privacy visibility, online presence filtering, contact blocking, disappearing-message expiry,
-account deletion, timed deactivation and cross-site request blocking, pending join approvals and rejection cleanup, TOTP enrollment, QR generation, authenticator sign-in challenges and replay prevention.
+Install development dependencies and run the test suite from the project root:
 
-## Layout
-
-```
-run.py            start script (HTTP/HTTPS, xaciona.local)
-make_cert.py      self-signed certificate helper
-start.bat / .sh   one-click launchers
-app/main.py       API, WebSocket, permissions, uploads
-app/db.py         database schema
-app/hub.py        live connections and online status
-app/security.py   password and token hashing
-app/static/       the web app (HTML, CSS, JavaScript)
-tests/            automated tests
+```sh
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
 ```
 
-## Interface feedback dialogs
+The current test module contains coverage for the major authentication, authorization, account, messaging, file-transfer, and moderation behaviors, including attachment attribution, externally missing blobs, authorization for own-message and administrator deletion, rejection of non-admin deletion attempts, deletion actor attribution, report labels, and migration of legacy attachment-attribution records. Tests use a temporary test database and should not be run against a live production data directory.
 
-Transient top/bottom toast notifications have been replaced with centered, theme-aware XACIONA dialog boxes. Success and error messages now require an explicit **OK** acknowledgement. Destructive confirmations (such as blocking a contact, leaving/removing a group member, or deleting a group) use matching in-app confirmation dialogs instead of native JavaScript `confirm()` popups.
+## Known limitations
+
+- XACIONA is not end-to-end encrypted. The server can access message content and uploaded files.
+- Message content and ordinary file blobs are not encrypted at rest by the application.
+- A regular member cannot delete another member's message or attachment. The sender may delete their own message; group administrators may delete messages in their groups, and global administrators may delete messages across conversations. The server checks these permissions independently of the client menu.
+- Disappearing-message defaults apply to newly created direct messages, not retroactively to existing chats or groups.
+- Expired messages are permanently removed when the server expiry-cleanup routine is invoked at startup or by applicable history/download requests. An idle server may therefore retain expired rows until the next cleanup trigger.
+- The item labelled Drive is a local folder picker, not a cloud storage integration.
+- Video calls, voice calls, cloud-drive integrations, and end-to-end encryption are not implemented in this repository revision.
+- Login failure counters are held in process memory and are reset when the server restarts.
+- SQLite and a single server process are suitable for modest deployments, but capacity should be tested with the expected user count, file sizes, and message volume.
+
+For security-sensitive or public-facing use, review the source, harden the host and network, install a trusted TLS certificate, and perform an independent security assessment before deployment.

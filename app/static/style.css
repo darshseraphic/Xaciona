@@ -1153,7 +1153,7 @@ input[type=date] { min-height: 42px; width: 100%; padding: 10px 12px; border: 1p
 @media(max-width:600px) { .image-gallery-dialog-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .gallery-dialog-image img { height:160px; } .image-gallery { width:100%; } }
 
 /* Message actions, reactions, reply previews and starred items */
-.msg-context-menu { position:fixed; z-index:12000; width:min(280px,calc(100vw - 16px)); padding:8px; display:grid; gap:4px; border:1px solid var(--rule); border-radius:18px; background:var(--panel); color:var(--ink); box-shadow:0 18px 55px rgba(0,0,0,.24); opacity:0; transform:translateY(7px) scale(.97); transform-origin:top left; transition:opacity .16s ease,transform .18s cubic-bezier(.2,.8,.2,1); }
+.msg-context-menu { position:fixed; z-index:12000; width:min(280px,calc(100vw - 16px)); max-height:calc(100dvh - 16px); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; padding:8px; display:grid; gap:4px; border:1px solid var(--rule); border-radius:18px; background:var(--panel); color:var(--ink); box-shadow:0 18px 55px rgba(0,0,0,.24); opacity:0; transform:translateY(7px) scale(.97); transform-origin:top left; transition:opacity .16s ease,transform .18s cubic-bezier(.2,.8,.2,1); }
 .msg-context-menu.visible { opacity:1; transform:translateY(0) scale(1); }
 .quick-reactions { display:flex; align-items:center; justify-content:space-between; gap:3px; padding:3px 3px 8px; border-bottom:1px solid var(--rule); }
 .quick-emoji { width:35px; height:35px; display:grid; place-items:center; border:0; border-radius:11px; background:var(--surface); color:var(--ink); font-size:19px; cursor:pointer; transition:background .15s ease,transform .15s ease; }
@@ -1161,6 +1161,9 @@ input[type=date] { min-height: 42px; width: 100%; padding: 10px 12px; border: 1p
 .quick-emoji.more-emoji { font-size:16px; font-weight:800; }
 .msg-menu-action { width:100%; min-height:34px; padding:7px 10px; display:flex; align-items:center; border:0; border-radius:10px; background:transparent; color:var(--ink); text-align:left; font-size:11px; cursor:pointer; }
 .msg-menu-action:hover { background:var(--surface-2); }
+.msg-menu-divider { height:1px; margin:3px 2px; background:var(--rule); }
+.msg-menu-action.danger-action { color:#b42318; font-weight:750; }
+.msg-menu-action.danger-action:hover { background:rgba(180,35,24,.10); color:#b42318; }
 .message-reactions { display:flex; flex-wrap:wrap; gap:5px; margin:5px 2px 1px; }
 .reaction-pill { min-height:25px; padding:3px 8px; border:1px solid var(--rule); border-radius:99px; background:var(--panel); color:var(--ink); font-size:11px; cursor:pointer; }
 .reaction-pill.mine-reaction { border-color:var(--ink); background:var(--surface-2); }
@@ -1171,7 +1174,13 @@ input[type=date] { min-height: 42px; width: 100%; padding: 10px 12px; border: 1p
 .reply-quote b { font-size:9px; }
 .reply-quote span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:10px; }
 .deleted-attachment,.moderation-note { max-width:100%; margin:5px 0; padding:9px 11px; border:1px dashed var(--rule); border-radius:12px; color:var(--muted); background:var(--surface); font-size:10px; }
+.deleted-attachment { display:grid; gap:3px; }
+.deleted-attachment-attribution { color:var(--ink); font-weight:700; }
+.deleted-attachment-server-note { color:var(--muted); }
+.gallery-image-deleted { display:grid; place-items:center; min-width:0; min-height:88px; padding:10px; background:var(--surface); cursor:default; }
+.gallery-deleted-note { color:var(--muted); font-size:10px; line-height:1.35; text-align:center; overflow-wrap:anywhere; }
 .moderation-note { font-weight:700; }
+.message-deleted-note { max-width:100%; width:max-content; margin:5px 0; padding:8px 11px; border:1px dashed var(--rule); border-radius:12px; color:var(--muted); background:var(--surface); font-size:10px; font-style:italic; }
 .message-highlight { animation:message-highlight 1.2s ease; }
 @keyframes message-highlight { 0%,100% { filter:none; } 35% { filter:brightness(.88); transform:scale(1.005); } }
 /* Keep the attachment control, message field and send button on one row.
@@ -1288,4 +1297,189 @@ input[type=date] { min-height: 42px; width: 100%; padding: 10px 12px; border: 1p
     left: 14px;
   }
   .settings-photo-row { justify-content: center; }
+}
+
+
+/* ---------- centered profile labels and blocked-contacts text ---------- */
+.settings-photo-row {
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+}
+.settings-photo-row > span {
+  display: block;
+  width: 100%;
+  text-align: center;
+}
+.settings-profile-form .field {
+  align-items: center;
+  text-align: center;
+}
+.settings-profile-form .field > span {
+  width: 100%;
+  text-align: center;
+}
+.settings-profile-form .field input {
+  text-align: center;
+}
+.settings-profile-form .settings-hint {
+  width: 100%;
+  text-align: center;
+}
+.blocked-section-title,
+.blocked-list h3,
+.blocked-list > p {
+  text-align: center;
+}
+.blocked-list h3 {
+  width: 100%;
+}
+.blocked-list > p {
+  margin: 14px 0 0;
+  width: 100%;
+}
+
+@media (max-width: 720px) {
+  .settings-photo-row { flex-direction: column; gap: 8px; }
+}
+
+
+/* ---------- responsive two-factor authentication dialogs ---------- */
+.totp-dialog {
+  width: min(660px, calc(100% - 32px));
+  max-width: 660px;
+  max-height: min(88vh, 820px);
+  border: 1px solid var(--rule);
+  border-radius: 28px;
+  background: var(--panel);
+  color: var(--ink);
+  overflow: hidden;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, .20);
+}
+.totp-dialog > header {
+  background: var(--panel);
+  flex: none;
+}
+.totp-dialog > header .btn {
+  min-height: 36px;
+}
+.totp-dialog .dlg-body {
+  max-height: calc(88vh - 64px);
+  padding: 20px 22px 22px;
+  overscroll-behavior: contain;
+}
+.totp-dialog .totp-layout {
+  grid-template-columns: minmax(170px, .8fr) minmax(0, 1.2fr);
+  gap: 20px;
+}
+.totp-dialog .totp-qr {
+  width: min(100%, 220px);
+}
+.totp-dialog .totp-details,
+.totp-dialog form {
+  min-width: 0;
+}
+.totp-dialog .totp-secret,
+.totp-dialog .totp-uri-field textarea {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (max-width: 560px) {
+  .totp-dialog[open] {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--page);
+    box-shadow: none;
+  }
+  .totp-dialog[open] > header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    min-height: 60px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
+    border-bottom: 1px solid var(--rule);
+    background: var(--panel);
+  }
+  .totp-dialog[open] > header h2 {
+    font-size: 16px;
+  }
+  .totp-dialog[open] .dlg-body {
+    width: 100%;
+    max-height: none;
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 18px 18px calc(22px + env(safe-area-inset-bottom, 0px));
+    overscroll-behavior: contain;
+  }
+  .totp-dialog .totp-intro {
+    margin-bottom: 14px;
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  .totp-dialog .totp-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .totp-dialog .totp-qr-side {
+    padding: 14px;
+    border-radius: 22px;
+  }
+  .totp-dialog .totp-qr {
+    width: min(48vw, 188px);
+    min-width: 140px;
+  }
+  .totp-dialog .totp-details {
+    gap: 10px;
+  }
+  .totp-dialog .totp-details > p,
+  .totp-dialog .totp-app-list {
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .totp-dialog .totp-secret {
+    padding: 12px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .totp-dialog .totp-uri-field textarea {
+    min-height: 84px;
+    font-size: 11px;
+  }
+  .totp-dialog .totp-switch-row {
+    margin: 18px 0 12px;
+    min-height: 58px;
+  }
+  .totp-dialog .totp-code-field input {
+    min-height: 48px;
+  }
+  .totp-dialog .totp-actions,
+  .totp-dialog .dlg-actions {
+    position: sticky;
+    bottom: calc(-22px - env(safe-area-inset-bottom, 0px));
+    z-index: 1;
+    margin: 18px -18px calc(-22px - env(safe-area-inset-bottom, 0px));
+    padding: 14px 18px calc(14px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--rule);
+    background: var(--panel);
+  }
+  .totp-dialog .dlg-actions .btn {
+    min-height: 44px;
+  }
 }

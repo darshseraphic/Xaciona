@@ -371,6 +371,9 @@ MESSAGE_SQL = (
     "SELECT m.id, m.group_id, m.user_id, m.body, m.created_at, m.expires_at, "
     "m.reply_to_id, m.forwarded_from_id, m.pinned_at, m.pinned_by_id, m.moderation_label, "
     "m.attachment_name, m.attachment_mime, m.deleted_by_user_id, "
+    "m.attachment_deleted_by_user_id, m.attachment_deleted_by_username, "
+    "m.attachment_deleted_at, m.attachment_deletion_source, "
+    "m.message_deleted_at, m.message_deleted_by_user_id, m.message_deleted_by_username, "
     "u.username, u.display_name, u.avatar_mime, u.bio, du.username AS deleted_by_username, "
     "f.id AS file_id, f.name AS file_name, f.size AS file_size, f.mime AS file_mime "
     "FROM messages m JOIN users u ON u.id = m.user_id "
@@ -379,24 +382,50 @@ MESSAGE_SQL = (
 
 
 def message_dict(r) -> dict:
+    message_deleted = bool(r["message_deleted_at"])
     file = None
-    file_available = bool(r["file_id"] and r["file_name"] and (FILES_DIR / r["file_id"]).is_file())
+    file_available = bool(
+        not message_deleted and r["file_id"] and r["file_name"]
+        and (FILES_DIR / r["file_id"]).is_file()
+    )
     if file_available:
         file = {"id": r["file_id"], "name": r["file_name"], "size": r["file_size"],
                 "image": r["file_mime"] in INLINE_IMAGE_TYPES}
-    deleted_attachment = bool(r["attachment_name"] and not file_available)
+    # The server-deleted notice belongs to the media placeholder only. It must
+    # never replace or decorate a plain text message. Keep this distinction
+    # explicit by requiring both the saved attachment name and MIME type.
+    is_media_attachment = bool(r["attachment_name"] and r["attachment_mime"])
+    deleted_attachment = bool(
+        not message_deleted and is_media_attachment and not file_available
+        and not r["moderation_label"]
+    )
+    deletion_source = r["attachment_deletion_source"] if deleted_attachment else None
+    if deleted_attachment and deletion_source not in {"user", "server_missing"}:
+        deletion_source = "server_missing"
+    attachment_deleted_by_username = None
+    if deleted_attachment and deletion_source == "user":
+        attachment_deleted_by_username = (
+            r["attachment_deleted_by_username"] or r["deleted_by_username"]
+        )
     return {"id": r["id"], "group_id": r["group_id"], "user_id": r["user_id"],
             "username": r["username"], "display_name": r["display_name"],
             "avatar_url": f"/api/users/{r['user_id']}/avatar" if r["avatar_mime"] else None,
-            "bio": r["bio"], "body": r["body"], "created_at": r["created_at"],
+            "bio": r["bio"], "body": "" if message_deleted else r["body"], "created_at": r["created_at"],
             "expires_at": r["expires_at"], "file": file,
             "reply_to_id": r["reply_to_id"], "forwarded_from_id": r["forwarded_from_id"],
-            "pinned_at": r["pinned_at"], "pinned_by_id": r["pinned_by_id"],
+            "pinned_at": None if message_deleted else r["pinned_at"],
+            "pinned_by_id": None if message_deleted else r["pinned_by_id"],
             "moderation_label": r["moderation_label"],
+            "message_deleted": message_deleted,
+            "message_deleted_at": r["message_deleted_at"],
+            "message_deleted_by_user_id": r["message_deleted_by_user_id"],
+            "message_deleted_by_username": r["message_deleted_by_username"],
             "attachment_deleted": deleted_attachment,
             "attachment_name": r["attachment_name"] if deleted_attachment else None,
             "attachment_mime": r["attachment_mime"] if deleted_attachment else None,
-            "deleted_by_username": r["deleted_by_username"] or (r["username"] if deleted_attachment else None),
+            "attachment_deletion_source": deletion_source,
+            "attachment_deleted_at": r["attachment_deleted_at"] if deleted_attachment else None,
+            "deleted_by_username": attachment_deleted_by_username,
             "reactions": [], "my_reactions": [], "is_starred": False}
 
 
@@ -1136,10 +1165,15 @@ def my_groups(user: dict = Depends(current_user)):
     with db() as c:
         rows = c.execute(
             "SELECT g.*, m.role, latest.body AS last_body, latest.created_at AS last_at, "
-            "latest.user_id AS last_user_id, latest.file_id AS last_file_id, latest.expires_at AS last_expires_at "
+            "latest.user_id AS last_user_id, latest.file_id AS last_file_id, latest.expires_at AS last_expires_at, "
+            "latest.moderation_label AS last_moderation_label, "
+            "latest.message_deleted_at AS last_message_deleted_at, "
+            "latest.message_deleted_by_user_id AS last_message_deleted_by_user_id, "
+            "latest.message_deleted_by_username AS last_message_deleted_by_username "
             "FROM groups g JOIN members m ON m.group_id = g.id "
             "LEFT JOIN messages latest ON latest.id = ("
-            "  SELECT id FROM messages WHERE group_id = g.id AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC LIMIT 1"
+            "  SELECT id FROM messages WHERE group_id = g.id AND (expires_at IS NULL OR expires_at > ?) "
+            "  ORDER BY id DESC LIMIT 1"
             ") WHERE m.user_id = ? "
             "ORDER BY (g.kind = 'dm'), g.name COLLATE NOCASE", (now(), user["id"])).fetchall()
         groups = []
@@ -1149,7 +1183,16 @@ def my_groups(user: dict = Depends(current_user)):
                 if peer and is_blocked_between(c, user["id"], peer["user_id"]):
                     continue
             item = group_dict(c, g, g["role"], user)
-            item["last_message"] = g["last_body"] or ("Shared a file" if g["last_file_id"] else "")
+            if g["last_moderation_label"]:
+                last_message = g["last_moderation_label"]
+            elif g["last_message_deleted_at"]:
+                actor = f"@{g['last_message_deleted_by_username']}" if g["last_message_deleted_by_username"] else "A user"
+                last_message = (f"{actor} deleted the message"
+                                if g["last_message_deleted_by_user_id"] == g["last_user_id"]
+                                else f"Deleted by {actor}")
+            else:
+                last_message = g["last_body"] or ("Shared a file" if g["last_file_id"] else "")
+            item["last_message"] = last_message
             item["last_at"] = g["last_at"]
             item["last_user_id"] = g["last_user_id"]
             item["last_expires_at"] = g["last_expires_at"]
@@ -1300,8 +1343,12 @@ def history(gid: int, before: int | None = None, limit: int = 50, user: dict = D
         if group["kind"] == "dm" and any(is_blocked_between(c, user["id"], peer_id)
                                           for peer_id in member_ids(c, gid) if peer_id != user["id"]):
             raise HTTPException(404, "Conversation not found")
-        rows = c.execute(MESSAGE_SQL + "WHERE m.group_id = ? AND m.id < ? AND (m.expires_at IS NULL OR m.expires_at > ?) ORDER BY m.id DESC LIMIT ?",
-                         (gid, before or 2**62, now(), limit)).fetchall()
+        rows = c.execute(
+            MESSAGE_SQL + "WHERE m.group_id = ? AND m.id < ? "
+            "AND (m.expires_at IS NULL OR m.expires_at > ?) "
+            "ORDER BY m.id DESC LIMIT ?",
+            (gid, before or 2**62, now(), limit)
+        ).fetchall()
     return {"messages": [viewer_message_dict(r, user["id"]) for r in reversed(rows)], "has_more": len(rows) == limit}
 
 
@@ -1340,7 +1387,7 @@ async def add_message_reaction(message_id: int, body: ReactionIn, user: dict = D
         raise HTTPException(422, "Choose a single emoji")
     with db() as c:
         row, group, _role = _message_for_member(c, message_id, user)
-        if row["moderation_label"]:
+        if row["moderation_label"] or row["message_deleted_at"]:
             raise HTTPException(409, "This message is no longer available for reactions")
         c.execute("INSERT OR IGNORE INTO message_reactions (message_id,user_id,emoji,created_at) VALUES (?,?,?,?)",
                   (message_id, user["id"], emoji, now()))
@@ -1407,7 +1454,8 @@ def starred_messages(user: dict = Depends(current_user)):
         rows = c.execute(
             MESSAGE_SQL + "JOIN message_stars ms ON ms.message_id=m.id "
             "JOIN groups g ON g.id=m.group_id WHERE ms.user_id=? "
-            "AND (m.expires_at IS NULL OR m.expires_at>?) ORDER BY ms.created_at DESC LIMIT 200",
+            "AND (m.expires_at IS NULL OR m.expires_at>?) "
+            "ORDER BY ms.created_at DESC LIMIT 200",
             (user["id"], now())).fetchall()
         result = []
         for row in rows:
@@ -1431,27 +1479,33 @@ async def report_message(message_id: int, user: dict = Depends(current_user)):
         row, group, role = _message_for_member(c, message_id, user)
         if row["user_id"] == user["id"]:
             raise HTTPException(400, "You can't report your own message")
+        if row["message_deleted_at"]:
+            raise HTTPException(409, "This message has already been deleted")
         if row["moderation_label"]:
             return {"status": "already_moderated", "label": row["moderation_label"]}
         c.execute("INSERT OR IGNORE INTO message_reports (message_id,user_id,created_at) VALUES (?,?,?)",
                   (message_id, user["id"], now()))
         admin_report = bool(user.get("is_admin")) or role == "admin"
         reporter_count = c.execute(
-            "SELECT COUNT(*) FROM message_reports WHERE message_id=? AND user_id IN "
-            "(SELECT user_id FROM members WHERE group_id=? AND user_id<>? AND user_id IN "
-            "(SELECT id FROM users WHERE is_admin=0))",
-            (message_id, group["id"], row["user_id"])).fetchone()[0]
+            "SELECT COUNT(*) FROM message_reports mr JOIN members m "
+            "ON m.user_id=mr.user_id AND m.group_id=? "
+            "JOIN users u ON u.id=mr.user_id "
+            "WHERE mr.message_id=? AND mr.user_id<>? AND m.role<>'admin' AND u.is_admin=0",
+            (group["id"], message_id, row["user_id"])).fetchone()[0]
         eligible = c.execute(
             "SELECT COUNT(*) FROM members m JOIN users u ON u.id=m.user_id "
             "WHERE m.group_id=? AND m.user_id<>? AND m.role<>'admin' AND u.is_admin=0",
             (group["id"], row["user_id"])).fetchone()[0]
         threshold = max(1, (eligible * 60 + 99) // 100)
         moderated = admin_report or reporter_count >= threshold
-        label = "Reported by the Admin" if admin_report else "Removed after community reports"
+        label = f"Reported by @{user['username']}" if admin_report else "Mass report take placed"
         file_id = row["file_id"] if moderated else None
         if moderated:
-            c.execute("UPDATE messages SET body='',file_id=NULL,moderation_label=?,deleted_by_user_id=? WHERE id=?",
-                      (label, user["id"], message_id))
+            c.execute(
+                "UPDATE messages SET body='',file_id=NULL,moderation_label=?,deleted_by_user_id=?, "
+                "attachment_name=NULL,attachment_mime=NULL WHERE id=?",
+                (label, user["id"], message_id)
+            )
             _discard_file_if_unused(c, file_id)
         ids = member_ids(c, group["id"])
     if moderated:
@@ -1460,16 +1514,62 @@ async def report_message(message_id: int, user: dict = Depends(current_user)):
             "threshold": threshold, "label": label if moderated else None}
 
 
+@app.delete("/api/messages/{message_id}")
+async def delete_message(message_id: int, user: dict = Depends(current_user)):
+    """Delete a user's own message, or let an administrator delete another member's message."""
+    with db() as c:
+        row, group, role = _message_for_member(c, message_id, user)
+        # Tombstones and moderation notices are retained as conversation context;
+        # they are not eligible for another deletion action.
+        if row["message_deleted_at"] or row["moderation_label"]:
+            raise HTTPException(409, "This message has already been deleted or moderated")
+
+        is_owner = int(row["user_id"]) == int(user["id"])
+        is_admin_actor = bool(user.get("is_admin")) or can_manage(group, role, user)
+        if not is_owner and not is_admin_actor:
+            raise HTTPException(403, "Only the sender or an administrator can delete this message")
+
+        file_id = row["file_id"]
+        c.execute(
+            "UPDATE messages SET body='',file_id=NULL,attachment_name=NULL,attachment_mime=NULL, "
+            "attachment_deleted_by_user_id=NULL,attachment_deleted_by_username=NULL, "
+            "attachment_deleted_at=NULL,attachment_deletion_source=NULL, "
+            "message_deleted_at=?,message_deleted_by_user_id=?,message_deleted_by_username=?, "
+            "pinned_at=NULL,pinned_by_id=NULL WHERE id=?",
+            (now(), user["id"], user["username"], message_id)
+        )
+        c.execute("DELETE FROM message_reactions WHERE message_id=?", (message_id,))
+        c.execute("DELETE FROM message_user_deletions WHERE message_id=?", (message_id,))
+        _discard_file_if_unused(c, file_id)
+        notify_ids = member_ids(c, group["id"])
+    await hub.send_to_users(notify_ids, {"type": "message_refresh", "group_id": group["id"]})
+    return {"ok": True, "scope": "everyone", "deleted_by": user["username"]}
+
 @app.delete("/api/messages/{message_id}/attachment")
 async def delete_message_attachment(message_id: int, user: dict = Depends(current_user)):
     with db() as c:
         row, group, role = _message_for_member(c, message_id, user)
-        if row["user_id"] != user["id"] and not can_manage(group, role, user):
-            raise HTTPException(403, "Only the sender or a group admin can delete this attachment")
+        if row["user_id"] != user["id"] and not (bool(user.get("is_admin")) or can_manage(group, role, user)):
+            raise HTTPException(403, "Only the sender or an administrator can delete this attachment")
         if not row["file_id"]:
             raise HTTPException(404, "Attachment not found")
         file_id = row["file_id"]
-        c.execute("UPDATE messages SET file_id=NULL,deleted_by_user_id=? WHERE id=?", (user["id"], message_id))
+        if (FILES_DIR / file_id).is_file():
+            # The application is removing an existing blob, so attribution is
+            # appropriate and the username snapshot is retained permanently.
+            c.execute(
+                "UPDATE messages SET file_id=NULL,deleted_by_user_id=?, "
+                "attachment_deleted_by_user_id=?,attachment_deleted_by_username=?, "
+                "attachment_deleted_at=?,attachment_deletion_source='user' WHERE id=?",
+                (user["id"], user["id"], user["username"], now(), message_id))
+        else:
+            # If the blob vanished outside the application before the request,
+            # do not attribute that earlier loss to the user who clicked Delete.
+            c.execute(
+                "UPDATE messages SET file_id=NULL,deleted_by_user_id=NULL, "
+                "attachment_deleted_by_user_id=NULL,attachment_deleted_by_username=NULL, "
+                "attachment_deleted_at=?,attachment_deletion_source='server_missing' WHERE id=?",
+                (now(), message_id))
         _discard_file_if_unused(c, file_id)
         ids = member_ids(c, group["id"])
     await hub.send_to_users(ids, {"type": "message_refresh", "group_id": group["id"]})
@@ -1486,7 +1586,7 @@ async def forward_message(gid: int, body: ForwardIn, user: dict = Depends(curren
             raise HTTPException(404, "Conversation not found")
         if not can_post(target_group, target_role, user):
             raise HTTPException(403, "You can't forward messages into this conversation")
-        if source["moderation_label"]:
+        if source["moderation_label"] or source["message_deleted_at"]:
             raise HTTPException(409, "This message is no longer available to forward")
         new_file_id = None
         if source["file_id"]:

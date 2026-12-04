@@ -358,12 +358,13 @@ async function openTwoFactorSetup() {
         h("button", { class: "btn", type: "button", onclick: close }, "Not now"), confirm));
     dialogEl.addEventListener("close", () => URL.revokeObjectURL(qrUrl), { once: true });
   });
+  dlg.classList.add("totp-dialog");
   return dlg;
 }
 
 async function manageTwoFactor() {
   if (!state.user?.two_factor_enabled) return openTwoFactorSetup();
-  dialog("Two-factor authentication", (body, close) => {
+  const dlg = dialog("Two-factor authentication", (body, close) => {
     const password = h("input", { type: "password", autocomplete: "current-password", required: true });
     const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", required: true });
     const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
@@ -381,6 +382,8 @@ async function manageTwoFactor() {
       h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Keep enabled"), h("button", { class: "btn danger-btn", type: "submit" }, "Disable 2FA")));
     body.append(form);
   });
+  dlg.classList.add("totp-dialog");
+  return dlg;
 }
 
 function maybePromptTwoFactor() {
@@ -1503,6 +1506,16 @@ function renderOlder() {
   } else box.replaceChildren();
 }
 
+function deletedAttachmentNote(m) {
+  const note = h("div", { class: "deleted-attachment" });
+  if (m.attachment_deletion_source === "user" && m.deleted_by_username) {
+    note.append(h("span", { class: "deleted-attachment-attribution" }, `Deleted by @${m.deleted_by_username}`));
+  } else {
+    note.append(h("span", { class: "deleted-attachment-server-note" }, "This message is deleted from the server"));
+  }
+  return note;
+}
+
 function messageRows(m, prev, notice) {
   const rows = [];
   const sender = userById(m.user_id);
@@ -1516,44 +1529,60 @@ function messageRows(m, prev, notice) {
   const fileUrl = m.file ? `/api/files/${m.file.id}` : null;
   const content = [];
 
-  if (m.pinned_at) content.push(h("div", { class: "message-flag pinned-flag" }, "Pinned"));
-  if (m.forwarded_from_id) content.push(h("div", { class: "message-flag forwarded-flag" }, "Forwarded"));
-  if (m.reply_to_id) {
-    const original = findMessage(m.reply_to_id);
-    const previewText = original ? (original.body || original.file?.name || original.attachment_name || "Attachment") : "Original message";
-    content.push(h("button", { class: "reply-quote", type: "button", onclick: () => jumpToMessage(m.reply_to_id) },
-      h("b", {}, original ? `@${original.username}` : "Reply"), h("span", {}, previewText.slice(0, 140))));
-  }
-  if (m.moderation_label) {
-    content.push(h("div", { class: "moderation-note" }, m.moderation_label));
-  } else if (m.body) {
-    content.push(h("div", { class: "bubble" },
-      h("span", { class: "body" }, m.body),
-      !m.file && h("time", { class: "message-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt)));
-  }
+  if (m.message_deleted) {
+    const actor = m.message_deleted_by_username ? `@${m.message_deleted_by_username}` : "A user";
+    const noteText = Number(m.message_deleted_by_user_id) === Number(m.user_id)
+      ? `${actor} deleted the message`
+      : `Deleted by ${actor}`;
+    content.push(h("div", { class: "message-deleted-note" }, noteText));
+  } else {
+    if (m.pinned_at) content.push(h("div", { class: "message-flag pinned-flag" }, "Pinned"));
+    if (m.forwarded_from_id) content.push(h("div", { class: "message-flag forwarded-flag" }, "Forwarded"));
+    if (m.reply_to_id) {
+      const original = findMessage(m.reply_to_id);
+      const previewText = original ? (original.body || original.file?.name || original.attachment_name || "Attachment") : "Original message";
+      content.push(h("button", { class: "reply-quote", type: "button", onclick: () => jumpToMessage(m.reply_to_id) },
+        h("b", {}, original ? `@${original.username}` : "Reply"), h("span", {}, previewText.slice(0, 140))));
+    }
+    if (m.moderation_label) {
+      content.push(h("div", { class: "moderation-note" }, m.moderation_label));
+    } else if (m.body) {
+      content.push(h("div", { class: "bubble" },
+        h("span", { class: "body" }, m.body),
+        !m.file && h("time", { class: "message-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt)));
+    }
 
-  let attachment = null;
-  if (m.file?.image) {
-    attachment = h("div", { class: "attachment-bubble image-attachment" },
-      h("a", { class: "media-open", href: fileUrl, title: `Open ${m.file.name}` },
-        h("img", { class: "thumb", loading: "lazy", src: `${fileUrl}?inline=1`, alt: m.file.name,
-          onerror: (event) => { event.currentTarget.closest(".image-attachment")?.classList.add("image-unavailable"); event.currentTarget.remove(); } })),
-      h("a", { class: "media-download", href: fileUrl, download: m.file.name, title: `Download ${m.file.name}`, "aria-label": `Download ${m.file.name}` }, icon("download")),
-      h("div", { class: "media-caption" }, h("span", { class: "media-filename", title: m.file.name }, m.file.name), h("span", { class: "fsize" }, fmtSize(m.file.size))),
-      h("time", { class: "media-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt));
-  } else if (m.file) {
-    attachment = h("div", { class: "attachment-bubble file-attachment" },
-      h("span", { class: "file-symbol", "aria-hidden": "true" }, icon("file")),
-      h("div", { class: "file-info" }, h("span", { class: "fname", title: m.file.name }, m.file.name), h("span", { class: "fsize" }, fmtSize(m.file.size))),
-      h("a", { class: "media-download", href: fileUrl, download: m.file.name, title: `Download ${m.file.name}`, "aria-label": `Download ${m.file.name}` }, icon("download")),
-      h("time", { class: "media-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt));
-  } else if (m.attachment_deleted) {
-    const isImage = (m.attachment_mime || "").startsWith("image/");
-    content.push(h("div", { class: "deleted-attachment" }, `Deleted by @${m.deleted_by_username || m.username || "unknown"}`));
+    let attachment = null;
+    if (m.file?.image) {
+      attachment = h("div", { class: "attachment-bubble image-attachment" },
+        h("a", { class: "media-open", href: fileUrl, title: `Open ${m.file.name}` },
+          h("img", { class: "thumb", loading: "lazy", src: `${fileUrl}?inline=1`, alt: m.file.name,
+            onerror: (event) => {
+              const bubble = event.currentTarget.closest(".image-attachment");
+              const originalName = m.file?.name || m.attachment_name;
+              m.file = null;
+              m.attachment_deleted = true;
+              m.attachment_name = originalName;
+              m.attachment_deletion_source = "server_missing";
+              m.deleted_by_username = null;
+              if (bubble) bubble.replaceWith(deletedAttachmentNote(m));
+            } })),
+        h("a", { class: "media-download", href: fileUrl, download: m.file.name, title: `Download ${m.file.name}`, "aria-label": `Download ${m.file.name}` }, icon("download")),
+        h("div", { class: "media-caption" }, h("span", { class: "media-filename", title: m.file.name }, m.file.name), h("span", { class: "fsize" }, fmtSize(m.file.size))),
+        h("time", { class: "media-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt));
+    } else if (m.file) {
+      attachment = h("div", { class: "attachment-bubble file-attachment" },
+        h("span", { class: "file-symbol", "aria-hidden": "true" }, icon("file")),
+        h("div", { class: "file-info" }, h("span", { class: "fname", title: m.file.name }, m.file.name), h("span", { class: "fsize" }, fmtSize(m.file.size))),
+        h("a", { class: "media-download", href: fileUrl, download: m.file.name, title: `Download ${m.file.name}`, "aria-label": `Download ${m.file.name}` }, icon("download")),
+        h("time", { class: "media-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt));
+    } else if (m.attachment_deleted) {
+      content.push(deletedAttachmentNote(m));
+    }
+    if (attachment) content.push(attachment);
+    const reactions = renderMessageReactions(m);
+    if (reactions) content.push(reactions);
   }
-  if (attachment) content.push(attachment);
-  const reactions = renderMessageReactions(m);
-  if (reactions) content.push(reactions);
 
   if (notice) {
     rows.push(h("article", { class: "notice-card", "data-message-id": String(m.id) },
@@ -1592,7 +1621,14 @@ function openImageGallery(messages, startIndex = 0) {
   const dlg = dialog("Shared images", (body, close) => {
     const grid = h("div", { class: "image-gallery-dialog-grid" }, ...messages.map((m) => h("a", {
       href: `/api/files/${m.file.id}?inline=1`, target: "_blank", rel: "noopener", class: "gallery-dialog-image"
-    }, h("img", { src: `/api/files/${m.file.id}?inline=1`, alt: m.file.name, onerror: (e) => { e.currentTarget.remove(); } }))));
+      }, h("img", { src: `/api/files/${m.file.id}?inline=1`, alt: m.file.name, onerror: (e) => {
+        const link = e.currentTarget.closest("a");
+        if (!link) return;
+        link.removeAttribute("href");
+        link.removeAttribute("target");
+        link.replaceChildren(h("span", { class: "gallery-deleted-note" }, "This message is deleted from the server"));
+        link.classList.add("gallery-image-deleted");
+      } }))));
     body.append(grid, h("div", { class: "dlg-actions" }, h("button", { class: "btn primary", type: "button", onclick: close }, "Close")));
     const target = grid.children[startIndex];
     target?.scrollIntoView({ block: "nearest" });
@@ -1630,8 +1666,25 @@ function renderRows() {
           h("div", { class: "msg-content" },
             g.kind !== "dm" && h("div", { class: "meta" }, h("b", {}, name)),
             h("div", { class: "image-gallery", role: "group", "aria-label": `${batch.length} images` },
-              ...batch.slice(0, 4).map((m, index) => h("button", { class: `gallery-tile gallery-tile-${Math.min(batch.length, 4)}${index === 0 && batch.length > 2 ? " gallery-wide" : ""}`, type: "button", onclick: () => openImageGallery(batch, index) },
-                h("img", { loading: "lazy", src: `/api/files/${m.file.id}?inline=1`, alt: m.file.name, onerror: (e) => { e.currentTarget.closest(".gallery-tile")?.classList.add("image-unavailable"); e.currentTarget.remove(); } }),
+              ...batch.slice(0, 4).map((m, index) => h("button", { class: `gallery-tile gallery-tile-${Math.min(batch.length, 4)}${index === 0 && batch.length > 2 ? " gallery-wide" : ""}`, type: "button", "data-message-id": String(m.id), onclick: () => {
+                const available = batch.filter((item) => item.file);
+                const selected = available.findIndex((item) => item.id === m.id);
+                if (available.length) openImageGallery(available, Math.max(0, selected));
+              } },
+                h("img", { loading: "lazy", src: `/api/files/${m.file.id}?inline=1`, alt: m.file.name, onerror: (e) => {
+                  const tile = e.currentTarget.closest(".gallery-tile");
+                  if (!tile) return;
+                  m.attachment_name = m.file?.name || m.attachment_name;
+                  m.attachment_mime = m.attachment_mime || "image/unknown";
+                  m.file = null;
+                  m.attachment_deleted = true;
+                  m.attachment_deletion_source = "server_missing";
+                  m.deleted_by_username = null;
+                  tile.disabled = true;
+                  tile.onclick = null;
+                  tile.classList.add("gallery-image-deleted");
+                  tile.replaceChildren(h("span", { class: "gallery-deleted-note" }, "This message is deleted from the server"));
+                } }),
                 index === 3 && batch.length > 4 && h("span", { class: "gallery-more" }, `+${batch.length - 4}`))))));
         rendered.push(gallery);
       } else rendered.push(...messageRows(first, list[i - 1], g.kind === "announcement"));
@@ -1808,6 +1861,26 @@ async function reportMessage(m) {
   } catch (error) { toast(error.message); }
 }
 
+async function deleteMessage(m) {
+  dismissMessageMenu();
+  const isOwn = Number(m.user_id) === Number(state.user.id);
+  const isAdminActor = Boolean(state.user?.is_admin || activeGroup()?.can_manage);
+  if (m.message_deleted || m.moderation_label) return;
+  if (!isOwn && !isAdminActor) {
+    toast("Only the sender or an administrator can delete this message.");
+    return;
+  }
+  const description = isOwn
+    ? "This will remove your message and its media for everyone. A deletion notice will remain in the conversation."
+    : "As an administrator, you can remove this member's message for everyone. A deletion notice with your username will remain.";
+  if (!await confirmDialog("Delete message", description, "Delete", true)) return;
+  try {
+    await api(`/api/messages/${m.id}`, { method: "DELETE" });
+    await Promise.all([refreshMessageData(m.group_id), refreshGroups()]);
+    toast("Message deleted for everyone.");
+  } catch (error) { toast(error.message); }
+}
+
 async function deleteMessageAttachment(m) {
   dismissMessageMenu();
   if (!await confirmDialog("Delete attachment", `Remove ${m.file?.name || "this attachment"} from the message?`, "Delete", true)) return;
@@ -1819,26 +1892,51 @@ async function deleteMessageAttachment(m) {
 
 function showMessageMenu(m, x, y) {
   dismissMessageMenu();
-  const menu = h("div", { class: "msg-context-menu", role: "menu" });
-  const quick = h("div", { class: "quick-reactions" }, ...recentEmojis().map((emoji) => h("button", {
-    type: "button", class: "quick-emoji", title: `React ${emoji}`, onclick: async () => { dismissMessageMenu(); await reactToMessage(m, emoji); },
-  }, emoji)), h("button", { type: "button", class: "quick-emoji more-emoji", title: "More emojis", onclick: () => showEmojiPicker(m) }, "+"));
-  menu.append(quick);
-  const action = (label, handler) => menu.append(h("button", { type: "button", class: "msg-menu-action", role: "menuitem", onclick: handler }, label));
-  action("Reply", () => { dismissMessageMenu(); setReplyTarget(m); });
-  action("Forward", () => openForwardDialog(m));
-  if (activeGroup()?.can_manage) action(m.pinned_at ? "Unpin message" : "Pin message", () => togglePin(m));
-  action(m.is_starred ? "Remove from Starred" : "Star message", () => toggleStar(m));
-  action("Report", () => reportMessage(m));
-  action("Download", () => downloadMessage(m));
-  if (m.file && (m.user_id === state.user.id || activeGroup()?.can_manage)) {
-    action("Delete attachment", () => deleteMessageAttachment(m));
+  const unavailable = Boolean(m.message_deleted || m.moderation_label);
+  const menu = h("div", { class: "msg-context-menu", role: "menu", "aria-label": "Message actions" });
+
+  if (!unavailable) {
+    const quick = h("div", { class: "quick-reactions" }, ...recentEmojis().map((emoji) => h("button", {
+      type: "button", class: "quick-emoji", title: `React ${emoji}`, onclick: async () => { dismissMessageMenu(); await reactToMessage(m, emoji); },
+    }, emoji)), h("button", { type: "button", class: "quick-emoji more-emoji", title: "More emojis", onclick: () => showEmojiPicker(m) }, "+"));
+    menu.append(quick);
   }
+
+  const action = (label, handler, extraClass = "") => menu.append(h("button", {
+    type: "button", class: `msg-menu-action${extraClass ? ` ${extraClass}` : ""}`, role: "menuitem", onclick: handler,
+  }, label));
+
+  const isOwnMessage = Number(m.user_id) === Number(state.user.id);
+  const isAdminActor = Boolean(state.user?.is_admin || activeGroup()?.can_manage);
+  const canDeleteMessage = !unavailable && (isOwnMessage || isAdminActor);
+
+  if (!unavailable) {
+    action("Reply", () => { dismissMessageMenu(); setReplyTarget(m); });
+    action("Forward", () => openForwardDialog(m));
+    if (activeGroup()?.can_manage) action(m.pinned_at ? "Unpin message" : "Pin message", () => togglePin(m));
+    action(m.is_starred ? "Remove from Starred" : "Star message", () => toggleStar(m));
+    action("Report", () => reportMessage(m));
+    action("Download", () => downloadMessage(m));
+    if (m.file && (isOwnMessage || isAdminActor)) {
+      action("Delete attachment", () => deleteMessageAttachment(m));
+    }
+  }
+
+  // Only the sender or an administrator may delete a message for everyone.
+  // There is deliberately no viewer-only "Delete for me" action.
+  if (canDeleteMessage) {
+    menu.append(h("div", { class: "msg-menu-divider", role: "separator" }));
+    action("Delete", () => deleteMessage(m), "danger-action");
+  }
+
   document.body.append(menu);
   state.contextMenu = menu;
   const rect = menu.getBoundingClientRect();
-  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
-  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+  const viewportHeight = window.visualViewport?.height || window.innerHeight;
+  const viewportWidth = window.visualViewport?.width || window.innerWidth;
+  const viewportTop = window.visualViewport?.offsetTop || 0;
+  menu.style.left = `${Math.max(8, Math.min(x, viewportWidth - rect.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, viewportHeight - rect.height - 8)) + viewportTop}px`;
   requestAnimationFrame(() => menu.classList.add("visible"));
   const outside = (event) => {
     if (!menu.contains(event.target)) dismissMessageMenu();
@@ -1854,7 +1952,7 @@ async function openStarredItems() {
       if (!data.messages.length) { body.append(h("p", { class: "muted" }, "You haven't starred any messages yet.")); return; }
       const list = h("div", { class: "starred-list" });
       for (const item of data.messages) {
-        const summary = item.moderation_label || item.body || item.file?.name || item.attachment_name || "Attachment";
+        const summary = item.moderation_label || (item.message_deleted ? "Deleted message" : null) || item.body || item.file?.name || item.attachment_name || "Attachment";
         list.append(h("button", { type: "button", class: "starred-item", onclick: async () => {
           close(); await selectGroup(item.group_id);
           await loadHistory(item.group_id, item.id + 1);

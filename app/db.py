@@ -81,7 +81,11 @@ CREATE TABLE IF NOT EXISTS messages (
   body TEXT NOT NULL DEFAULT '',
   file_id TEXT REFERENCES files(id) ON DELETE SET NULL,
   created_at INTEGER NOT NULL,
-  expires_at INTEGER
+  expires_at INTEGER,
+  attachment_deleted_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  attachment_deleted_by_username TEXT,
+  attachment_deleted_at INTEGER,
+  attachment_deletion_source TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_messages_group ON messages(group_id, id);
 CREATE TABLE IF NOT EXISTS message_reactions (
@@ -101,6 +105,12 @@ CREATE TABLE IF NOT EXISTS message_reports (
   message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS message_user_deletions (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  deleted_at INTEGER NOT NULL,
   PRIMARY KEY (message_id, user_id)
 );
 CREATE TABLE IF NOT EXISTS user_settings (
@@ -201,6 +211,13 @@ def init_db() -> None:
         "attachment_name": "TEXT",
         "attachment_mime": "TEXT",
         "deleted_by_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+        "attachment_deleted_by_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+        "attachment_deleted_by_username": "TEXT",
+        "attachment_deleted_at": "INTEGER",
+        "attachment_deletion_source": "TEXT",
+        "message_deleted_at": "INTEGER",
+        "message_deleted_by_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+        "message_deleted_by_username": "TEXT",
     }
     for column, declaration in message_migrations.items():
         if column not in message_columns:
@@ -208,6 +225,19 @@ def init_db() -> None:
     conn.execute("UPDATE messages SET attachment_name=(SELECT name FROM files WHERE files.id=messages.file_id), "
                  "attachment_mime=(SELECT mime FROM files WHERE files.id=messages.file_id) "
                  "WHERE file_id IS NOT NULL AND attachment_name IS NULL")
+    # Older builds recorded an attachment-removal actor in deleted_by_user_id.
+    # Snapshot that actor's username so historical attribution survives account
+    # removal or a later username change.
+    conn.execute(
+        "UPDATE messages SET "
+        "attachment_deleted_by_user_id=COALESCE(attachment_deleted_by_user_id,deleted_by_user_id), "
+        "attachment_deleted_by_username=COALESCE(attachment_deleted_by_username, "
+        "(SELECT username FROM users WHERE users.id=messages.deleted_by_user_id)), "
+        "attachment_deletion_source='user' "
+        "WHERE file_id IS NULL AND attachment_name IS NOT NULL "
+        "AND deleted_by_user_id IS NOT NULL AND moderation_label IS NULL "
+        "AND attachment_deletion_source IS NULL"
+    )
     columns = {row[1] for row in conn.execute("PRAGMA table_info(user_settings)").fetchall()}
     if "default_disappearing_seconds" not in columns:
         conn.execute("ALTER TABLE user_settings ADD COLUMN default_disappearing_seconds INTEGER NOT NULL DEFAULT 0")
