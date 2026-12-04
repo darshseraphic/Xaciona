@@ -1,6 +1,6 @@
 # XACIONA
 
-XACIONA is a self-hosted messaging application for a private office or local network. One computer runs the application server; other people connect to it using a web browser on the same network. The application serves its own interface assets and stores accounts, conversations, settings, and uploaded files on the host computer.
+XACIONA is a self-hosted messaging application for a private office or local network. It is distributed under a source-available proprietary license; it is not an Open Source-licensed project. One computer runs the application server; other people connect to it using a web browser on the same network. The application serves its own interface assets and stores accounts, conversations, settings, and uploaded files on the host computer.
 
 This document describes the code and features in this repository revision. It includes installation, first-run setup, account lifecycle, administration, messaging, storage, security, testing, and the purpose of each project file.
 
@@ -23,6 +23,7 @@ This document describes the code and features in this repository revision. It in
 15. [API and real-time interface overview](#api-and-real-time-interface-overview)
 16. [Tests](#tests)
 17. [Known limitations](#known-limitations)
+18. [License, contributions, and security reports](#license-contributions-and-security-reports)
 
 ## Project capabilities
 
@@ -490,6 +491,16 @@ XACIONA_DATA=/srv/xaciona-data ./start.sh
 
 Before performing an update, stop the server and make a backup of the entire data directory. For a consistent backup, do not copy a live SQLite database and its related files while the server is actively writing to them.
 
+## License, contributions, and security reports
+
+XACIONA is distributed under the **XACIONA Proprietary Software License, Version 1.1**, available in [`LICENSE.md`](LICENSE.md). The license permits personal and educational use, local evaluation and modification, and internal deployment in a Private Environment. It also permits a commercial organization to run XACIONA for its own internal employee and contractor communication. It does not authorize public redistribution, resale, external paid hosting, or public SaaS use without prior written permission. XACIONA is source-available proprietary software and is not licensed as Open Source software.
+
+Contributions are governed by [`CONTRIBUTION.md`](CONTRIBUTION.md). Contributors retain ownership of their original contributions while granting the Licensor the rights described in that document. A first contribution must include the explicit acceptance statement required there before it can be merged. Third-party libraries and assets remain subject to their own licenses; review those terms before adding or redistributing them.
+
+To report a suspected security vulnerability, use the private reporting instructions in [`SECURITY.md`](SECURITY.md). Do not publish exploitable details in a public issue or pull request. Security reports should be sent to **Darsh.seraphic@gmail.com**.
+
+The license and contribution terms are project documents, not legal advice. The Licensor should obtain qualified Indian intellectual-property counsel review before relying on the documents for enforcement, commercial licensing, or dispute resolution.
+
 ## Project file reference
 
 The repository is organized as follows:
@@ -497,6 +508,9 @@ The repository is organized as follows:
 ```text
 Xaciona/
 ├── README.md
+├── LICENSE.md
+├── CONTRIBUTION.md
+├── SECURITY.md
 ├── .gitignore
 ├── requirements.txt
 ├── requirements-dev.txt
@@ -531,6 +545,9 @@ Xaciona/
 | File or directory | Contents and responsibility |
 |---|---|
 | `README.md` | Project overview, feature guide, installation, account workflows, security notes, configuration, and maintenance documentation. |
+| `LICENSE.md` | XACIONA Proprietary Software License, Version 1.1, including permitted personal and internal organizational use, restrictions, third-party notices, disclaimers, and licensing contact. |
+| `CONTRIBUTION.md` | Contribution workflow, pull-request expectations, contributor representations, and the ownership-preserving license grant required for submitted contributions. |
+| `SECURITY.md` | Private vulnerability-reporting instructions, coordinated-disclosure expectations, authorized-testing guidance, scope, and security limitations. |
 | `docs/ADMIN_ACCOUNT_MANAGEMENT.md` | Administrator account directory, permanent deletion safeguards, data-erasure scope, notifications, and operational notes. |
 | `docs/SECURITY_LAYER_2.md` | Implemented Security Layer 2 reference for session metadata, owner-scoped session APIs, WebSocket revocation, lifecycle rules, privacy, deployment assumptions, and automated verification. |
 | `docs/SECURITY_LAYER_2_ARCHITECTURE_PLAN.md` | Original design plan retained as the architecture baseline for this implementation. |
