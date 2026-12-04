@@ -1,9 +1,15 @@
 #!/usr/bin/env sh
-# Start XACIONA on Linux or macOS. First run installs what it needs (needs internet once).
+# XACIONA launcher. Re-sync dependencies every time so existing environments
+# also receive packages added by later app updates.
 cd "$(dirname "$0")" || exit 1
 if [ ! -x .venv/bin/python ]; then
-  echo "Setting up XACIONA for the first time (about 30 MB, internet needed this one time)..."
-  python3 -m venv .venv && .venv/bin/python -m pip install --disable-pip-version-check -r requirements.txt \
-    || { echo "Setup failed. Scroll up to see why."; rm -rf .venv; exit 1; }
+  echo "Setting up XACIONA's Python environment..."
+  python3 -m venv .venv || { echo "Could not create .venv. Install Python 3.10+ and try again."; exit 1; }
 fi
+
+# pip does not download packages that already satisfy requirements.txt.
+echo "Checking and installing required components..."
+.venv/bin/python -m pip install --disable-pip-version-check -r requirements.txt \
+  || { echo "Dependency installation failed. Check your internet connection and try again."; exit 1; }
+
 exec .venv/bin/python run.py --https "$@"

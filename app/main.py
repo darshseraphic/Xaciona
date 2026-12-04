@@ -4,6 +4,11 @@ from __future__ import annotations
 import json
 import base64
 import binascii
+import hashlib
+import hmac
+import struct
+import secrets
+import zipfile
 import calendar
 import mimetypes
 import os
@@ -20,17 +25,22 @@ from urllib.parse import urlparse
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import (CHUNK_SIZE, FILES_DIR, MAX_FILE_BYTES, MAX_MESSAGE_CHARS,
+from .config import (CHUNK_SIZE, DATA_DIR, DB_PATH, FILES_DIR, MAX_FILE_BYTES, MAX_MESSAGE_CHARS,
                      MIN_PASSWORD_CHARS, SESSION_SECONDS, TMP_DIR)
 from .db import db, init_db
 from .hub import Hub
 from .security import hash_password, hash_token, new_token, verify_password
+from cryptography.fernet import Fernet
+import qrcode
+from qrcode.image.svg import SvgPathImage
 
 STATIC_DIR = Path(__file__).parent / "static"
 COOKIE = "oc_session"
+TOTP_CHALLENGE_COOKIE = "oc_2fa_challenge"
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 INLINE_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 ROLES = {"admin", "member", "readonly"}
@@ -54,6 +64,7 @@ def add_calendar_months(timestamp: int, months: int) -> int:
 async def lifespan(_: FastAPI):
     init_db()
     cleanup_stale_uploads()
+    cleanup_expired_messages()
     yield
 
 
@@ -113,7 +124,8 @@ def public_user(u) -> dict:
     avatar_url = f"/api/users/{u['id']}/avatar" if "avatar_mime" in keys and u["avatar_mime"] else None
     bio = u["bio"] if "bio" in keys else ""
     return {"id": u["id"], "username": u["username"], "display_name": u["display_name"],
-            "bio": bio, "avatar_url": avatar_url, "is_admin": bool(u["is_admin"])}
+            "bio": bio, "avatar_url": avatar_url, "is_admin": bool(u["is_admin"]),
+            "two_factor_enabled": bool(u["totp_enabled"]) if "totp_enabled" in keys else False}
 
 
 VISIBILITY_VALUES = {"everyone", "contacts", "except", "nobody"}
@@ -213,6 +225,67 @@ def _start_session(c: sqlite3.Connection, user_id: int, request: Request, respon
                         secure=request.url.scheme == "https", path="/")
 
 
+def _totp_fernet() -> Fernet:
+    """Load a server-local encryption key for TOTP seeds; never expose it to clients."""
+    path = DATA_DIR / "totp.key"
+    if not path.exists():
+        # Never silently rotate the key when existing authenticator seeds depend on it.
+        if DB_PATH.exists():
+            probe = sqlite3.connect(DB_PATH)
+            try:
+                columns = {r[1] for r in probe.execute("PRAGMA table_info(users)").fetchall()}
+                if "totp_secret_enc" in columns and probe.execute(
+                        "SELECT 1 FROM users WHERE totp_enabled=1 AND totp_secret_enc IS NOT NULL LIMIT 1").fetchone():
+                    raise RuntimeError("The XACIONA TOTP key is missing. Restore data/totp.key from your server backup; do not generate a replacement key.")
+            finally:
+                probe.close()
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        key = Fernet.generate_key()
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(key)
+        except FileExistsError:
+            key = path.read_bytes()
+    else:
+        key = path.read_bytes()
+    try:
+        return Fernet(key)
+    except Exception as exc:
+        raise RuntimeError("XACIONA TOTP encryption key is invalid. Restore data/totp.key from backup.") from exc
+
+
+def _totp_code(secret: str, counter: int) -> str:
+    key = base64.b32decode(secret + "=" * ((8 - len(secret) % 8) % 8), casefold=True)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    binary = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7fffffff
+    return f"{binary % 1_000_000:06d}"
+
+
+def _verify_totp(secret: str, code: str, timestamp: int | None = None, last_counter: int = -1) -> int | None:
+    if not re.fullmatch(r"\d{6}", str(code or "")):
+        return None
+    current = int((timestamp or now()) // 30)
+    for counter in (current, current - 1, current + 1):
+        if counter <= last_counter or counter < 0:
+            continue
+        if hmac.compare_digest(_totp_code(secret, counter), code):
+            return counter
+    return None
+
+
+def _online_admin_ids() -> list[int]:
+    with db() as c:
+        return [int(r[0]) for r in c.execute("SELECT id FROM users WHERE is_admin=1 AND is_active=1").fetchall()]
+
+
+async def _notify_admins_of_join_request(request_id: int, username: str, display_name: str) -> None:
+    await hub.send_to_users(_online_admin_ids(), {
+        "type": "join_request", "request": {"id": request_id, "username": username, "display_name": display_name}
+    })
+
+
 def check_username(name: str) -> str:
     name = name.strip()
     if not USERNAME_RE.match(name):
@@ -295,21 +368,36 @@ def group_dict(c, g, role: str | None, user: dict) -> dict:
 
 
 MESSAGE_SQL = (
-    "SELECT m.id, m.group_id, m.user_id, m.body, m.created_at, m.expires_at, u.username, u.display_name, u.avatar_mime, u.bio, "
+    "SELECT m.id, m.group_id, m.user_id, m.body, m.created_at, m.expires_at, "
+    "m.reply_to_id, m.forwarded_from_id, m.pinned_at, m.pinned_by_id, m.moderation_label, "
+    "m.attachment_name, m.attachment_mime, m.deleted_by_user_id, "
+    "u.username, u.display_name, u.avatar_mime, u.bio, du.username AS deleted_by_username, "
     "f.id AS file_id, f.name AS file_name, f.size AS file_size, f.mime AS file_mime "
-    "FROM messages m JOIN users u ON u.id = m.user_id LEFT JOIN files f ON f.id = m.file_id ")
+    "FROM messages m JOIN users u ON u.id = m.user_id "
+    "LEFT JOIN users du ON du.id = m.deleted_by_user_id "
+    "LEFT JOIN files f ON f.id = m.file_id ")
 
 
 def message_dict(r) -> dict:
     file = None
-    if r["file_id"]:
+    file_available = bool(r["file_id"] and r["file_name"] and (FILES_DIR / r["file_id"]).is_file())
+    if file_available:
         file = {"id": r["file_id"], "name": r["file_name"], "size": r["file_size"],
                 "image": r["file_mime"] in INLINE_IMAGE_TYPES}
+    deleted_attachment = bool(r["attachment_name"] and not file_available)
     return {"id": r["id"], "group_id": r["group_id"], "user_id": r["user_id"],
             "username": r["username"], "display_name": r["display_name"],
             "avatar_url": f"/api/users/{r['user_id']}/avatar" if r["avatar_mime"] else None,
             "bio": r["bio"], "body": r["body"], "created_at": r["created_at"],
-            "expires_at": r["expires_at"], "file": file}
+            "expires_at": r["expires_at"], "file": file,
+            "reply_to_id": r["reply_to_id"], "forwarded_from_id": r["forwarded_from_id"],
+            "pinned_at": r["pinned_at"], "pinned_by_id": r["pinned_by_id"],
+            "moderation_label": r["moderation_label"],
+            "attachment_deleted": deleted_attachment,
+            "attachment_name": r["attachment_name"] if deleted_attachment else None,
+            "attachment_mime": r["attachment_mime"] if deleted_attachment else None,
+            "deleted_by_username": r["deleted_by_username"] or (r["username"] if deleted_attachment else None),
+            "reactions": [], "my_reactions": [], "is_starred": False}
 
 
 def viewer_message_dict(r, viewer_id: int) -> dict:
@@ -319,16 +407,29 @@ def viewer_message_dict(r, viewer_id: int) -> dict:
             data["avatar_url"] = None
         if not can_view_user_field(c, r["user_id"], viewer_id, "about_visibility"):
             data["bio"] = ""
+        reactions = c.execute(
+            "SELECT emoji, COUNT(*) AS count, SUM(CASE WHEN user_id=? THEN 1 ELSE 0 END) AS mine "
+            "FROM message_reactions WHERE message_id=? GROUP BY emoji ORDER BY MIN(created_at)",
+            (viewer_id, r["id"])).fetchall()
+        data["reactions"] = [{"emoji": x["emoji"], "count": x["count"], "mine": bool(x["mine"])} for x in reactions]
+        data["my_reactions"] = [x["emoji"] for x in reactions if x["mine"]]
+        data["is_starred"] = bool(c.execute(
+            "SELECT 1 FROM message_stars WHERE message_id=? AND user_id=?", (r["id"], viewer_id)).fetchone())
     return data
 
 
-def store_message(c, gid: int, uid: int, body: str, file_id: str | None = None) -> dict:
+def store_message(c, gid: int, uid: int, body: str, file_id: str | None = None,
+                  reply_to_id: int | None = None, forwarded_from_id: int | None = None) -> dict:
     created = now()
     group = c.execute("SELECT kind, disappearing_seconds FROM groups WHERE id=?", (gid,)).fetchone()
     duration = group["disappearing_seconds"] if group and group["kind"] == "dm" else 0
     expires = created + duration if duration else None
-    cur = c.execute("INSERT INTO messages (group_id, user_id, body, file_id, created_at, expires_at) VALUES (?,?,?,?,?,?)",
-                    (gid, uid, body, file_id, created, expires))
+    file_row = c.execute("SELECT name,mime FROM files WHERE id=?", (file_id,)).fetchone() if file_id else None
+    cur = c.execute(
+        "INSERT INTO messages (group_id,user_id,body,file_id,created_at,expires_at,reply_to_id,forwarded_from_id,attachment_name,attachment_mime) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (gid, uid, body, file_id, created, expires, reply_to_id, forwarded_from_id,
+         file_row["name"] if file_row else None, file_row["mime"] if file_row else None))
     row = c.execute(MESSAGE_SQL + "WHERE m.id = ?", (cur.lastrowid,)).fetchone()
     return message_dict(row)
 
@@ -401,10 +502,11 @@ def parse_profile_avatar(data_url: str | None) -> tuple[str | None, bytes | None
 
 
 @app.post("/api/signup")
-def signup(body: SignupIn, request: Request, response: Response):
-    """Public registration creates a standard member account with its profile, never an admin."""
+async def signup(body: SignupIn):
+    """Create a pending join request; no account or session exists until an admin approves it."""
     if body.password != body.confirm_password:
         raise HTTPException(422, "Passwords do not match")
+    username = check_username(body.username)
     display_name = body.display_name.strip()
     bio = body.bio.strip()
     if not display_name:
@@ -413,17 +515,60 @@ def signup(body: SignupIn, request: Request, response: Response):
         raise HTTPException(422, "Name must be 20 characters or fewer")
     if len(bio) > 30:
         raise HTTPException(422, "Bio must be 30 characters or fewer")
+    check_password(body.password)
     avatar_mime, avatar_blob = parse_profile_avatar(body.avatar_data)
+    token = new_token()
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         if c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
             raise HTTPException(503, "The server administrator must finish first-time setup before sign-up")
-        uid = create_user(c, body.username, body.password, display_name, is_admin=False)
-        c.execute("UPDATE users SET bio = ?, avatar_mime = ?, avatar_blob = ? WHERE id = ?",
-                  (bio, avatar_mime, avatar_blob, uid))
-        row = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
-        _start_session(c, uid, request, response)
-    return public_user(row)
+        if c.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+            raise HTTPException(409, "That username is already taken")
+        if c.execute("SELECT 1 FROM join_requests WHERE username=?", (username,)).fetchone():
+            raise HTTPException(409, "A request for that username already exists")
+        created = now()
+        cur = c.execute(
+            "INSERT INTO join_requests (username,password_hash,display_name,bio,avatar_mime,avatar_blob,"
+            "request_token_hash,status,denied_count,data_purged,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,'pending',0,0,?,?)",
+            (username, hash_password(body.password), display_name, bio, avatar_mime, avatar_blob,
+             hash_token(token), created, created))
+        request_id = int(cur.lastrowid)
+    await _notify_admins_of_join_request(request_id, username, display_name)
+    return {"request_sent": True, "request_token": token, "status": "pending", "message": "Your request has been sent to the server administrator."}
+
+
+class JoinRequestTokenIn(BaseModel):
+    request_token: str
+
+
+@app.post("/api/join-request/status")
+def join_request_status(body: JoinRequestTokenIn):
+    with db() as c:
+        row = c.execute("SELECT status,denied_count,data_purged,updated_at FROM join_requests WHERE request_token_hash=?",
+                        (hash_token(body.request_token),)).fetchone()
+    if not row:
+        raise HTTPException(404, "This request is no longer available. Contact the server administrator.")
+    return {"status": row["status"], "denied_count": row["denied_count"],
+            "data_purged": bool(row["data_purged"]), "updated_at": row["updated_at"]}
+
+
+@app.post("/api/join-request/resubmit")
+async def resubmit_join_request(body: JoinRequestTokenIn):
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT * FROM join_requests WHERE request_token_hash=?",
+                        (hash_token(body.request_token),)).fetchone()
+        if not row:
+            raise HTTPException(404, "This request is no longer available. Contact the server administrator.")
+        if row["data_purged"] or row["denied_count"] >= 3:
+            raise HTTPException(410, "This request has been denied three times and its submitted profile data was removed.")
+        if row["status"] == "pending":
+            return {"status": "pending", "message": "Your request is already waiting for review."}
+        c.execute("UPDATE join_requests SET status='pending',updated_at=? WHERE id=?", (now(), row["id"]))
+        request_id, username, display_name = row["id"], row["username"], row["display_name"]
+    await _notify_admins_of_join_request(request_id, username, display_name)
+    return {"status": "pending", "message": "Your request has been sent again."}
 
 
 @app.get("/api/users/{uid}/avatar")
@@ -458,8 +603,64 @@ def login(body: LoginIn, request: Request, response: Response):
             raise HTTPException(401, "Wrong username or password")
         _fails.pop(key, None)
         c.execute("DELETE FROM sessions WHERE expires_at < ?", (now(),))
+        if row["totp_enabled"]:
+            challenge = new_token()
+            c.execute("INSERT OR REPLACE INTO login_challenges (token_hash,user_id,created_at,expires_at,attempts) VALUES (?,?,?,?,0)",
+                      (hash_token(challenge), row["id"], now(), now() + 300))
+            response.delete_cookie(COOKIE, path="/")
+            response.set_cookie(TOTP_CHALLENGE_COOKIE, challenge, max_age=300, httponly=True,
+                                 samesite="strict", secure=request.url.scheme == "https", path="/")
+            return {"requires_2fa": True}
         _start_session(c, row["id"], request, response)
+    response.delete_cookie(TOTP_CHALLENGE_COOKIE, path="/")
     return public_user(row)
+
+
+class TOTPVerifyIn(BaseModel):
+    code: str = Field(min_length=6, max_length=6)
+
+
+@app.post("/api/login/2fa")
+def login_two_factor(body: TOTPVerifyIn, request: Request, response: Response):
+    challenge = request.cookies.get(TOTP_CHALLENGE_COOKIE)
+    if not challenge:
+        raise HTTPException(401, "Your sign-in verification expired. Please log in again.")
+    token_hash_value = hash_token(challenge)
+    error_status = None
+    error_message = None
+    user = None
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT lc.*,u.* FROM login_challenges lc JOIN users u ON u.id=lc.user_id "
+                        "WHERE lc.token_hash=? AND lc.expires_at>?", (token_hash_value, now())).fetchone()
+        if not row or not row["is_active"] or not row["totp_enabled"] or not row["totp_secret_enc"]:
+            c.execute("DELETE FROM login_challenges WHERE token_hash=?", (token_hash_value,))
+            error_status, error_message = 401, "Your sign-in verification expired. Please log in again."
+        elif row["attempts"] >= 5:
+            c.execute("DELETE FROM login_challenges WHERE token_hash=?", (token_hash_value,))
+            error_status, error_message = 429, "Too many verification attempts. Please log in again."
+        else:
+            secret = _totp_fernet().decrypt(bytes(row["totp_secret_enc"])).decode("ascii")
+            counter = _verify_totp(secret, body.code, last_counter=row["totp_last_counter"])
+            if counter is None:
+                attempts = int(row["attempts"]) + 1
+                if attempts >= 5:
+                    c.execute("DELETE FROM login_challenges WHERE token_hash=?", (token_hash_value,))
+                    error_status, error_message = 429, "Too many verification attempts. Please log in again."
+                else:
+                    c.execute("UPDATE login_challenges SET attempts=? WHERE token_hash=?", (attempts, token_hash_value))
+                    error_status, error_message = 401, "That authenticator code is incorrect or has already been used."
+            else:
+                c.execute("UPDATE users SET totp_last_counter=? WHERE id=?", (counter, row["id"]))
+                c.execute("DELETE FROM login_challenges WHERE token_hash=?", (token_hash_value,))
+                c.execute("DELETE FROM sessions WHERE expires_at < ?", (now(),))
+                _start_session(c, row["id"], request, response)
+                user = c.execute("SELECT * FROM users WHERE id=?", (row["id"],)).fetchone()
+    if error_status:
+        response.delete_cookie(TOTP_CHALLENGE_COOKIE, path="/") if error_status == 429 or "expired" in error_message else None
+        raise HTTPException(error_status, error_message)
+    response.delete_cookie(TOTP_CHALLENGE_COOKIE, path="/")
+    return public_user(user)
 
 
 @app.post("/api/logout")
@@ -475,6 +676,62 @@ def logout(request: Request, response: Response):
 @app.get("/api/me")
 def me(user: dict = Depends(current_user)):
     return public_user(user)
+
+
+@app.post("/api/me/totp/setup")
+def setup_totp(user: dict = Depends(current_user)):
+    if user.get("totp_enabled"):
+        raise HTTPException(409, "Two-factor authentication is already enabled")
+    secret = base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+    with db() as c:
+        c.execute("UPDATE users SET totp_pending_secret_enc=? WHERE id=?",
+                  (_totp_fernet().encrypt(secret.encode("ascii")), user["id"]))
+    label = f"XACIONA:{user['username']}"
+    from urllib.parse import quote
+    uri = f"otpauth://totp/{quote(label)}?secret={secret}&issuer=XACIONA&algorithm=SHA1&digits=6&period=30"
+    qr = qrcode.make(uri, image_factory=SvgPathImage, box_size=5, border=4)
+    return {"secret": secret, "otpauth_uri": uri, "period": 30, "digits": 6,
+            "qr_svg": qr.to_string().decode("utf-8")}
+
+
+@app.post("/api/me/totp/enable")
+def enable_totp(body: TOTPVerifyIn, user: dict = Depends(current_user)):
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT totp_pending_secret_enc,totp_last_counter FROM users WHERE id=?", (user["id"],)).fetchone()
+        if not row or not row["totp_pending_secret_enc"]:
+            raise HTTPException(400, "Start authenticator setup again to get a fresh QR code.")
+        secret = _totp_fernet().decrypt(bytes(row["totp_pending_secret_enc"])).decode("ascii")
+        counter = _verify_totp(secret, body.code, last_counter=row["totp_last_counter"])
+        if counter is None:
+            raise HTTPException(400, "The code is incorrect or expired. Check your authenticator app and try again.")
+        c.execute("UPDATE users SET totp_enabled=1,totp_secret_enc=totp_pending_secret_enc,"
+                  "totp_pending_secret_enc=NULL,totp_last_counter=? WHERE id=?", (counter, user["id"]))
+    return {"enabled": True}
+
+
+class TOTPDisableIn(BaseModel):
+    password: str
+    code: str = Field(min_length=6, max_length=6)
+
+
+@app.post("/api/me/totp/disable")
+def disable_totp(body: TOTPDisableIn, user: dict = Depends(current_user)):
+    if not verify_password(user["password_hash"], body.password):
+        raise HTTPException(403, "Your password is incorrect")
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT totp_secret_enc,totp_last_counter,totp_enabled FROM users WHERE id=?", (user["id"],)).fetchone()
+        if not row or not row["totp_enabled"] or not row["totp_secret_enc"]:
+            return {"enabled": False}
+        secret = _totp_fernet().decrypt(bytes(row["totp_secret_enc"])).decode("ascii")
+        counter = _verify_totp(secret, body.code, last_counter=row["totp_last_counter"])
+        if counter is None:
+            raise HTTPException(403, "The authenticator code is incorrect or already used")
+        c.execute("UPDATE users SET totp_enabled=0,totp_secret_enc=NULL,totp_pending_secret_enc=NULL,totp_last_counter=-1 WHERE id=?",
+                  (user["id"],))
+        c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
+    return {"enabled": False}
 
 
 class ProfilePatch(BaseModel):
@@ -651,6 +908,7 @@ def change_password(body: PasswordIn, request: Request, user: dict = Depends(cur
     with db() as c:
         c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(body.new_password), user["id"]))
         c.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user["id"], keep))
+        c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
     return {"ok": True}
 
 
@@ -673,9 +931,11 @@ async def delete_my_account(body: DeleteAccountIn, response: Response,
         # credentials and personal profile data so this account can no longer be used.
         tombstone_username = f"deleted_{user['id']}_{uuid.uuid4().hex[:10]}"
         c.execute("UPDATE users SET username=?, display_name='Deleted User', bio='', avatar_mime=NULL, "
-                  "avatar_blob=NULL, password_hash=?, is_admin=0, is_active=0, deactivated_until=NULL "
+                  "avatar_blob=NULL, password_hash=?, is_admin=0, is_active=0, deactivated_until=NULL, "
+                  "totp_enabled=0,totp_secret_enc=NULL,totp_pending_secret_enc=NULL,totp_last_counter=-1 "
                   "WHERE id=?", (tombstone_username, hash_password(uuid.uuid4().hex), user["id"]))
         c.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+        c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
         c.execute("DELETE FROM user_settings WHERE user_id=?", (user["id"],))
         c.execute("DELETE FROM privacy_exceptions WHERE user_id=? OR excluded_user_id=?", (user["id"], user["id"]))
         c.execute("DELETE FROM blocked_users WHERE blocker_id=? OR blocked_id=?", (user["id"], user["id"]))
@@ -716,11 +976,85 @@ async def deactivate_my_account(body: DeactivateAccountIn, response: Response,
             raise HTTPException(409, "Add another administrator before deactivating the only admin account")
         c.execute("UPDATE users SET is_active=0, deactivated_until=? WHERE id=?", (until, user["id"]))
         c.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+        c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
     response.delete_cookie(COOKIE, path="/")
     await hub.kick(user["id"])
     await hub.send_to_all({"type": "users_changed"})
     await hub.broadcast_presence()
     return {"ok": True, "deactivated_until": until}
+
+
+# ---------------------------------------------------------------- administrator join approval
+@app.get("/api/admin/join-requests")
+def admin_join_requests(admin: dict = Depends(admin_user)):
+    with db() as c:
+        rows = c.execute("SELECT id,username,display_name,bio,avatar_mime,denied_count,created_at "
+                         "FROM join_requests WHERE status='pending' AND data_purged=0 ORDER BY created_at ASC").fetchall()
+        return [{"id": r["id"], "username": r["username"], "display_name": r["display_name"],
+                 "bio": r["bio"], "avatar_url": f"/api/admin/join-requests/{r['id']}/avatar" if r["avatar_mime"] else None,
+                 "denied_count": r["denied_count"], "created_at": r["created_at"]} for r in rows]
+
+
+@app.get("/api/admin/join-requests/{request_id}/avatar")
+def admin_join_request_avatar(request_id: int, admin: dict = Depends(admin_user)):
+    with db() as c:
+        row = c.execute("SELECT avatar_mime,avatar_blob FROM join_requests WHERE id=? AND status='pending' AND data_purged=0",
+                        (request_id,)).fetchone()
+    if not row or not row["avatar_mime"] or not row["avatar_blob"]:
+        raise HTTPException(404, "Profile picture not found")
+    return Response(content=row["avatar_blob"], media_type=row["avatar_mime"],
+                    headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+class JoinDecisionIn(BaseModel):
+    decision: str
+
+
+@app.post("/api/admin/join-requests/{request_id}/decision")
+async def admin_decide_join_request(request_id: int, body: JoinDecisionIn, admin: dict = Depends(admin_user)):
+    if body.decision not in {"approve", "deny"}:
+        raise HTTPException(422, "Choose approve or deny")
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT * FROM join_requests WHERE id=? AND status='pending' AND data_purged=0",
+                        (request_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "This join request is no longer pending")
+        if body.decision == "approve":
+            try:
+                cur = c.execute(
+                    "INSERT INTO users (username,display_name,bio,avatar_mime,avatar_blob,password_hash,is_admin,is_active,created_at) "
+                    "VALUES (?,?,?,?,?,?,0,1,?)",
+                    (row["username"], row["display_name"], row["bio"], row["avatar_mime"], row["avatar_blob"],
+                     row["password_hash"], now()))
+            except sqlite3.IntegrityError:
+                raise HTTPException(409, "That username was registered by another route before this request was approved")
+            new_uid = int(cur.lastrowid)
+            c.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (new_uid,))
+            general = c.execute("SELECT id FROM groups WHERE name='General' AND kind='chat'").fetchone()
+            if general:
+                c.execute("INSERT OR IGNORE INTO members (group_id,user_id,role) VALUES (?,?,?)",
+                          (general["id"], new_uid, "member"))
+            denied_count = row["denied_count"]
+            c.execute("UPDATE join_requests SET status='approved',password_hash='',display_name='',bio='',"
+                      "avatar_mime=NULL,avatar_blob=NULL,data_purged=1,updated_at=? WHERE id=?", (now(), request_id))
+            result = {"decision": "approved", "username": row["username"], "denied_count": denied_count}
+        else:
+            denied_count = int(row["denied_count"]) + 1
+            if denied_count >= 3:
+                # Keep only a minimal status tombstone; submitted profile and credential data is erased.
+                c.execute("UPDATE join_requests SET status='denied',denied_count=?,password_hash='',display_name='',bio='',"
+                          "avatar_mime=NULL,avatar_blob=NULL,data_purged=1,updated_at=? WHERE id=?",
+                          (denied_count, now(), request_id))
+            else:
+                c.execute("UPDATE join_requests SET status='denied',denied_count=?,updated_at=? WHERE id=?",
+                          (denied_count, now(), request_id))
+            result = {"decision": "denied", "username": row["username"], "denied_count": denied_count,
+                      "data_purged": denied_count >= 3}
+    await hub.send_to_users(_online_admin_ids(), {"type": "join_requests_changed"})
+    if body.decision == "approve":
+        await hub.send_to_all({"type": "users_changed"})
+    return result
 
 
 # ---------------------------------------------------------------- users
@@ -778,6 +1112,7 @@ async def admin_patch_user(uid: int, body: UserPatch, admin: dict = Depends(admi
             check_password(body.password)
             c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(body.password), uid))
             c.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+            c.execute("DELETE FROM login_challenges WHERE user_id = ?", (uid,))
         if body.display_name is not None and body.display_name.strip():
             c.execute("UPDATE users SET display_name = ? WHERE id = ?", (body.display_name.strip()[:60], uid))
         if body.is_admin is not None:
@@ -786,6 +1121,7 @@ async def admin_patch_user(uid: int, body: UserPatch, admin: dict = Depends(admi
             c.execute("UPDATE users SET is_active = ?, deactivated_until=NULL WHERE id = ?", (int(body.is_active), uid))
             if not body.is_active:
                 c.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+                c.execute("DELETE FROM login_challenges WHERE user_id = ?", (uid,))
         row = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         user_payload = public_user_for(c, row, admin["id"])
     if body.is_active is False or body.password is not None:
@@ -958,6 +1294,7 @@ async def remove_member(gid: int, uid: int, user: dict = Depends(current_user)):
 @app.get("/api/groups/{gid}/messages")
 def history(gid: int, before: int | None = None, limit: int = 50, user: dict = Depends(current_user)):
     limit = max(1, min(limit, 200))
+    cleanup_expired_messages()
     with db() as c:
         group, _role = require_member(c, gid, user)
         if group["kind"] == "dm" and any(is_blocked_between(c, user["id"], peer_id)
@@ -966,6 +1303,205 @@ def history(gid: int, before: int | None = None, limit: int = 50, user: dict = D
         rows = c.execute(MESSAGE_SQL + "WHERE m.group_id = ? AND m.id < ? AND (m.expires_at IS NULL OR m.expires_at > ?) ORDER BY m.id DESC LIMIT ?",
                          (gid, before or 2**62, now(), limit)).fetchall()
     return {"messages": [viewer_message_dict(r, user["id"]) for r in reversed(rows)], "has_more": len(rows) == limit}
+
+
+class ReactionIn(BaseModel):
+    emoji: str = Field(min_length=1, max_length=16)
+
+
+class ForwardIn(BaseModel):
+    message_id: int
+
+
+def _message_for_member(c, message_id: int, user: dict):
+    row = c.execute(MESSAGE_SQL + "WHERE m.id=?", (message_id,)).fetchone()
+    if not row or (row["expires_at"] is not None and row["expires_at"] <= now()):
+        raise HTTPException(404, "Message not found")
+    group, role = require_member(c, row["group_id"], user)
+    if group["kind"] == "dm" and any(is_blocked_between(c, user["id"], peer_id)
+                                      for peer_id in member_ids(c, group["id"]) if peer_id != user["id"]):
+        raise HTTPException(404, "Message not found")
+    return row, group, role
+
+
+def _discard_file_if_unused(c, file_id: str | None) -> None:
+    if not file_id:
+        return
+    if c.execute("SELECT 1 FROM messages WHERE file_id=? LIMIT 1", (file_id,)).fetchone():
+        return
+    c.execute("DELETE FROM files WHERE id=?", (file_id,))
+    (FILES_DIR / file_id).unlink(missing_ok=True)
+
+
+@app.post("/api/messages/{message_id}/reactions")
+async def add_message_reaction(message_id: int, body: ReactionIn, user: dict = Depends(current_user)):
+    emoji = body.emoji.strip()
+    if not emoji or any(ch.isspace() for ch in emoji):
+        raise HTTPException(422, "Choose a single emoji")
+    with db() as c:
+        row, group, _role = _message_for_member(c, message_id, user)
+        if row["moderation_label"]:
+            raise HTTPException(409, "This message is no longer available for reactions")
+        c.execute("INSERT OR IGNORE INTO message_reactions (message_id,user_id,emoji,created_at) VALUES (?,?,?,?)",
+                  (message_id, user["id"], emoji, now()))
+        ids = member_ids(c, group["id"])
+    await hub.send_to_users(ids, {"type": "message_refresh", "group_id": group["id"]})
+    return {"ok": True}
+
+
+@app.delete("/api/messages/{message_id}/reactions")
+async def remove_message_reaction(message_id: int, emoji: str, user: dict = Depends(current_user)):
+    with db() as c:
+        row, group, _role = _message_for_member(c, message_id, user)
+        c.execute("DELETE FROM message_reactions WHERE message_id=? AND user_id=? AND emoji=?",
+                  (message_id, user["id"], emoji))
+        ids = member_ids(c, group["id"])
+    await hub.send_to_users(ids, {"type": "message_refresh", "group_id": group["id"]})
+    return {"ok": True}
+
+
+@app.post("/api/messages/{message_id}/pin")
+async def pin_message(message_id: int, user: dict = Depends(current_user)):
+    with db() as c:
+        row, group, role = _message_for_member(c, message_id, user)
+        if not can_manage(group, role, user):
+            raise HTTPException(403, "Only a group admin can pin messages")
+        c.execute("UPDATE messages SET pinned_at=?,pinned_by_id=? WHERE id=?", (now(), user["id"], message_id))
+        ids = member_ids(c, group["id"])
+    await hub.send_to_users(ids, {"type": "message_refresh", "group_id": group["id"]})
+    return {"ok": True}
+
+
+@app.delete("/api/messages/{message_id}/pin")
+async def unpin_message(message_id: int, user: dict = Depends(current_user)):
+    with db() as c:
+        row, group, role = _message_for_member(c, message_id, user)
+        if not can_manage(group, role, user):
+            raise HTTPException(403, "Only a group admin can unpin messages")
+        c.execute("UPDATE messages SET pinned_at=NULL,pinned_by_id=NULL WHERE id=?", (message_id,))
+        ids = member_ids(c, group["id"])
+    await hub.send_to_users(ids, {"type": "message_refresh", "group_id": group["id"]})
+    return {"ok": True}
+
+
+@app.post("/api/messages/{message_id}/star")
+def star_message(message_id: int, user: dict = Depends(current_user)):
+    with db() as c:
+        _row, _group, _role = _message_for_member(c, message_id, user)
+        c.execute("INSERT OR IGNORE INTO message_stars (message_id,user_id,created_at) VALUES (?,?,?)",
+                  (message_id, user["id"], now()))
+    return {"ok": True}
+
+
+@app.delete("/api/messages/{message_id}/star")
+def unstar_message(message_id: int, user: dict = Depends(current_user)):
+    with db() as c:
+        _row, _group, _role = _message_for_member(c, message_id, user)
+        c.execute("DELETE FROM message_stars WHERE message_id=? AND user_id=?", (message_id, user["id"]))
+    return {"ok": True}
+
+
+@app.get("/api/me/starred")
+def starred_messages(user: dict = Depends(current_user)):
+    with db() as c:
+        rows = c.execute(
+            MESSAGE_SQL + "JOIN message_stars ms ON ms.message_id=m.id "
+            "JOIN groups g ON g.id=m.group_id WHERE ms.user_id=? "
+            "AND (m.expires_at IS NULL OR m.expires_at>?) ORDER BY ms.created_at DESC LIMIT 200",
+            (user["id"], now())).fetchall()
+        result = []
+        for row in rows:
+            role = role_of(c, row["group_id"], user["id"])
+            if role is None:
+                continue
+            grp = c.execute("SELECT name,kind FROM groups WHERE id=?", (row["group_id"],)).fetchone()
+            if not grp or (grp["kind"] == "dm" and any(
+                is_blocked_between(c, user["id"], peer_id)
+                for peer_id in member_ids(c, row["group_id"]) if peer_id != user["id"])):
+                continue
+            item = viewer_message_dict(row, user["id"])
+            item["group_title"] = grp["name"]
+            result.append(item)
+    return {"messages": result}
+
+
+@app.post("/api/messages/{message_id}/report")
+async def report_message(message_id: int, user: dict = Depends(current_user)):
+    with db() as c:
+        row, group, role = _message_for_member(c, message_id, user)
+        if row["user_id"] == user["id"]:
+            raise HTTPException(400, "You can't report your own message")
+        if row["moderation_label"]:
+            return {"status": "already_moderated", "label": row["moderation_label"]}
+        c.execute("INSERT OR IGNORE INTO message_reports (message_id,user_id,created_at) VALUES (?,?,?)",
+                  (message_id, user["id"], now()))
+        admin_report = bool(user.get("is_admin")) or role == "admin"
+        reporter_count = c.execute(
+            "SELECT COUNT(*) FROM message_reports WHERE message_id=? AND user_id IN "
+            "(SELECT user_id FROM members WHERE group_id=? AND user_id<>? AND user_id IN "
+            "(SELECT id FROM users WHERE is_admin=0))",
+            (message_id, group["id"], row["user_id"])).fetchone()[0]
+        eligible = c.execute(
+            "SELECT COUNT(*) FROM members m JOIN users u ON u.id=m.user_id "
+            "WHERE m.group_id=? AND m.user_id<>? AND m.role<>'admin' AND u.is_admin=0",
+            (group["id"], row["user_id"])).fetchone()[0]
+        threshold = max(1, (eligible * 60 + 99) // 100)
+        moderated = admin_report or reporter_count >= threshold
+        label = "Reported by the Admin" if admin_report else "Removed after community reports"
+        file_id = row["file_id"] if moderated else None
+        if moderated:
+            c.execute("UPDATE messages SET body='',file_id=NULL,moderation_label=?,deleted_by_user_id=? WHERE id=?",
+                      (label, user["id"], message_id))
+            _discard_file_if_unused(c, file_id)
+        ids = member_ids(c, group["id"])
+    if moderated:
+        await hub.send_to_users(ids, {"type": "message_refresh", "group_id": group["id"]})
+    return {"status": "moderated" if moderated else "recorded", "count": reporter_count,
+            "threshold": threshold, "label": label if moderated else None}
+
+
+@app.delete("/api/messages/{message_id}/attachment")
+async def delete_message_attachment(message_id: int, user: dict = Depends(current_user)):
+    with db() as c:
+        row, group, role = _message_for_member(c, message_id, user)
+        if row["user_id"] != user["id"] and not can_manage(group, role, user):
+            raise HTTPException(403, "Only the sender or a group admin can delete this attachment")
+        if not row["file_id"]:
+            raise HTTPException(404, "Attachment not found")
+        file_id = row["file_id"]
+        c.execute("UPDATE messages SET file_id=NULL,deleted_by_user_id=? WHERE id=?", (user["id"], message_id))
+        _discard_file_if_unused(c, file_id)
+        ids = member_ids(c, group["id"])
+    await hub.send_to_users(ids, {"type": "message_refresh", "group_id": group["id"]})
+    return {"ok": True}
+
+
+@app.post("/api/groups/{gid}/messages/forward")
+async def forward_message(gid: int, body: ForwardIn, user: dict = Depends(current_user)):
+    with db() as c:
+        source, _sg, _sr = _message_for_member(c, body.message_id, user)
+        target_group, target_role = require_member(c, gid, user)
+        if target_group["kind"] == "dm" and any(is_blocked_between(c, user["id"], peer_id)
+                                                  for peer_id in member_ids(c, gid) if peer_id != user["id"]):
+            raise HTTPException(404, "Conversation not found")
+        if not can_post(target_group, target_role, user):
+            raise HTTPException(403, "You can't forward messages into this conversation")
+        if source["moderation_label"]:
+            raise HTTPException(409, "This message is no longer available to forward")
+        new_file_id = None
+        if source["file_id"]:
+            old_file = c.execute("SELECT * FROM files WHERE id=?", (source["file_id"],)).fetchone()
+            if not old_file or not (FILES_DIR / old_file["id"]).exists():
+                raise HTTPException(404, "The original attachment is no longer available")
+            new_file_id = uuid.uuid4().hex
+            shutil.copyfile(FILES_DIR / old_file["id"], FILES_DIR / new_file_id)
+            c.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?)",
+                      (new_file_id, gid, user["id"], old_file["name"], old_file["size"], old_file["mime"], now()))
+        copied = store_message(c, gid, user["id"], source["body"], new_file_id, forwarded_from_id=source["id"])
+        recipients = member_ids(c, gid)
+    copied["bio"] = ""
+    await hub.send_to_users(recipients, {"type": "message", "message": copied})
+    return copied
 
 
 # ---------------------------------------------------------------- live socket
@@ -997,6 +1533,9 @@ async def socket(ws: WebSocket):
                 continue
             gid = msg.get("group_id")
             body = str(msg.get("body", "")).strip()
+            reply_to_id = msg.get("reply_to_id")
+            if not isinstance(reply_to_id, int):
+                reply_to_id = None
             error = None
             ids: list[int] = []
             stored = None
@@ -1019,8 +1558,10 @@ async def socket(ws: WebSocket):
                     continue
                 elif len(body) > MAX_MESSAGE_CHARS:
                     error = f"Messages are limited to {MAX_MESSAGE_CHARS} characters"
+                elif reply_to_id and not c.execute("SELECT 1 FROM messages WHERE id=? AND group_id=?", (reply_to_id, gid)).fetchone():
+                    error = "The message you're replying to is no longer available"
                 else:
-                    stored = store_message(c, gid, fresh["id"], body)
+                    stored = store_message(c, gid, fresh["id"], body, reply_to_id=reply_to_id)
                     ids = member_ids(c, gid)
             if error:
                 await ws.send_json({"type": "error", "group_id": gid, "message": error})
@@ -1139,12 +1680,92 @@ def cancel_upload(upload_id: str, user: dict = Depends(current_user)):
     return {"ok": True}
 
 
+
+def cleanup_expired_messages() -> None:
+    """Permanently remove expired disappearing messages and orphaned attachment blobs."""
+    timestamp = now()
+    with db() as c:
+        expired_files = [r["file_id"] for r in c.execute(
+            "SELECT DISTINCT file_id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ? AND file_id IS NOT NULL",
+            (timestamp,)).fetchall()]
+        c.execute("DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?", (timestamp,))
+        for file_id in expired_files:
+            still_used = c.execute("SELECT 1 FROM messages WHERE file_id=? LIMIT 1", (file_id,)).fetchone()
+            if not still_used:
+                c.execute("DELETE FROM files WHERE id=?", (file_id,))
+                (FILES_DIR / file_id).unlink(missing_ok=True)
+
 def cleanup_stale_uploads() -> None:
     cutoff = now() - 7 * 24 * 3600
     with db() as c:
         for r in c.execute("SELECT id FROM uploads WHERE created_at < ?", (cutoff,)).fetchall():
             (TMP_DIR / r["id"]).unlink(missing_ok=True)
         c.execute("DELETE FROM uploads WHERE created_at < ?", (cutoff,))
+
+
+@app.get("/api/messages/{message_id}/download")
+def download_message(message_id: int, user: dict = Depends(current_user)):
+    cleanup_expired_messages()
+    with db() as c:
+        selected, group, _role = _message_for_member(c, message_id, user)
+        rows = c.execute(MESSAGE_SQL + "WHERE m.group_id=? ORDER BY m.id", (group["id"],)).fetchall()
+        indexes = {r["id"]: i for i, r in enumerate(rows)}
+        index = indexes.get(message_id)
+        if index is None:
+            raise HTTPException(404, "Message not found")
+        selected_row = rows[index]
+        image_row = bool(selected_row["file_id"] and selected_row["file_mime"] in INLINE_IMAGE_TYPES)
+        grouped = [selected_row] if image_row else []
+        if image_row:
+            left = index
+            right = index
+            while left > 0:
+                prev, cur = rows[left - 1], rows[left]
+                if prev["user_id"] != selected_row["user_id"] or not prev["file_id"] or prev["file_mime"] not in INLINE_IMAGE_TYPES or cur["created_at"] - prev["created_at"] > 120:
+                    break
+                left -= 1
+            while right + 1 < len(rows):
+                cur, nxt = rows[right], rows[right + 1]
+                if nxt["user_id"] != selected_row["user_id"] or not nxt["file_id"] or nxt["file_mime"] not in INLINE_IMAGE_TYPES or nxt["created_at"] - cur["created_at"] > 120:
+                    break
+                right += 1
+            grouped = rows[left:right + 1]
+        if len(grouped) > 1:
+            archive_path = TMP_DIR / f"{uuid.uuid4().hex}.zip"
+            try:
+                with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                    used_names = set()
+                    for item in grouped:
+                        path = FILES_DIR / item["file_id"]
+                        if not path.is_file():
+                            continue
+                        name = item["file_name"] or f"image-{item['id']}"
+                        candidate = name
+                        suffix = 2
+                        while candidate.casefold() in used_names:
+                            stem, ext = os.path.splitext(name)
+                            candidate = f"{stem} ({suffix}){ext}"
+                            suffix += 1
+                        used_names.add(candidate.casefold())
+                        archive.write(path, arcname=candidate)
+            except Exception:
+                archive_path.unlink(missing_ok=True)
+                raise
+            return FileResponse(archive_path, filename=f"xaciona-images-{message_id}.zip",
+                                media_type="application/zip",
+                                background=BackgroundTask(lambda: archive_path.unlink(missing_ok=True)))
+        if not selected["file_id"]:
+            raise HTTPException(404, "This message has no downloadable attachment")
+        file_row = c.execute("SELECT * FROM files WHERE id=?", (selected["file_id"],)).fetchone()
+        if not file_row:
+            raise HTTPException(404, "File not found")
+        if group["kind"] == "dm" and any(is_blocked_between(c, user["id"], peer_id)
+                                          for peer_id in member_ids(c, group["id"]) if peer_id != user["id"]):
+            raise HTTPException(404, "File not found")
+    path = FILES_DIR / file_row["id"]
+    if not path.is_file():
+        raise HTTPException(404, "File is missing on the server")
+    return FileResponse(path, filename=file_row["name"], media_type="application/octet-stream")
 
 
 @app.get("/api/files/{file_id}")

@@ -7,8 +7,41 @@ import re
 import sqlite3
 import time
 import socket
+import subprocess
 import sys
 import threading
+
+def ensure_qrcode_dependency() -> None:
+    """Install the QR-code runtime dependency if this existing venv predates it."""
+    try:
+        import qrcode  # noqa: F401
+        from qrcode.image.svg import SvgPathImage  # noqa: F401
+        return
+    except ImportError:
+        pass
+
+    print("XACIONA needs the 'qrcode' Python package for authenticator setup.", flush=True)
+    print("Installing the missing component into this Python environment...", flush=True)
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "qrcode>=7.4"],
+            check=True,
+        )
+        # Verify the exact imports used by app.main before starting Uvicorn.
+        import qrcode  # noqa: F401
+        from qrcode.image.svg import SvgPathImage  # noqa: F401
+    except (subprocess.CalledProcessError, ImportError) as exc:
+        raise SystemExit(
+            "XACIONA could not install its missing 'qrcode' component. "
+            "Connect to the internet and run:\n"
+            f'  "{sys.executable}" -m pip install -r requirements.txt\n'
+            "Then start XACIONA again."
+        ) from exc
+
+
+# The requirements file already declares qrcode. This also repairs old virtual
+# environments when run.py is launched directly instead of through start.bat.
+ensure_qrcode_dependency()
 
 import uvicorn
 

@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 title XACIONA
 
-if exist ".venv\Scripts\python.exe" goto run
+if exist ".venv\Scripts\python.exe" goto install
 
 set "PY="
 py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" >nul 2>nul && set "PY=py -3"
@@ -21,9 +21,10 @@ echo This downloads about 30 MB, needs internet this one time only, and can take
 echo.
 %PY% -m venv .venv
 if errorlevel 1 goto fail
-echo Installing components...
+:install
+echo Checking and installing required components...
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
-if errorlevel 1 goto fail
+if errorlevel 1 goto install_fail
 
 :run
 echo.
@@ -36,8 +37,13 @@ exit /b 0
 
 :fail
 echo.
-echo Setup failed. Scroll up to see why. If it mentions pypi.org or a connection error,
-echo this computer needs internet for the first setup (afterwards it works offline).
-rmdir /s /q .venv 2>nul
+echo Python environment setup failed. Scroll up to see why.
+pause
+exit /b 1
+
+:install_fail
+echo.
+echo Dependency installation failed. Scroll up to see why.
+echo Check the internet connection, then run start.bat again.
 pause
 exit /b 1

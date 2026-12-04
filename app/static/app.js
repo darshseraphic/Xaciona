@@ -45,6 +45,7 @@ function icon(name) {
     music: "M9 18V5l12-2v13M9 18a3 3 0 1 1-3-3c1.66 0 3 1.34 3 3ZM21 16a3 3 0 1 1-3-3c1.66 0 3 1.34 3 3Z",
     drive: "M3 7h6l2 2h10v10H3zM3 7V5a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v2",
     download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
+    star: "m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z",
     eye: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
   };
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -73,6 +74,9 @@ const state = {
   attachmentMenu: null, attachmentButton: null,
   view: "chat", settingsSection: "profile", settingsData: null, settingsAccordion: null,
   blockDrawerOpen: false,
+  adminRequests: [], joinNotificationQueue: [], joinNoticeTimer: null, joinNoticeActive: false,
+  seenJoinRequestIds: new Set(),
+  replyTo: null, replyPreviewElement: null, contextMenu: null, contextMenuDismissListener: null, touchMenuTimer: null,
 };
 
 const THEME_MODES = ["system", "dark", "light"];
@@ -310,6 +314,84 @@ function dialog(title, build) {
   return dlg;
 }
 
+async function openTwoFactorSetup() {
+  if (state.user?.two_factor_enabled) return manageTwoFactor();
+  let setup;
+  try { setup = await api("/api/me/totp/setup", { method: "POST", json: {} }); }
+  catch (error) { toast(error.message); return; }
+  const qrUrl = URL.createObjectURL(new Blob([setup.qr_svg], { type: "image/svg+xml" }));
+  const dlg = dialog("Two-factor authentication", (body, close, dialogEl) => {
+    const enabledSwitch = h("input", { type: "checkbox", role: "switch", "aria-label": "Enable Two-Factor Authentication" });
+    const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", placeholder: "Enter 6-digit code", disabled: true });
+    const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+    const confirm = h("button", { class: "btn primary", type: "button", disabled: true }, "Confirm and Enable");
+    const codeWrap = h("label", { class: "field totp-code-field", hidden: true }, h("span", {}, "Enter the current authenticator code"), code);
+    const switchRow = h("label", { class: "totp-switch-row" },
+      h("span", {}, h("b", {}, "Enable Two-Factor Authentication?"), h("small", {}, "Optional · Off by default")), enabledSwitch);
+    const validate = () => { confirm.disabled = !enabledSwitch.checked || !/^\d{6}$/.test(code.value.trim()); };
+    enabledSwitch.addEventListener("change", () => { code.disabled = !enabledSwitch.checked; codeWrap.hidden = !enabledSwitch.checked; validate(); if (enabledSwitch.checked) code.focus(); });
+    code.addEventListener("input", validate);
+    confirm.addEventListener("click", async () => {
+      confirm.disabled = true; error.textContent = "";
+      try {
+        await api("/api/me/totp/enable", { method: "POST", json: { code: code.value.trim() } });
+        state.user.two_factor_enabled = true;
+        close();
+        toast("Two-factor authentication is now enabled for this account.");
+        if (state.view === "settings") renderSettingsMain();
+      } catch (ex) { error.textContent = ex.message; validate(); code.select(); }
+    });
+    const qr = h("img", { class: "totp-qr", src: qrUrl, alt: "Authenticator setup QR code" });
+    body.append(
+      h("p", { class: "muted totp-intro" }, "Scan this code with an authenticator app. A fresh six-digit code is generated every 30 seconds."),
+      h("div", { class: "totp-layout" },
+        h("div", { class: "totp-qr-side" }, qr, h("small", {}, "Scan with your phone")),
+        h("div", { class: "totp-details" },
+          h("b", {}, "Manual setup"),
+          h("p", { class: "muted" }, "Can't scan the QR? Enter this setup key in your authenticator app."),
+          h("code", { class: "totp-secret" }, setup.secret),
+          h("label", { class: "field totp-uri-field" }, h("span", {}, "Authenticator setup link"),
+            h("textarea", { readonly: true, rows: 3, spellcheck: "false" }, setup.otpauth_uri)),
+          h("p", { class: "totp-app-list" }, "Works with Google Authenticator, Microsoft Authenticator, Authy, 2FAS, 1Password and other TOTP-compatible apps."))),
+      switchRow, codeWrap, error,
+      h("div", { class: "dlg-actions totp-actions" },
+        h("button", { class: "btn", type: "button", onclick: close }, "Not now"), confirm));
+    dialogEl.addEventListener("close", () => URL.revokeObjectURL(qrUrl), { once: true });
+  });
+  return dlg;
+}
+
+async function manageTwoFactor() {
+  if (!state.user?.two_factor_enabled) return openTwoFactorSetup();
+  dialog("Two-factor authentication", (body, close) => {
+    const password = h("input", { type: "password", autocomplete: "current-password", required: true });
+    const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", required: true });
+    const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+    const form = h("form", { onsubmit: async (event) => {
+      event.preventDefault(); error.textContent = "";
+      try {
+        await api("/api/me/totp/disable", { method: "POST", json: { password: password.value, code: code.value.trim() } });
+        state.user.two_factor_enabled = false; close(); toast("Two-factor authentication has been turned off.");
+        if (state.view === "settings") renderSettingsMain();
+      } catch (ex) { error.textContent = ex.message; }
+    } },
+      h("p", { class: "muted" }, "Two-factor authentication is currently enabled. To turn it off, confirm your password and enter a current authenticator code."),
+      h("label", { class: "field" }, h("span", {}, "Current password"), password),
+      h("label", { class: "field" }, h("span", {}, "Authenticator code"), code), error,
+      h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Keep enabled"), h("button", { class: "btn danger-btn", type: "submit" }, "Disable 2FA")));
+    body.append(form);
+  });
+}
+
+function maybePromptTwoFactor() {
+  if (!state.user || state.user.two_factor_enabled) return;
+  let alreadyPrompted = false;
+  try { alreadyPrompted = localStorage.getItem(`xaciona-2fa-prompted-${state.user.id}`) === "1"; } catch { /* ignore */ }
+  if (alreadyPrompted) return;
+  try { localStorage.setItem(`xaciona-2fa-prompted-${state.user.id}`, "1"); } catch { /* ignore */ }
+  setTimeout(() => { if (state.user && !state.user.two_factor_enabled) openTwoFactorSetup(); }, 700);
+}
+
 function askText(title, label, { password = false, confirmLabel = "Save" } = {}) {
   return new Promise((resolve) => {
     let answer = null;
@@ -490,10 +572,14 @@ async function boot() {
 
 function renderAuth() {
   document.title = "Log into XACIONA";
-  let mode = "login";
+  let pendingToken = "";
+  try { pendingToken = sessionStorage.getItem("xaciona-pending-request") || ""; } catch { /* storage can be disabled */ }
+  let mode = pendingToken ? "pending" : "login";
   let signupStage = "credentials";
   let credentials = { username: "", password: "", confirm: "" };
   let avatarData = "";
+  let pendingStatus = { status: "pending", denied_count: 0, data_purged: false };
+  let pendingPollTimer = null;
   const card = h("section", { class: "auth-card" });
 
   const makePasswordControl = (input, label) => h("label", { class: "field password-field" },
@@ -506,26 +592,97 @@ function renderAuth() {
         e.currentTarget.title = visible ? "Hide password" : "Show password";
       } }, icon("eye"))));
 
+  const stopPendingPoll = () => { if (pendingPollTimer) clearTimeout(pendingPollTimer); pendingPollTimer = null; };
+  const schedulePendingPoll = () => {
+    stopPendingPoll();
+    if (mode !== "pending" || !pendingToken) return;
+    pendingPollTimer = setTimeout(async () => {
+      try {
+        const next = await api("/api/join-request/status", { method: "POST", quiet401: true, json: { request_token: pendingToken } });
+        const changed = next.status !== pendingStatus.status || next.denied_count !== pendingStatus.denied_count || next.data_purged !== pendingStatus.data_purged;
+        pendingStatus = next;
+        if (changed) render(); else schedulePendingPoll();
+      } catch (error) {
+        pendingStatus = { ...pendingStatus, status: "missing", data_purged: true };
+        render();
+      }
+    }, 4500);
+  };
+
   const render = () => {
-    const login = mode === "login";
-    const profileStage = !login && signupStage === "profile";
+    stopPendingPoll();
     const err = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+    let title = mode === "signup" ? "Create your XACIONA account" : "Log into XACIONA";
     let form;
 
-    if (login) {
+    if (mode === "pending") {
+      const status = pendingStatus.status;
+      if (status === "approved") {
+        title = "Request approved";
+        form = h("div", { class: "join-status-panel" },
+          h("div", { class: "join-status-mark approved" }, "✓"),
+          h("h2", {}, "You're approved!"),
+          h("p", {}, "The administrator approved your request. You can now sign in with the username and password you created."),
+          h("button", { class: "btn primary", type: "button", onclick: () => { try { sessionStorage.removeItem("xaciona-pending-request"); } catch {} pendingToken = ""; mode = "login"; render(); } }, "Go to Login"));
+      } else if (pendingStatus.data_purged || status === "missing") {
+        title = "Request closed";
+        form = h("div", { class: "join-status-panel" },
+          h("div", { class: "join-status-mark denied" }, "!"),
+          h("h2", {}, "Your request was denied three times."),
+          h("p", {}, "Your submitted profile picture and profile details have been removed. Please contact the server administrator for next steps."),
+          h("button", { class: "btn", type: "button", onclick: () => { try { sessionStorage.removeItem("xaciona-pending-request"); } catch {} pendingToken = ""; mode = "login"; render(); } }, "Back to Login"));
+      } else if (status === "denied") {
+        title = "Request not approved";
+        form = h("div", { class: "join-status-panel" },
+          h("div", { class: "join-status-mark denied" }, "×"),
+          h("h2", {}, "Sorry, the admin rejected your request :("),
+          h("p", {}, `You can send the same request again. Rejections: ${pendingStatus.denied_count} of 3.`),
+          h("button", { class: "btn primary", type: "button", onclick: async (event) => {
+            const button = event.currentTarget; button.disabled = true;
+            try { await api("/api/join-request/resubmit", { method: "POST", json: { request_token: pendingToken } }); pendingStatus = { ...pendingStatus, status: "pending" }; render(); }
+            catch (ex) { err.textContent = ex.message; button.disabled = false; }
+          } }, "Send Again?"), err);
+      } else {
+        title = "Request is sent";
+        form = h("div", { class: "join-status-panel" },
+          h("div", { class: "join-status-mark waiting" }, "…"),
+          h("h2", {}, "Request is sent"),
+          h("p", {}, "Your request is waiting for administrator review. You'll be able to log in after an admin approves it."),
+          h("p", { class: "join-status-note" }, "You can leave this page open; XACIONA will check for an update automatically."),
+          h("button", { class: "btn", type: "button", onclick: () => { stopPendingPoll(); mode = "login"; render(); } }, "Back to Login"));
+      }
+      card.replaceChildren(h("h1", { class: "auth-title" }, title), form);
+      schedulePendingPoll();
+      return;
+    }
+
+    if (mode === "twofactor") {
+      title = "Verify it's you";
+      const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", pattern: "[0-9]{6}", required: true, placeholder: "000000", "aria-label": "6-digit authenticator code" });
+      const submit = h("button", { class: "btn primary", type: "submit" }, "Verify and Sign In");
+      form = h("form", { onsubmit: async (event) => {
+        event.preventDefault(); err.textContent = ""; submit.disabled = true;
+        try { state.user = await api("/api/login/2fa", { method: "POST", quiet401: true, json: { code: code.value.trim() } }); await startApp(); }
+        catch (ex) { err.textContent = ex.message; submit.disabled = false; code.select(); }
+      } },
+        h("p", { class: "muted auth-helper" }, "Enter the current 6-digit code from your authenticator app. Codes refresh every 30 seconds."),
+        h("label", { class: "field" }, h("span", {}, "Authenticator code"), code), err, submit,
+        h("button", { class: "auth-link auth-back", type: "button", onclick: () => { mode = "login"; render(); } }, "Back to Login"));
+    } else if (mode === "login") {
       const username = h("input", { type: "text", autocomplete: "username", required: true, autocapitalize: "off", spellcheck: "false", minlength: "3", maxlength: "32" });
       const password = h("input", { type: "password", autocomplete: "current-password", required: true });
       const submit = h("button", { class: "btn primary", type: "submit" }, "Login");
       form = h("form", { onsubmit: async (e) => {
         e.preventDefault(); err.textContent = ""; submit.disabled = true;
         try {
-          state.user = await api("/api/login", { method: "POST", quiet401: true, json: { username: username.value.trim(), password: password.value } });
-          await startApp();
+          const result = await api("/api/login", { method: "POST", quiet401: true, json: { username: username.value.trim(), password: password.value } });
+          if (result.requires_2fa) { mode = "twofactor"; render(); return; }
+          state.user = result; await startApp();
         } catch (ex) { err.textContent = ex.message; submit.disabled = false; }
       } },
         h("label", { class: "field" }, h("span", {}, "Username"), username),
         h("label", { class: "field" }, h("span", {}, "Password"), password), err, submit);
-    } else if (!profileStage) {
+    } else if (signupStage !== "profile") {
       const username = h("input", { type: "text", autocomplete: "username", required: true, autocapitalize: "off", spellcheck: "false", minlength: "3", maxlength: "32", value: credentials.username });
       const password = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: "8", value: credentials.password });
       const confirm = h("input", { type: "password", autocomplete: "new-password", required: true, value: credentials.confirm });
@@ -547,77 +704,58 @@ function renderAuth() {
       const photoPicker = h("button", { class: "profile-photo-picker", type: "button", title: "Add profile picture", onclick: () => fileInput.click() },
         preview, h("span", { class: "profile-photo-edit", "aria-hidden": "true" }, icon("edit")));
       fileInput.addEventListener("change", async () => {
-        const file = fileInput.files?.[0];
-        if (!file) return;
-        err.textContent = "";
-        if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.type)) {
-          err.textContent = "Choose a PNG, JPEG, GIF or WebP image";
-          fileInput.value = "";
-          return;
-        }
-        if (file.size > 30 * 1024 * 1024) {
-          err.textContent = "Profile pictures must be 30 MB or smaller";
-          fileInput.value = "";
-          return;
-        }
-        photoPicker.disabled = true;
-        photoPicker.classList.add("is-loading");
+        const file = fileInput.files?.[0]; if (!file) return; err.textContent = "";
+        if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.type)) { err.textContent = "Choose a PNG, JPEG, GIF or WebP image"; fileInput.value = ""; return; }
+        if (file.size > 30 * 1024 * 1024) { err.textContent = "Profile pictures must be 30 MB or smaller"; fileInput.value = ""; return; }
+        photoPicker.disabled = true; photoPicker.classList.add("is-loading");
         try {
           const cropped = await cropProfilePicture(file);
-          if (cropped) {
-            avatarData = cropped;
-            preview.replaceChildren(h("img", { src: avatarData, alt: "Cropped profile picture preview" }));
-            photoHelp.textContent = "Profile picture ready · Tap to change";
-          }
-        } catch (ex) {
-          err.textContent = ex.message || "Could not open that picture";
-        } finally {
-          photoPicker.disabled = false;
-          photoPicker.classList.remove("is-loading");
-          fileInput.value = "";
-        }
+          if (cropped) { avatarData = cropped; preview.replaceChildren(h("img", { src: avatarData, alt: "Cropped profile picture preview" })); photoHelp.textContent = "Profile picture ready · Tap to change"; }
+        } catch (ex) { err.textContent = ex.message || "Could not open that picture"; }
+        finally { photoPicker.disabled = false; photoPicker.classList.remove("is-loading"); fileInput.value = ""; }
       });
-
       const displayName = h("input", { type: "text", required: true, maxlength: "20", autocomplete: "name", placeholder: "Your name (up to 20 characters)" });
       const username = h("input", { type: "text", required: true, minlength: "3", maxlength: "32", autocapitalize: "off", spellcheck: "false", autocomplete: "username", value: credentials.username });
       const bio = h("input", { type: "text", maxlength: "30", placeholder: "Share a little about yourself" });
       const done = h("button", { class: "btn profile-done", type: "submit", disabled: true }, "Done");
-      const validate = () => {
-        const ready = displayName.value.trim().length > 0 && username.value.trim().length >= 3;
-        done.disabled = !ready;
-        done.classList.toggle("ready", ready);
-      };
-      displayName.addEventListener("input", validate);
-      username.addEventListener("input", validate);
+      const validate = () => { const ready = displayName.value.trim().length > 0 && username.value.trim().length >= 3; done.disabled = !ready; done.classList.toggle("ready", ready); };
+      displayName.addEventListener("input", validate); username.addEventListener("input", validate);
       const photoHelp = h("span", { class: "profile-photo-help" }, "Profile picture · Up to 30 MB");
       form = h("form", { class: "profile-form", onsubmit: async (e) => {
-        e.preventDefault(); err.textContent = "";
-        if (!displayName.value.trim() || !username.value.trim()) { validate(); return; }
+        e.preventDefault(); err.textContent = ""; if (!displayName.value.trim() || !username.value.trim()) { validate(); return; }
         done.disabled = true;
         try {
-          state.user = await api("/api/signup", { method: "POST", quiet401: true, json: {
+          const result = await api("/api/signup", { method: "POST", quiet401: true, json: {
             username: username.value.trim(), password: credentials.password, confirm_password: credentials.confirm,
             display_name: displayName.value.trim(), bio: bio.value.trim(), avatar_data: avatarData || null,
           } });
-          await startApp();
+          pendingToken = result.request_token;
+          try { sessionStorage.setItem("xaciona-pending-request", pendingToken); } catch { /* the current page can still track it */ }
+          pendingStatus = { status: "pending", denied_count: 0, data_purged: false }; mode = "pending"; render();
         } catch (ex) { err.textContent = ex.message; validate(); }
       } },
         h("div", { class: "profile-photo-row" }, photoPicker, fileInput, photoHelp),
         h("label", { class: "field" }, h("span", {}, "Name · Required"), displayName),
         h("label", { class: "field" }, h("span", {}, "Username · Required"), username),
-        h("label", { class: "field" }, h("span", {}, "Bio"), bio),
-        err, done);
+        h("label", { class: "field" }, h("span", {}, "Bio"), bio), err, done);
       validate();
     }
 
-    card.replaceChildren(
-      h("h1", { class: "auth-title" }, profileStage ? "Complete your profile" : "Log into XACIONA"),
-      form,
-      h("div", { class: "auth-switch" },
-        h("span", {}, login ? "New Here?" : "Already have an account?"),
-        h("button", { class: "auth-link", type: "button", onclick: () => {
-          mode = login ? "signup" : "login"; signupStage = "credentials"; credentials = { username: "", password: "", confirm: "" }; avatarData = ""; render();
-        } }, login ? "Sign up" : "Login")));
+    if (mode === "twofactor") {
+      card.replaceChildren(h("h1", { class: "auth-title" }, title), form);
+    } else if (mode === "login" || (mode === "signup" && signupStage !== "profile")) {
+      card.replaceChildren(
+        h("h1", { class: "auth-title" }, title), form,
+        h("div", { class: "auth-switch" },
+          h("span", {}, mode === "login" ? "New Here?" : "Already have an account?"),
+          h("button", { class: "auth-link", type: "button", onclick: () => {
+            mode = mode === "login" ? "signup" : "login"; signupStage = "credentials"; credentials = { username: "", password: "", confirm: "" }; avatarData = ""; render();
+          } }, mode === "login" ? "Sign up" : "Login")));
+    } else {
+      card.replaceChildren(h("h1", { class: "auth-title" }, signupStage === "profile" ? "Complete your profile" : title), form,
+        h("div", { class: "auth-switch" }, h("span", {}, "Already have an account?"),
+          h("button", { class: "auth-link", type: "button", onclick: () => { mode = "login"; signupStage = "credentials"; render(); } }, "Login")));
+    }
   };
   render();
   $("#root").replaceChildren(h("main", { class: "auth" }, card));
@@ -646,6 +784,8 @@ async function startApp() {
     || state.groups.find((g) => g.kind === "chat") || state.groups[0];
   if (first) await selectGroup(first.id, { openPane: false });
   else renderConvo();
+  maybePromptTwoFactor();
+  if (state.user?.is_admin) syncAdminJoinRequests(true).catch(() => {});
 }
 
 function buildShell() {
@@ -676,7 +816,7 @@ function renderFoot() {
   const u = state.user;
   const actions = h("div", { class: "actions" },
     u.is_admin && h("button", { class: "btn small", onclick: openNewGroup }, "New group"),
-    u.is_admin && h("button", { class: "btn small", onclick: openAdmin }, "People and groups"));
+    u.is_admin && h("button", { class: "btn small", onclick: openAdmin }, "People"));
   $("#railfoot").replaceChildren(
     h("div", { class: "me" }, avatar(u.display_name, u.id, u.avatar_url, u.bio),
       h("div", { class: "who" }, h("b", {}, u.display_name), h("span", {}, u.is_admin ? "Administrator" : "@" + u.username)),
@@ -737,6 +877,7 @@ function renderRail() {
       ["profile", "Profile", "profile"],
       ["privacy", "Privacy", "privacy"],
       ["account", "Account", "users"],
+      ...(state.user?.is_admin ? [["admin", "Admin Management", "users"]] : []),
     ];
     list.replaceChildren(
       h("div", { class: "settings-nav-title" }, "Settings"),
@@ -808,7 +949,7 @@ function contactUsers() {
 }
 function settingsMobileTabs() {
   return h("nav", { class: "settings-mobile-tabs", "aria-label": "Settings sections" },
-    ...[["profile", "Profile"], ["privacy", "Privacy"], ["account", "Account"]].map(([id, label]) =>
+    ...[["profile", "Profile"], ["privacy", "Privacy"], ["account", "Account"], ...(state.user?.is_admin ? [["admin", "Admin"]] : [])].map(([id, label]) =>
       h("button", { type: "button", class: state.settingsSection === id ? "active" : "", onclick: () => { state.settingsSection = id; state.settingsAccordion = null; renderRail(); renderSettingsMain(); } }, label)));
 }
 async function reloadSettings() {
@@ -841,8 +982,93 @@ function renderSettingsMain() {
   if (!state.settingsData) { content.append(h("p", { class: "muted" }, "Loading settings…")); return; }
   if (state.settingsSection === "profile") renderProfileSettings(content, data);
   else if (state.settingsSection === "privacy") renderPrivacySettings(content, data);
+  else if (state.settingsSection === "admin" && state.user?.is_admin) renderAdminManagement(content);
   else renderAccountSettings(content, data);
 }
+async function syncAdminJoinRequests(notifyExisting = false) {
+  if (!state.user?.is_admin) return;
+  const requests = await api("/api/admin/join-requests");
+  state.adminRequests = requests;
+  for (const request of requests) {
+    if (notifyExisting && !state.seenJoinRequestIds.has(request.id)) queueJoinNotification(request);
+  }
+  if (state.view === "settings" && state.settingsSection === "admin") renderSettingsMain();
+}
+
+function queueJoinNotification(request) {
+  state.seenJoinRequestIds.add(request.id);
+  state.joinNotificationQueue.push(request);
+  showNextJoinNotification();
+}
+
+function showNextJoinNotification() {
+  if (state.joinNoticeActive || !state.joinNotificationQueue.length || !state.user?.is_admin) return;
+  const request = state.joinNotificationQueue.shift();
+  state.joinNoticeActive = true;
+  const pill = h("div", { class: "join-request-toast", role: "status" },
+    h("span", { class: "join-request-toast-copy" }, h("b", {}, `@${request.username}`), " request to join!"),
+    h("div", { class: "join-request-toast-actions" },
+      h("button", { class: "btn small", type: "button", onclick: () => decideJoinRequest(request.id, "deny", pill) }, "Deny"),
+      h("button", { class: "btn small primary", type: "button", onclick: () => decideJoinRequest(request.id, "approve", pill) }, "Confirm")));
+  document.body.append(pill);
+  requestAnimationFrame(() => pill.classList.add("visible"));
+  let finished = false;
+  const finish = () => {
+    if (finished) return; finished = true;
+    clearTimeout(state.joinNoticeTimer); pill.classList.remove("visible"); pill.classList.add("leaving");
+    setTimeout(() => { pill.remove(); state.joinNoticeActive = false; showNextJoinNotification(); }, 260);
+  };
+  state.joinNoticeTimer = setTimeout(finish, 3000);
+  pill.addEventListener("animationend", (event) => { if (event.animationName === "join-toast-enter") pill.classList.add("settled"); });
+  pill._finish = finish;
+}
+
+async function decideJoinRequest(requestId, decision, pill = null) {
+  const buttons = pill?.querySelectorAll("button") || [];
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    const result = await api(`/api/admin/join-requests/${requestId}/decision`, { method: "POST", json: { decision } });
+    if (pill?._finish) pill._finish();
+    toast(decision === "approve" ? `@${result.username} was approved and can now sign in.` :
+      (result.data_purged ? `@${result.username} was denied for the third time. Their submitted profile data was removed.` : `@${result.username} was denied. Rejections: ${result.denied_count}/3.`));
+    await syncAdminJoinRequests(false);
+  } catch (error) {
+    if (pill?._finish) pill._finish();
+    toast(error.message);
+    await syncAdminJoinRequests(false).catch(() => {});
+  }
+}
+
+function renderAdminManagement(root) {
+  const title = h("div", { class: "settings-section-title" },
+    h("h2", {}, "Admin Management"),
+    h("p", {}, "Review requests from people who want to join this XACIONA server."));
+  const list = h("div", { class: "admin-request-list" }, h("p", { class: "muted" }, "Loading requests…"));
+  const refresh = h("button", { class: "btn small", type: "button", onclick: async () => {
+    refresh.disabled = true;
+    try { await syncAdminJoinRequests(false); }
+    catch (error) { /* keep refresh silent; the next manual refresh can retry */ }
+    finally { refresh.disabled = false; }
+  } }, "Refresh");
+  root.append(title, h("div", { class: "admin-request-toolbar" }, h("span", {}, "Join requests"), refresh), list);
+  api("/api/admin/join-requests").then((requests) => {
+    state.adminRequests = requests;
+    list.replaceChildren(...(requests.length ? requests.map((request) => {
+      const controls = h("div", { class: "admin-request-actions" },
+        h("button", { class: "btn small", type: "button", onclick: () => decideJoinRequest(request.id, "deny") }, "Deny"),
+        h("button", { class: "btn small primary", type: "button", onclick: () => decideJoinRequest(request.id, "approve") }, "Confirm"));
+      return h("article", { class: "admin-request-card" },
+        avatar(request.display_name, request.id, request.avatar_url, request.bio),
+        h("div", { class: "admin-request-copy" },
+          h("b", {}, request.display_name),
+          h("span", {}, "@" + request.username),
+          h("p", {}, request.bio || "No bio provided"),
+          h("small", {}, `Requested ${new Date(request.created_at * 1000).toLocaleString()} · Previous denials: ${request.denied_count}/3`)),
+        controls);
+    }) : [h("div", { class: "admin-request-empty" }, "No pending join requests.")]));
+  }).catch((error) => list.replaceChildren(h("p", { class: "error" }, error.message)));
+}
+
 function renderProfileSettings(root, data) {
   const profile = data.profile || state.user;
   const err = h("p", { class: "error", role: "alert", "aria-live": "polite" });
@@ -999,6 +1225,9 @@ function renderBlockedSettings(root, data) {
 function renderAccountSettings(root) {
   const sectionTitle = h("div", { class: "settings-section-title" },
     h("h2", {}, "Account"), h("p", {}, "Manage your password and account status."));
+  const twoFactorRow = h("div", { class: "account-setting-row" },
+    h("div", {}, h("b", {}, "Two-factor authentication"), h("small", {}, state.user?.two_factor_enabled ? "Authenticator verification is enabled on sign-in." : "Add a rotating 30-second authenticator code to sign-in.")),
+    h("button", { class: "btn", type: "button", onclick: manageTwoFactor }, state.user?.two_factor_enabled ? "Manage" : "Set up"));
   const passwordRow = h("div", { class: "account-setting-row" },
     h("div", {}, h("b", {}, "Change password"), h("small", {}, "Update your password after confirming your current one.")),
     h("button", { class: "btn", type: "button", onclick: openPassword }, "Change"));
@@ -1056,14 +1285,16 @@ function renderAccountSettings(root) {
     h("div", {}, h("b", {}, "Delete account"), h("small", {}, "Permanently remove your access and personal profile information.")),
     h("button", { class: "btn danger-btn", type: "button", onclick: openDeleteAccount }, "Delete account"));
 
-  root.append(sectionTitle, h("div", { class: "account-settings-list" }, passwordRow, logoutRow, deactivateCard, deleteRow));
+  root.append(sectionTitle, h("div", { class: "account-settings-list" }, twoFactorRow, passwordRow, logoutRow, deactivateCard, deleteRow));
 }
 
 async function selectGroup(id, { openPane = true } = {}) {
+  dismissMessageMenu();
   state.view = "chat";
   $("#app")?.classList.remove("settings-open");
   state.activeId = id;
   state.chatSearch = "";
+  state.replyTo = null;
   state.unread.delete(id);
   if (openPane) $("#app").classList.add("chat-open");   // on phones this switches from the list to the chat
   renderRail();
@@ -1075,6 +1306,7 @@ async function selectGroup(id, { openPane = true } = {}) {
 
 /* ---------------------------------------------------------------- conversation */
 function renderConvo() {
+  dismissMessageMenu();
   const g = activeGroup();
   const convo = $("#convo");
   if (!g) {
@@ -1086,17 +1318,36 @@ function renderConvo() {
     oninput: (e) => { state.chatSearch = e.target.value; renderRows(); } });
   const searchButton = h("button", { class: "icon-btn", type: "button", title: "Search messages", "aria-label": "Search messages",
     onclick: () => { searchInput.classList.toggle("hidden"); if (searchInput.classList.contains("hidden")) { searchInput.value = ""; state.chatSearch = ""; renderRows(); } else searchInput.focus(); } }, icon("search"));
+  const starredButton = h("button", { class: "icon-btn starred-shortcut", type: "button", title: "Starred items", "aria-label": "Starred items", onclick: openStarredItems }, icon("star"));
   const refreshButton = h("button", { class: "icon-btn convo-refresh", type: "button", title: "Refresh conversation", "aria-label": "Refresh conversation",
     onclick: (event) => refreshActiveConversation(event.currentTarget) }, icon("refresh"));
   const head = h("header", { class: "convo-head" + (isNotice ? " notice-head" : "") },
     h("button", { class: "icon-btn back", type: "button", title: "Back to chats", "aria-label": "Back to chats", onclick: () => $("#app").classList.remove("chat-open") }, icon("back")),
     h("div", { class: "head-avatar" }, conversationAvatar(g), g.kind === "dm" && h("i", { class: "presence-dot" + (state.online.has(g.other_id) ? " online" : ""), title: state.online.has(g.other_id) ? "Online" : "Offline" })),
     h("div", { class: "titles" }, h("h2", {}, g.title), h("div", { class: "sub", id: "sub" })),
-    h("div", { class: "head-tools" }, searchInput, searchButton, refreshButton,
+    h("div", { class: "head-tools" }, searchInput, searchButton, starredButton, refreshButton,
       g.kind !== "dm" && h("button", { class: "icon-btn", id: "membersbtn", type: "button", title: "View members", "aria-label": "View members", onclick: toggleMembers }, icon("users"))));
 
   const messages = h("div", { class: "messages", id: "messages" },
     h("div", { class: "older", id: "older" }), h("div", { id: "rows" }));
+  messages.addEventListener("contextmenu", (event) => {
+    const row = event.target.closest("[data-message-id]");
+    if (!row) return;
+    event.preventDefault();
+    const message = findMessage(Number(row.dataset.messageId));
+    if (message) showMessageMenu(message, event.clientX, event.clientY);
+  });
+  messages.addEventListener("touchstart", (event) => {
+    const touch = event.touches[0], row = event.target.closest("[data-message-id]");
+    if (!touch || !row) return;
+    clearTimeout(state.touchMenuTimer);
+    const messageId = Number(row.dataset.messageId), x = touch.clientX, y = touch.clientY;
+    state.touchMenuTimer = setTimeout(() => {
+      const message = findMessage(messageId);
+      if (message) showMessageMenu(message, x, y);
+    }, 560);
+  }, { passive: true });
+  for (const type of ["touchend", "touchmove", "touchcancel"]) messages.addEventListener(type, () => clearTimeout(state.touchMenuTimer), { passive: true });
   messages.addEventListener("dragover", (e) => { if (g.can_post) { e.preventDefault(); messages.classList.add("dragging"); } });
   messages.addEventListener("dragleave", (e) => { if (e.target === messages) messages.classList.remove("dragging"); });
   messages.addEventListener("drop", (e) => {
@@ -1109,6 +1360,17 @@ function renderConvo() {
   state.attachmentButton = null;
   if (g.can_post) {
     const ta = h("textarea", { rows: "1", placeholder: isNotice ? "Write an announcement" : "Write a message", "aria-label": "Message", maxlength: "4000" });
+    const replyPreview = h("div", { class: "reply-composer-preview", hidden: true });
+    state.replyPreviewElement = replyPreview;
+    const updateReplyPreview = () => {
+      if (!state.replyTo) { replyPreview.hidden = true; replyPreview.replaceChildren(); return; }
+      replyPreview.hidden = false;
+      replyPreview.replaceChildren(
+        h("span", {}, h("b", {}, `Replying to @${state.replyTo.username || "user"}`),
+          h("small", {}, (state.replyTo.body || state.replyTo.file?.name || "Attachment").slice(0, 100))),
+        h("button", { class: "icon-btn", type: "button", title: "Cancel reply", onclick: () => { state.replyTo = null; updateReplyPreview(); } }, icon("close")));
+    };
+    updateReplyPreview();
     const makeFileInput = (accept = "*/*", directory = false) => h("input", {
       type: "file", multiple: true, class: "hidden", accept,
       ...(directory ? { webkitdirectory: true, directory: true } : {}),
@@ -1142,8 +1404,9 @@ function renderConvo() {
       const text = ta.value.trim();
       if (!text) return;
       if (!state.ws || state.ws.readyState !== WebSocket.OPEN) { toast("Not connected yet. Your message wasn't sent."); return; }
-      state.ws.send(JSON.stringify({ type: "send", group_id: g.id, body: text }));
+      state.ws.send(JSON.stringify({ type: "send", group_id: g.id, body: text, reply_to_id: state.replyTo?.id || null }));
       ta.value = ""; ta.style.height = "auto";
+      state.replyTo = null; updateReplyPreview();
     };
     ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
     ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 150) + "px"; });
@@ -1154,9 +1417,11 @@ function renderConvo() {
         if (viewport && ta.getBoundingClientRect().bottom > viewport.height) ta.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }, 120);
     });
-    parts.push(h("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); closeAttachmentMenu(); send(); } },
+    const composerControls = h("div", { class: "composer-controls" },
       attachWrap, ta,
-      h("button", { class: "send-btn", type: "submit", title: "Send message", "aria-label": "Send message" }, icon("send"))));
+      h("button", { class: "send-btn", type: "submit", title: "Send message", "aria-label": "Send message" }, icon("send")));
+    parts.push(h("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); closeAttachmentMenu(); send(); } },
+      replyPreview, composerControls));
     setTimeout(() => ta.focus(), 0);
   } else {
     parts.push(h("p", { class: "readonly-note" }, isNotice
@@ -1240,8 +1505,6 @@ function renderOlder() {
 
 function messageRows(m, prev, notice) {
   const rows = [];
-  // Older message payloads may not carry profile fields. Resolve them from the
-  // freshly-loaded user directory so both DM participants see the sender's photo.
   const sender = userById(m.user_id);
   const senderName = sender?.display_name || m.display_name || m.username || "Unknown user";
   const senderAvatarUrl = sender ? sender.avatar_url : (m.avatar_url || null);
@@ -1249,53 +1512,59 @@ function messageRows(m, prev, notice) {
   if (!prev || dayKey(prev.created_at) !== dayKey(m.created_at)) {
     rows.push(h("div", { class: "day" }, h("span", {}, dayLabel(m.created_at))));
   }
-
   const sentAt = fmtTime(m.created_at);
   const fileUrl = m.file ? `/api/files/${m.file.id}` : null;
-  let attachment = null;
-  if (m.file?.image) {
-    attachment = h("div", { class: "attachment-bubble image-attachment" },
-      h("a", { class: "media-open", href: fileUrl, title: `Open ${m.file.name}` },
-        h("img", { class: "thumb", loading: "lazy", src: `${fileUrl}?inline=1`, alt: m.file.name })),
-      h("a", {
-        class: "media-download", href: fileUrl, download: m.file.name,
-        title: `Download ${m.file.name}`, "aria-label": `Download ${m.file.name}`,
-      }, icon("download")),
-      h("div", { class: "media-caption" },
-        h("span", { class: "media-filename", title: m.file.name }, m.file.name),
-        h("span", { class: "fsize" }, fmtSize(m.file.size))),
-      h("time", { class: "media-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt));
-  } else if (m.file) {
-    attachment = h("div", { class: "attachment-bubble file-attachment" },
-      h("span", { class: "file-symbol", "aria-hidden": "true" }, icon("file")),
-      h("div", { class: "file-info" },
-        h("span", { class: "fname", title: m.file.name }, m.file.name),
-        h("span", { class: "fsize" }, fmtSize(m.file.size))),
-      h("a", {
-        class: "media-download", href: fileUrl, download: m.file.name,
-        title: `Download ${m.file.name}`, "aria-label": `Download ${m.file.name}`,
-      }, icon("download")),
-      h("time", { class: "media-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt));
-  }
-
   const content = [];
-  if (m.body) {
+
+  if (m.pinned_at) content.push(h("div", { class: "message-flag pinned-flag" }, "Pinned"));
+  if (m.forwarded_from_id) content.push(h("div", { class: "message-flag forwarded-flag" }, "Forwarded"));
+  if (m.reply_to_id) {
+    const original = findMessage(m.reply_to_id);
+    const previewText = original ? (original.body || original.file?.name || original.attachment_name || "Attachment") : "Original message";
+    content.push(h("button", { class: "reply-quote", type: "button", onclick: () => jumpToMessage(m.reply_to_id) },
+      h("b", {}, original ? `@${original.username}` : "Reply"), h("span", {}, previewText.slice(0, 140))));
+  }
+  if (m.moderation_label) {
+    content.push(h("div", { class: "moderation-note" }, m.moderation_label));
+  } else if (m.body) {
     content.push(h("div", { class: "bubble" },
       h("span", { class: "body" }, m.body),
       !m.file && h("time", { class: "message-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt)));
   }
+
+  let attachment = null;
+  if (m.file?.image) {
+    attachment = h("div", { class: "attachment-bubble image-attachment" },
+      h("a", { class: "media-open", href: fileUrl, title: `Open ${m.file.name}` },
+        h("img", { class: "thumb", loading: "lazy", src: `${fileUrl}?inline=1`, alt: m.file.name,
+          onerror: (event) => { event.currentTarget.closest(".image-attachment")?.classList.add("image-unavailable"); event.currentTarget.remove(); } })),
+      h("a", { class: "media-download", href: fileUrl, download: m.file.name, title: `Download ${m.file.name}`, "aria-label": `Download ${m.file.name}` }, icon("download")),
+      h("div", { class: "media-caption" }, h("span", { class: "media-filename", title: m.file.name }, m.file.name), h("span", { class: "fsize" }, fmtSize(m.file.size))),
+      h("time", { class: "media-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt));
+  } else if (m.file) {
+    attachment = h("div", { class: "attachment-bubble file-attachment" },
+      h("span", { class: "file-symbol", "aria-hidden": "true" }, icon("file")),
+      h("div", { class: "file-info" }, h("span", { class: "fname", title: m.file.name }, m.file.name), h("span", { class: "fsize" }, fmtSize(m.file.size))),
+      h("a", { class: "media-download", href: fileUrl, download: m.file.name, title: `Download ${m.file.name}`, "aria-label": `Download ${m.file.name}` }, icon("download")),
+      h("time", { class: "media-time", datetime: new Date(m.created_at * 1000).toISOString() }, sentAt));
+  } else if (m.attachment_deleted) {
+    const isImage = (m.attachment_mime || "").startsWith("image/");
+    content.push(h("div", { class: "deleted-attachment" }, `Deleted by @${m.deleted_by_username || m.username || "unknown"}`));
+  }
   if (attachment) content.push(attachment);
+  const reactions = renderMessageReactions(m);
+  if (reactions) content.push(reactions);
 
   if (notice) {
-    rows.push(h("article", { class: "notice-card" },
-      h("div", { class: "meta" }, h("b", {}, senderName)),
-      ...content));
+    rows.push(h("article", { class: "notice-card", "data-message-id": String(m.id) },
+      h("div", { class: "meta" }, h("b", {}, senderName)), ...content));
   } else {
     const cont = prev && prev.user_id === m.user_id && dayKey(prev.created_at) === dayKey(m.created_at)
       && m.created_at - prev.created_at < 300;
     const group = activeGroup();
     const showSenderName = group?.kind !== "dm";
-    rows.push(h("div", { class: "msg" + (cont ? " cont" : "") + (m.user_id === state.user.id ? " mine" : "") + (!showSenderName ? " private-message" : "") },
+    rows.push(h("div", { class: "msg" + (cont ? " cont" : "") + (m.user_id === state.user.id ? " mine" : "") + (!showSenderName ? " private-message" : ""),
+      "data-message-id": String(m.id) },
       avatar(senderName, m.user_id, senderAvatarUrl, senderBio),
       h("div", { class: "msg-content" },
         showSenderName && !cont && h("div", { class: "meta" }, h("b", {}, senderName)),
@@ -1304,7 +1573,35 @@ function messageRows(m, prev, notice) {
   return rows;
 }
 
+function renderMessageReactions(m) {
+  if (!m.reactions?.length) return null;
+  return h("div", { class: "message-reactions" }, ...m.reactions.map((r) => h("button", {
+    class: "reaction-pill" + (r.mine ? " mine-reaction" : ""), type: "button", title: `${r.count} reaction(s)`,
+    onclick: async () => { try {
+      if (r.mine) await api(`/api/messages/${m.id}/reactions?emoji=${encodeURIComponent(r.emoji)}`, { method: "DELETE" });
+      else {
+        await api(`/api/messages/${m.id}/reactions`, { method: "POST", json: { emoji: r.emoji } });
+        rememberEmoji(r.emoji);
+      }
+      await refreshMessageData(m.group_id);
+    } catch (e) { toast(e.message); } },
+  }, `${r.emoji} ${r.count}`)));
+}
+
+function openImageGallery(messages, startIndex = 0) {
+  const dlg = dialog("Shared images", (body, close) => {
+    const grid = h("div", { class: "image-gallery-dialog-grid" }, ...messages.map((m) => h("a", {
+      href: `/api/files/${m.file.id}?inline=1`, target: "_blank", rel: "noopener", class: "gallery-dialog-image"
+    }, h("img", { src: `/api/files/${m.file.id}?inline=1`, alt: m.file.name, onerror: (e) => { e.currentTarget.remove(); } }))));
+    body.append(grid, h("div", { class: "dlg-actions" }, h("button", { class: "btn primary", type: "button", onclick: close }, "Close")));
+    const target = grid.children[startIndex];
+    target?.scrollIntoView({ block: "nearest" });
+  });
+  dlg.classList.add("image-gallery-dialog");
+}
+
 function renderRows() {
+  dismissMessageMenu();
   const box = $("#rows"), g = activeGroup();
   if (!box || !g) return;
   const nowSeconds = Math.floor(Date.now() / 1000);
@@ -1316,7 +1613,257 @@ function renderRows() {
     box.replaceChildren(h("div", { class: "empty" }, g.kind === "announcement" ? "No announcements yet." : "No messages yet. Say hello."));
     return;
   }
-  box.replaceChildren(...list.flatMap((m, i) => messageRows(m, list[i - 1], g.kind === "announcement")));
+  const rendered = [];
+  for (let i = 0; i < list.length;) {
+    const first = list[i];
+    // Consecutive image uploads from one sender are presented as one gallery.
+    if (first.file?.image) {
+      let end = i + 1;
+      while (end < list.length && list[end].user_id === first.user_id && list[end].file?.image &&
+             list[end].created_at - list[end - 1].created_at <= 120) end++;
+      const batch = list.slice(i, end);
+      if (batch.length > 1) {
+        const sender = userById(first.user_id);
+        const name = sender?.display_name || first.display_name || first.username || "Unknown user";
+        const gallery = h("div", { class: `msg gallery-message${first.user_id === state.user.id ? " mine" : ""}`, "data-message-id": String(first.id) },
+          avatar(name, first.user_id, sender?.avatar_url || first.avatar_url, sender?.bio || first.bio),
+          h("div", { class: "msg-content" },
+            g.kind !== "dm" && h("div", { class: "meta" }, h("b", {}, name)),
+            h("div", { class: "image-gallery", role: "group", "aria-label": `${batch.length} images` },
+              ...batch.slice(0, 4).map((m, index) => h("button", { class: `gallery-tile gallery-tile-${Math.min(batch.length, 4)}${index === 0 && batch.length > 2 ? " gallery-wide" : ""}`, type: "button", onclick: () => openImageGallery(batch, index) },
+                h("img", { loading: "lazy", src: `/api/files/${m.file.id}?inline=1`, alt: m.file.name, onerror: (e) => { e.currentTarget.closest(".gallery-tile")?.classList.add("image-unavailable"); e.currentTarget.remove(); } }),
+                index === 3 && batch.length > 4 && h("span", { class: "gallery-more" }, `+${batch.length - 4}`))))));
+        rendered.push(gallery);
+      } else rendered.push(...messageRows(first, list[i - 1], g.kind === "announcement"));
+      i = end;
+      continue;
+    }
+    rendered.push(...messageRows(first, list[i - 1], g.kind === "announcement"));
+    i++;
+  }
+  box.replaceChildren(...rendered);
+}
+
+function findMessage(messageId) {
+  for (const list of state.msgs.values()) {
+    const found = list.find((m) => m.id === Number(messageId));
+    if (found) return found;
+  }
+  return null;
+}
+
+async function refreshMessageData(gid) {
+  await loadHistory(gid);
+  if (state.activeId === gid) renderRows();
+}
+
+function jumpToMessage(messageId) {
+  const node = $(`[data-message-id="${Number(messageId)}"]`, $("#rows"));
+  if (node) {
+    node.scrollIntoView({ behavior: "smooth", block: "center" });
+    node.classList.add("message-highlight");
+    setTimeout(() => node.classList.remove("message-highlight"), 1200);
+  }
+}
+
+function setReplyTarget(m) {
+  if (!$(".composer textarea")) { toast("You can't reply in this read-only conversation."); return; }
+  state.replyTo = m;
+  const preview = state.replyPreviewElement;
+  if (!preview) return;
+  preview.hidden = false;
+  preview.replaceChildren(
+    h("span", {}, h("b", {}, `Replying to @${m.username || "user"}`), h("small", {}, (m.body || m.file?.name || m.attachment_name || "Attachment").slice(0, 100))),
+    h("button", { class: "icon-btn", type: "button", title: "Cancel reply", onclick: () => { state.replyTo = null; preview.hidden = true; preview.replaceChildren(); } }, icon("close")));
+  $(".composer textarea")?.focus();
+}
+
+const EMOJI_DATA = window.XACIONA_EMOJI_DATA || ["👍","❤️","😂","😮","🙏"].map((emoji) => ({ emoji, name: emoji }));
+
+const RECENT_EMOJI_KEY = "xaciona-recent-emojis";
+function recentEmojis() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(RECENT_EMOJI_KEY) || "[]");
+    return [...new Set([...stored, "👍","❤️","😂","😮","🙏"])].slice(0, 5);
+  } catch { return ["👍","❤️","😂","😮","🙏"]; }
+}
+function rememberEmoji(emoji) {
+  const next = [emoji, ...recentEmojis().filter((x) => x !== emoji)].slice(0, 5);
+  try { localStorage.setItem(RECENT_EMOJI_KEY, JSON.stringify(next)); } catch { /* storage can be disabled */ }
+}
+
+async function reactToMessage(m, emoji) {
+  try {
+    await api(`/api/messages/${m.id}/reactions`, { method: "POST", json: { emoji } });
+    rememberEmoji(emoji);
+    await refreshMessageData(m.group_id);
+  } catch (error) { toast(error.message); }
+}
+
+function dismissMessageMenu() {
+  if (state.contextMenuDismissListener) {
+    document.removeEventListener("pointerdown", state.contextMenuDismissListener);
+    state.contextMenuDismissListener = null;
+  }
+  state.contextMenu?.remove();
+  state.contextMenu = null;
+}
+
+function showEmojiPicker(m) {
+  dismissMessageMenu();
+  dialog("Choose a reaction", (body, close, dlg) => {
+    const search = h("input", { type: "search", class: "emoji-search", placeholder: "Search emojis", "aria-label": "Search emojis" });
+    const grid = h("div", { class: "emoji-picker-grid" });
+    const draw = () => {
+      const query = search.value.trim().toLocaleLowerCase();
+      const matching = query ? EMOJI_DATA.filter((item) => item.name.includes(query) || item.emoji.includes(query)) : EMOJI_DATA;
+      grid.replaceChildren(...matching.map((item) => h("button", {
+        type: "button", class: "emoji-choice", title: item.name, "aria-label": item.name,
+        onclick: async () => { close(); await reactToMessage(m, item.emoji); },
+      }, item.emoji)));
+      if (!matching.length) grid.replaceChildren(h("p", { class: "muted emoji-no-results" }, "No matching emojis."));
+    };
+    search.addEventListener("input", draw);
+    body.append(search, grid);
+    draw();
+    dlg.classList.add("emoji-picker-dialog");
+    search.focus();
+  });
+}
+
+function groupedImagesFor(m) {
+  const items = (state.msgs.get(m.group_id) || []).slice().sort((a, b) => a.id - b.id);
+  const index = items.findIndex((x) => x.id === m.id);
+  if (index < 0 || !items[index].file?.image) return m.file?.image ? [m] : [];
+  let left = index, right = index;
+  while (left > 0 && items[left - 1].user_id === m.user_id && items[left - 1].file?.image && items[left].created_at - items[left - 1].created_at <= 120) left--;
+  while (right + 1 < items.length && items[right + 1].user_id === m.user_id && items[right + 1].file?.image && items[right + 1].created_at - items[right].created_at <= 120) right++;
+  const group = items.slice(left, right + 1);
+  return group.length > 1 ? group : [m];
+}
+
+function downloadTextMessage(m) {
+  const sender = m.display_name || m.username || "XACIONA user";
+  const time = new Date(m.created_at * 1000).toLocaleString();
+  const contents = `XACIONA message\nFrom: ${sender} (@${m.username || "unknown"})\nDate: ${time}\n\n${m.body || ""}`;
+  const url = URL.createObjectURL(new Blob([contents], { type: "text/plain;charset=utf-8" }));
+  const a = h("a", { href: url, download: `xaciona-message-${m.id}.txt` });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function downloadMessage(m) {
+  dismissMessageMenu();
+  const images = groupedImagesFor(m);
+  if (images.length > 1) {
+    const a = h("a", { href: `/api/messages/${m.id}/download`, download: `xaciona-images-${m.id}.zip` });
+    document.body.append(a); a.click(); a.remove();
+  } else if (m.file) {
+    const a = h("a", { href: `/api/files/${m.file.id}`, download: m.file.name });
+    document.body.append(a); a.click(); a.remove();
+  } else downloadTextMessage(m);
+}
+
+function openForwardDialog(m) {
+  dismissMessageMenu();
+  const available = state.groups.filter((g) => g.can_post);
+  if (!available.length) { toast("There isn't a conversation you can forward to."); return; }
+  dialog("Forward message", (body, close) => {
+    const select = h("select", { class: "forward-target" }, ...available.map((g) => h("option", { value: String(g.id) }, g.title || g.name)));
+    body.append(h("p", {}, "Choose a conversation to forward this message to."), select,
+      h("div", { class: "dlg-actions" },
+        h("button", { class: "btn", type: "button", onclick: close }, "Cancel"),
+        h("button", { class: "btn primary", type: "button", onclick: async () => {
+          try {
+            await api(`/api/groups/${Number(select.value)}/messages/forward`, { method: "POST", json: { message_id: m.id } });
+            close(); toast("Message forwarded.");
+          } catch (error) { toast(error.message); }
+        } }, "Forward")));
+  });
+}
+
+async function toggleStar(m) {
+  dismissMessageMenu();
+  try {
+    await api(`/api/messages/${m.id}/star`, { method: m.is_starred ? "DELETE" : "POST" });
+    m.is_starred = !m.is_starred;
+    if (state.activeId === m.group_id) renderRows();
+  } catch (error) { toast(error.message); }
+}
+
+async function togglePin(m) {
+  dismissMessageMenu();
+  try {
+    await api(`/api/messages/${m.id}/pin`, { method: m.pinned_at ? "DELETE" : "POST" });
+    await refreshMessageData(m.group_id);
+  } catch (error) { toast(error.message); }
+}
+
+async function reportMessage(m) {
+  dismissMessageMenu();
+  if (!await confirmDialog("Report message", "Report this message to the administrators? Reports are counted across this conversation.", "Report", true)) return;
+  try {
+    const result = await api(`/api/messages/${m.id}/report`, { method: "POST", json: {} });
+    await refreshMessageData(m.group_id);
+    toast(result.status === "moderated" ? (result.label || "Message moderated.") : "Your report has been recorded.");
+  } catch (error) { toast(error.message); }
+}
+
+async function deleteMessageAttachment(m) {
+  dismissMessageMenu();
+  if (!await confirmDialog("Delete attachment", `Remove ${m.file?.name || "this attachment"} from the message?`, "Delete", true)) return;
+  try {
+    await api(`/api/messages/${m.id}/attachment`, { method: "DELETE" });
+    await refreshMessageData(m.group_id);
+  } catch (error) { toast(error.message); }
+}
+
+function showMessageMenu(m, x, y) {
+  dismissMessageMenu();
+  const menu = h("div", { class: "msg-context-menu", role: "menu" });
+  const quick = h("div", { class: "quick-reactions" }, ...recentEmojis().map((emoji) => h("button", {
+    type: "button", class: "quick-emoji", title: `React ${emoji}`, onclick: async () => { dismissMessageMenu(); await reactToMessage(m, emoji); },
+  }, emoji)), h("button", { type: "button", class: "quick-emoji more-emoji", title: "More emojis", onclick: () => showEmojiPicker(m) }, "+"));
+  menu.append(quick);
+  const action = (label, handler) => menu.append(h("button", { type: "button", class: "msg-menu-action", role: "menuitem", onclick: handler }, label));
+  action("Reply", () => { dismissMessageMenu(); setReplyTarget(m); });
+  action("Forward", () => openForwardDialog(m));
+  if (activeGroup()?.can_manage) action(m.pinned_at ? "Unpin message" : "Pin message", () => togglePin(m));
+  action(m.is_starred ? "Remove from Starred" : "Star message", () => toggleStar(m));
+  action("Report", () => reportMessage(m));
+  action("Download", () => downloadMessage(m));
+  if (m.file && (m.user_id === state.user.id || activeGroup()?.can_manage)) {
+    action("Delete attachment", () => deleteMessageAttachment(m));
+  }
+  document.body.append(menu);
+  state.contextMenu = menu;
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+  requestAnimationFrame(() => menu.classList.add("visible"));
+  const outside = (event) => {
+    if (!menu.contains(event.target)) dismissMessageMenu();
+  };
+  state.contextMenuDismissListener = outside;
+  setTimeout(() => document.addEventListener("pointerdown", outside), 0);
+}
+
+async function openStarredItems() {
+  try {
+    const data = await api("/api/me/starred");
+    dialog("Starred items", (body, close) => {
+      if (!data.messages.length) { body.append(h("p", { class: "muted" }, "You haven't starred any messages yet.")); return; }
+      const list = h("div", { class: "starred-list" });
+      for (const item of data.messages) {
+        const summary = item.moderation_label || item.body || item.file?.name || item.attachment_name || "Attachment";
+        list.append(h("button", { type: "button", class: "starred-item", onclick: async () => {
+          close(); await selectGroup(item.group_id);
+          await loadHistory(item.group_id, item.id + 1);
+          renderRows(); jumpToMessage(item.id);
+        } }, h("b", {}, item.group_title || "Conversation"), h("span", {}, `@${item.username} · ${summary.slice(0, 140)}`)));
+      }
+      body.append(list);
+    });
+  } catch (error) { toast(error.message); }
 }
 
 function scheduleDisappearingRefresh() {
@@ -1354,9 +1901,7 @@ function onIncoming(m) {
     g.last_expires_at = m.expires_at || null;
   }
   if (m.group_id === state.activeId && g) {
-    const box = $("#rows");
-    if (list.length === 1) renderRows();
-    else box.append(...messageRows(m, list[list.length - 2], g.kind === "announcement"));
+    renderRows();
     scrollDown(m.user_id === state.user.id);
   } else if (m.user_id !== state.user.id) {
     state.unread.set(m.group_id, (state.unread.get(m.group_id) || 0) + 1);
@@ -1500,10 +2045,21 @@ function connectSocket() {
   ws.onmessage = (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === "message") onIncoming(msg.message);
+    else if (msg.type === "message_refresh") {
+      if (msg.group_id === state.activeId) refreshMessageData(msg.group_id).catch(() => {});
+    }
     else if (msg.type === "error") toast(msg.message);
     else if (msg.type === "presence") { state.online = new Set(msg.online.filter((id) => userById(id)?.can_see_activity)); renderRail(); renderSub(); renderMembers(); }
     else if (msg.type === "groups_changed") refreshGroups().then(() => { if (!activeGroup()) { renderConvo(); } else renderMembers(); });
     else if (msg.type === "members_changed") { if (msg.group_id === state.activeId) loadMembers(msg.group_id); }
+    else if (msg.type === "join_request" && state.user?.is_admin) {
+      state.seenJoinRequestIds.delete(msg.request.id);
+      queueJoinNotification(msg.request);
+      syncAdminJoinRequests(false).catch(() => {});
+    }
+    else if (msg.type === "join_requests_changed" && state.user?.is_admin) {
+      syncAdminJoinRequests(false).catch(() => {});
+    }
     else if (msg.type === "users_changed") {
       clearAvatarImageCache();
       Promise.all([refreshUsers(), refreshGroups()]).then(() => {

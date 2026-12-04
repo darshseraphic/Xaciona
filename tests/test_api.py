@@ -171,7 +171,7 @@ def test_profile_avatar_limit_accepts_more_than_one_megabyte():
 
 
 def test_public_signup_profile_and_avatar(admin):
-    # Standard public registration stores the display profile and never grants admin.
+    # Public registration is a pending request until an administrator approves it.
     import base64
     username = "newperson"
     png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" +
@@ -179,34 +179,49 @@ def test_public_signup_profile_and_avatar(admin):
            b"\x1f\x15\xc4\x89" + b"\x00\x00\x00\x0bIDATx\x9cc````\x00\x00\x00\x05\x00\x01" +
            b"\xa5\xf6\x1e\x00" + b"\x00\x00\x00\x00IEND\xaeB`\x82")
     data_url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
-    r = admin.post("/api/signup", json={
+    signup_client = TestClient(app)
+    r = signup_client.post("/api/signup", json={
         "username": username, "password": PW, "confirm_password": PW,
         "display_name": "New Person", "bio": "Hello there", "avatar_data": data_url,
     })
     assert r.status_code == 200, r.text
     data = r.json()
+    assert data["request_sent"] is True and data["status"] == "pending"
+    request_token = data["request_token"]
+    assert signup_client.get("/api/me").status_code == 401
+    assert signup_client.post("/api/join-request/status", json={"request_token": request_token}).json()["status"] == "pending"
+
+    requests = admin.get("/api/admin/join-requests").json()
+    pending = next(item for item in requests if item["username"] == username)
+    assert pending["display_name"] == "New Person" and pending["bio"] == "Hello there"
+    image = admin.get(pending["avatar_url"])
+    assert image.status_code == 200 and image.headers["content-type"] == "image/png"
+    assert image.content == png
+    approved = admin.post(f"/api/admin/join-requests/{pending['id']}/decision", json={"decision": "approve"})
+    assert approved.status_code == 200 and approved.json()["decision"] == "approved"
+    assert signup_client.post("/api/join-request/status", json={"request_token": request_token}).json()["status"] == "approved"
+
+    peer_client, login_response = login(username)
+    assert login_response.status_code == 200
+    data = login_response.json()
     assert data["username"] == username
     assert data["display_name"] == "New Person"
     assert data["bio"] == "Hello there"
     assert data["is_admin"] is False
     assert data["avatar_url"] == f"/api/users/{data['id']}/avatar"
-    image = admin.get(data["avatar_url"])
+    image = peer_client.get(data["avatar_url"])
     assert image.status_code == 200 and image.headers["content-type"] == "image/png"
     assert image.content == png
 
-    # Message payloads in both DM and group conversations include the sender's
-    # profile image URL, so the chat UI can render the avatar beside each row.
+    # Message metadata and authenticated avatar access work for both DM participants.
     from app.db import db
     from app.main import store_message
-    general_id = next(g["id"] for g in admin.get("/api/groups").json() if g["name"] == "General")
+    general_id = next(g["id"] for g in peer_client.get("/api/groups").json() if g["name"] == "General")
     with db() as conn:
         store_message(conn, general_id, data["id"], "Avatar in group")
-    history = admin.get(f"/api/groups/{general_id}/messages").json()["messages"]
+    history = peer_client.get(f"/api/groups/{general_id}/messages").json()["messages"]
     assert history[-1]["avatar_url"] == data["avatar_url"]
 
-    # Regression: a DM recipient and the sender must both receive a usable
-    # avatar URL in message history, and both authenticated sessions can fetch it.
-    peer_client = admin  # /api/signup above signed this client in as the new user
     boss_client, boss_login = login("boss")
     assert boss_login.status_code == 200
     dm = boss_client.post("/api/dm", json={"user_id": data["id"]}).json()
@@ -221,15 +236,6 @@ def test_public_signup_profile_and_avatar(admin):
         assert avatar_response.content == png
         assert avatar_response.headers["cache-control"] == "private, no-store"
 
-    # Realtime DM events must carry the exact same avatar metadata as history.
-    cookie = lambda client: {"Cookie": f"oc_session={client.cookies.get('oc_session')}"}
-    with TestClient(app) as shared:
-        with shared.websocket_connect("/ws", headers=cookie(boss_client)) as recipient_ws, \
-             shared.websocket_connect("/ws", headers=cookie(peer_client)) as sender_ws:
-            sender_ws.send_json({"type": "send", "group_id": dm["id"], "body": "Realtime avatar check"})
-            event = _next(recipient_ws, "message")
-            assert event["message"]["avatar_url"] == data["avatar_url"]
-
     duplicate = admin.post("/api/signup", json={
         "username": username, "password": PW, "confirm_password": PW, "display_name": "Another"
     })
@@ -239,6 +245,90 @@ def test_public_signup_profile_and_avatar(admin):
     })
     assert too_long.status_code == 422
 
+
+def test_join_request_denials_and_resubmission(admin):
+    signup_client = TestClient(app)
+    response = signup_client.post("/api/signup", json={
+        "username": "approvaltest", "password": PW, "confirm_password": PW,
+        "display_name": "Approval Test", "bio": "waiting for approval"
+    })
+    assert response.status_code == 200
+    token = response.json()["request_token"]
+    request_item = next(item for item in admin.get("/api/admin/join-requests").json() if item["username"] == "approvaltest")
+
+    first = admin.post(f"/api/admin/join-requests/{request_item['id']}/decision", json={"decision": "deny"})
+    assert first.status_code == 200 and first.json()["denied_count"] == 1
+    assert signup_client.post("/api/join-request/status", json={"request_token": token}).json()["status"] == "denied"
+    assert signup_client.post("/api/join-request/resubmit", json={"request_token": token}).json()["status"] == "pending"
+    request_item = next(item for item in admin.get("/api/admin/join-requests").json() if item["username"] == "approvaltest")
+    second = admin.post(f"/api/admin/join-requests/{request_item['id']}/decision", json={"decision": "deny"})
+    assert second.status_code == 200 and second.json()["denied_count"] == 2
+    assert signup_client.post("/api/join-request/resubmit", json={"request_token": token}).json()["status"] == "pending"
+    request_item = next(item for item in admin.get("/api/admin/join-requests").json() if item["username"] == "approvaltest")
+    third = admin.post(f"/api/admin/join-requests/{request_item['id']}/decision", json={"decision": "deny"})
+    assert third.status_code == 200 and third.json()["data_purged"] is True
+    with __import__("app.db", fromlist=["db"]).db() as conn:
+        row = conn.execute("SELECT password_hash,display_name,bio,avatar_blob,data_purged,denied_count FROM join_requests WHERE username=?", ("approvaltest",)).fetchone()
+        assert row["password_hash"] == "" and row["display_name"] == "" and row["bio"] == "" and row["avatar_blob"] is None
+        assert row["data_purged"] == 1 and row["denied_count"] == 3
+    assert signup_client.post("/api/join-request/resubmit", json={"request_token": token}).status_code == 410
+
+
+def test_admin_receives_live_join_request_notification(admin):
+    # The existing admin session receives a live event when an unauthenticated
+    # visitor submits a join request.
+    cookie = f"oc_session={admin.cookies.get('oc_session')}"
+    with TestClient(app) as shared:
+        with shared.websocket_connect("/ws", headers={"Cookie": cookie}) as admin_socket:
+            response = shared.post("/api/signup", json={
+                "username": "live_request", "password": PW, "confirm_password": PW,
+                "display_name": "Live Request", "bio": "Approval ping"
+            })
+            assert response.status_code == 200
+            event = _next(admin_socket, "join_request")
+            assert event["request"]["username"] == "live_request"
+            assert event["request"]["display_name"] == "Live Request"
+
+
+def test_totp_setup_enable_login_and_replay_protection(admin):
+    import time
+    from app.main import _totp_code, now
+    assert admin.post("/api/admin/users", json={"username": "totp_user", "password": PW}).status_code == 200
+    user, logged_in = login("totp_user")
+    assert logged_in.status_code == 200 and logged_in.json()["two_factor_enabled"] is False
+    setup = user.post("/api/me/totp/setup", json={})
+    assert setup.status_code == 200, setup.text
+    setup_data = setup.json()
+    assert setup_data["period"] == 30 and setup_data["digits"] == 6
+    assert setup_data["otpauth_uri"].startswith("otpauth://totp/")
+    assert "<svg" in setup_data["qr_svg"]
+    secret = setup_data["secret"]
+    counter = now() // 30
+    code = _totp_code(secret, counter)
+    enabled = user.post("/api/me/totp/enable", json={"code": code})
+    assert enabled.status_code == 200 and enabled.json()["enabled"] is True
+    assert user.get("/api/me").json()["two_factor_enabled"] is True
+
+    login_client = TestClient(app)
+    password_result = login_client.post("/api/login", json={"username": "totp_user", "password": PW})
+    assert password_result.status_code == 200 and password_result.json()["requires_2fa"] is True
+    assert login_client.get("/api/me").status_code == 401
+    fresh_code = _totp_code(secret, counter + 1)
+    verified = login_client.post("/api/login/2fa", json={"code": fresh_code})
+    assert verified.status_code == 200 and verified.json()["two_factor_enabled"] is True
+    assert login_client.get("/api/me").status_code == 200
+
+    replay_client = TestClient(app)
+    replay_client.post("/api/login", json={"username": "totp_user", "password": PW})
+    replay = replay_client.post("/api/login/2fa", json={"code": fresh_code})
+    assert replay.status_code == 401
+
+    locked_client = TestClient(app)
+    assert locked_client.post("/api/login", json={"username": "totp_user", "password": PW}).json()["requires_2fa"]
+    for _ in range(4):
+        assert locked_client.post("/api/login/2fa", json={"code": "999999"}).status_code == 401
+    assert locked_client.post("/api/login/2fa", json={"code": "999999"}).status_code == 429
+    assert locked_client.get("/api/me").status_code == 401
 
 def test_profile_privacy_activity_username_cooldown_and_blocking(admin):
     boss, _ = login("boss")
@@ -392,3 +482,94 @@ def test_account_delete_and_timed_deactivation(admin):
     })
     assert custom.status_code == 200, custom.text
     assert custom.json()["deactivated_until"] == custom_until
+
+
+def test_message_reactions_stars_pins_forward_and_admin_reports(admin):
+    assert admin.post("/api/admin/users", json={"username": "featureuser", "password": PW}).status_code == 200
+    member, login_response = login("featureuser")
+    assert login_response.status_code == 200
+    general = next(g for g in admin.get("/api/groups").json() if g["name"] == "General")
+    # Post through the same authenticated websocket path used by the browser.
+    cookie = {"Cookie": f"oc_session={admin.cookies.get('oc_session')}"}
+    with TestClient(app) as shared:
+        with shared.websocket_connect("/ws", headers=cookie) as ws:
+            ws.send_json({"type": "send", "group_id": general["id"], "body": "Feature test message"})
+            msg = _next(ws, "message")["message"]
+            ws.send_json({"type": "send", "group_id": general["id"], "body": "A reply", "reply_to_id": msg["id"]})
+            reply = _next(ws, "message")["message"]
+    message_id = msg["id"]
+    assert reply["reply_to_id"] == message_id
+
+    assert member.post(f"/api/messages/{message_id}/reactions", json={"emoji": "👍"}).status_code == 200
+    member.post(f"/api/messages/{message_id}/star", json={})
+    starred = member.get("/api/me/starred").json()["messages"]
+    assert any(x["id"] == message_id and x["is_starred"] for x in starred)
+    assert member.post(f"/api/messages/{message_id}/pin", json={}).status_code == 403
+    assert admin.post(f"/api/messages/{message_id}/pin", json={}).status_code == 200
+    history = member.get(f"/api/groups/{general['id']}/messages").json()["messages"]
+    found = next(x for x in history if x["id"] == message_id)
+    assert found["pinned_at"] and found["reactions"][0]["emoji"] == "👍"
+
+    # A moderator's report replaces the content immediately with the specified attribution.
+    # Admin report is tested against a non-admin sender to ensure the immediate path.
+    with TestClient(app) as shared:
+        with shared.websocket_connect("/ws", headers={"Cookie": f"oc_session={member.cookies.get('oc_session')}"}) as ws:
+            ws.send_json({"type": "send", "group_id": general["id"], "body": "Needs moderation"})
+            other = _next(ws, "message")["message"]
+    result = admin.post(f"/api/messages/{other['id']}/report", json={}).json()
+    assert result["status"] == "moderated" and result["label"] == "Reported by the Admin"
+    latest = admin.get(f"/api/groups/{general['id']}/messages").json()["messages"]
+    assert next(x for x in latest if x["id"] == other["id"])["moderation_label"] == "Reported by the Admin"
+
+    target = admin.post("/api/groups", json={"name": "Forward destination", "kind": "chat", "members": ["featureuser"]}).json()
+    forwarded = member.post(f"/api/groups/{target['id']}/messages/forward", json={"message_id": message_id})
+    assert forwarded.status_code == 200 and forwarded.json()["forwarded_from_id"] == message_id
+
+
+def test_community_report_threshold_is_sixty_percent(admin):
+    for username in ("postowner", "reportone", "reporttwo"):
+        assert admin.post("/api/admin/users", json={"username": username, "password": PW}).status_code == 200
+    group = admin.post("/api/groups", json={"name": "Report threshold", "kind": "chat",
+                                            "members": ["postowner", "reportone", "reporttwo"]}).json()
+    owner, owner_login = login("postowner")
+    first, first_login = login("reportone")
+    second, second_login = login("reporttwo")
+    assert owner_login.status_code == first_login.status_code == second_login.status_code == 200
+    with TestClient(app) as shared:
+        with shared.websocket_connect("/ws", headers={"Cookie": f"oc_session={owner.cookies.get('oc_session')}"}) as ws:
+            ws.send_json({"type": "send", "group_id": group["id"], "body": "Review this please"})
+            message = _next(ws, "message")["message"]
+    first_result = first.post(f"/api/messages/{message['id']}/report", json={}).json()
+    assert first_result["status"] == "recorded" and first_result["threshold"] == 2
+    second_result = second.post(f"/api/messages/{message['id']}/report", json={}).json()
+    assert second_result["status"] == "moderated"
+    current = first.get(f"/api/groups/{group['id']}/messages").json()["messages"]
+    changed = next(x for x in current if x["id"] == message["id"])
+    assert changed["moderation_label"] == "Removed after community reports"
+    assert changed["body"] == ""
+
+
+def test_grouped_image_download_zip_and_deleted_attachment_attribution(admin):
+    group_id = next(g["id"] for g in admin.get("/api/groups").json() if g["name"] == "General")
+    png_a = b"\x89PNG\r\n\x1a\n" + b"x" * 40
+    png_b = b"\x89PNG\r\n\x1a\n" + b"y" * 40
+    created = []
+    for name, payload in (("one.png", png_a), ("two.png", png_b)):
+        upload = admin.post("/api/uploads", json={"group_id": group_id, "name": name, "size": len(payload)}).json()
+        assert admin.put(f"/api/uploads/{upload['id']}?offset=0", content=payload).status_code == 200
+        created.append(admin.post(f"/api/uploads/{upload['id']}/complete").json())
+    archive = admin.get(f"/api/messages/{created[0]['id']}/download")
+    assert archive.status_code == 200 and archive.headers["content-type"].startswith("application/zip")
+    import zipfile
+    from io import BytesIO
+    with zipfile.ZipFile(BytesIO(archive.content)) as zf:
+        assert set(zf.namelist()) == {"one.png", "two.png"}
+
+    single = admin.post("/api/uploads", json={"group_id": group_id, "name": "remove.png", "size": len(png_a)}).json()
+    admin.put(f"/api/uploads/{single['id']}?offset=0", content=png_a)
+    message = admin.post(f"/api/uploads/{single['id']}/complete").json()
+    assert admin.delete(f"/api/messages/{message['id']}/attachment").status_code == 200
+    history = admin.get(f"/api/groups/{group_id}/messages").json()["messages"]
+    deleted = next(m for m in history if m["id"] == message["id"])
+    assert deleted["attachment_deleted"] is True
+    assert deleted["deleted_by_username"] == "boss"

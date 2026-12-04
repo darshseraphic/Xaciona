@@ -10,7 +10,7 @@ The official XACIONA mark is `app/static/brand-logo.png`; the sidebar, browser i
 ## What's in this MVP
 
 - Sign-in with username and password (passwords stored with Argon2, locked for a minute after 5 wrong tries)
-- Two-step sign-up with a required 20-character display name, unique username, optional 30-character bio, and an optional profile picture (up to 30 MB, with an interactive circular cropper)
+- Profile sign-up requests with a required 20-character display name, unique username, optional 30-character bio, and optional profile picture (up to 30 MB, with an interactive circular cropper); a server administrator must approve each request before the account can sign in
 - Channels, announcement channels (only group admins can post), and direct messages; sender names appear in group chats but stay hidden above messages in one-to-one chats; profile pictures stay visible beside each message in both, with the other participant's picture also shown in DM lists and headers
 - Roles per group: **admin**, **member**, **read only**. Server admins create people and groups
 - Live messages over WebSocket, with history kept on the server so people who were offline catch up
@@ -22,7 +22,7 @@ The official XACIONA mark is `app/static/brand-logo.png`; the sidebar, browser i
 - Online dots, unread counts, and a responsive full-screen layout that fills the browser viewport and responds to mobile keyboard resizing
 - Squircle-style 28px inner corners and 43px outer/login-card corners
 - Optional disappearing-message defaults for newly-created one-to-one chats: Off, 24 hours, 7 days, or 90 days
-- Account controls for password changes, sign-out, temporary deactivation, and confirmed account deletion
+- Account controls for password changes, sign-out, temporary deactivation, confirmed account deletion, and optional authenticator-app two-factor authentication using rotating 30-second TOTP codes
 - Installable as an app from the browser menu
 - Optional HTTPS and the name `xaciona.local` so nobody types an IP address
 
@@ -35,17 +35,19 @@ Not in this MVP yet: video and voice calls, message edit/delete, end-to-end encr
 Needs Python 3.10 or newer.
 
 **Windows:** double-click `start.bat`. **Linux/macOS:** run `./start.sh`.
-The first run installs what it needs. It then prints the addresses to share, for example
+The launcher checks `requirements.txt` each time and installs any missing or newly-added packages (including the authenticator QR-code component). It then prints the addresses to share, for example
 `https://192.168.1.20:8484`.
 
 On the first launch, the server terminal prompts for the administrator **Username** and **Password**. This creates the server admin account before the app starts. Keep this terminal window open while XACIONA is running.
 
-People can then open the address and use **New Here?** to create their own standard member account, or **Login** if they already have one. New sign-ups never receive admin privileges. The server admin can also manage people and groups from *People and groups*.
+People can then open the address and use **New Here?** to submit a standard member join request, or **Login** if they already have an approved account. The account is not created or allowed to sign in until an administrator approves it from **Settings → Admin Management**. Administrators receive in-app join-request alerts; pending applicants can see their request status and resend it after a rejection. After three rejections, the submitted password hash and profile fields (including the picture and bio) are erased. Approved users receive standard member privileges only. The server admin can also manage people and groups from *People*.
 
 Manual start instead: `pip install -r requirements.txt`, then `python run.py --https`
 (or `python run.py` for plain HTTP on port 8000).
 
 ### If start.bat seems stuck
+
+- **Missing `qrcode` / `ModuleNotFoundError`**: run `start.bat` again; it now checks dependencies even when `.venv` already exists. Starting `run.py` directly also attempts to install this component automatically.
 
 - **"Setting up XACIONA for the first time"**: it's downloading about 30 MB. This needs internet **once**, and you'll see
   progress lines. After that it starts instantly and works offline. On a computer with no internet, run the first setup
@@ -96,13 +98,11 @@ and the main panel displays the selected settings page.
   existing chats are not changed. The person who creates the new DM sets its timer, which applies to both
   participants. Expired messages disappear from both participants' visible history but are retained in
   the server database; files are not automatically purged from server storage.
-- **Account:** change your password after confirming the current password, log out, temporarily deactivate
-  for 7 days, 1 month, 6 months or until a chosen date, or delete your account after password and typed-word
-  confirmation. Deactivated accounts become available for sign-in again after their reactivation date.
+- **Account:** optionally enable authenticator-app two-factor authentication (standard TOTP: six digits, refresh every 30 seconds), change your password after confirming the current password, log out, temporarily deactivate for 7 days, 1 month, 6 months or until a chosen date, or delete your account after password and typed-word confirmation. Deactivated accounts become available for sign-in again after their reactivation date. When 2FA is enabled, sign-in requires the six-digit code after the password. Compatible apps include Google Authenticator, Microsoft Authenticator, Authy, 2FAS, 1Password and other TOTP apps.
   Deleting an account removes its credentials and personal profile fields; historical messages remain and
   are attributed to **Deleted User**.
 
-These preferences are stored server-side in SQLite and are preserved when the server restarts.
+These preferences are stored server-side in SQLite and are preserved when the server restarts. TOTP seeds are encrypted at rest using the server-local `data/totp.key`; include this file in secure backups alongside the database. If that key is lost, enabled authenticator seeds cannot be decrypted.
 
 ## Settings (environment variables)
 
@@ -126,7 +126,7 @@ These preferences are stored server-side in SQLite and are preserved when the se
 `pip install -r requirements-dev.txt`, then `python -m pytest tests`. They cover login, lockout, roles, announcement
 rules, live chat, resumable upload and download, direct messages, profile registration and avatars, account profile edits,
 username cooldown, privacy visibility, online presence filtering, contact blocking, disappearing-message expiry,
-account deletion, timed deactivation and cross-site request blocking.
+account deletion, timed deactivation and cross-site request blocking, pending join approvals and rejection cleanup, TOTP enrollment, QR generation, authenticator sign-in challenges and replay prevention.
 
 ## Layout
 

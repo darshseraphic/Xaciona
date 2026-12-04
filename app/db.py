@@ -16,7 +16,34 @@ CREATE TABLE IF NOT EXISTS users (
   is_active INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   username_updated_at INTEGER NOT NULL DEFAULT 0,
-  deactivated_until INTEGER
+  deactivated_until INTEGER,
+  totp_enabled INTEGER NOT NULL DEFAULT 0,
+  totp_secret_enc BLOB,
+  totp_pending_secret_enc BLOB,
+  totp_last_counter INTEGER NOT NULL DEFAULT -1
+);
+CREATE TABLE IF NOT EXISTS join_requests (
+  id INTEGER PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  bio TEXT NOT NULL DEFAULT '',
+  avatar_mime TEXT,
+  avatar_blob BLOB,
+  request_token_hash TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','denied','approved')),
+  denied_count INTEGER NOT NULL DEFAULT 0,
+  data_purged INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_join_requests_status ON join_requests(status, created_at);
+CREATE TABLE IF NOT EXISTS login_challenges (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
@@ -57,6 +84,25 @@ CREATE TABLE IF NOT EXISTS messages (
   expires_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_messages_group ON messages(group_id, id);
+CREATE TABLE IF NOT EXISTS message_reactions (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  emoji TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, user_id, emoji)
+);
+CREATE TABLE IF NOT EXISTS message_stars (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS message_reports (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS user_settings (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   show_activity INTEGER NOT NULL DEFAULT 1,
@@ -128,12 +174,40 @@ def init_db() -> None:
         conn.execute("ALTER TABLE users ADD COLUMN username_updated_at INTEGER NOT NULL DEFAULT 0")
     if "deactivated_until" not in columns:
         conn.execute("ALTER TABLE users ADD COLUMN deactivated_until INTEGER")
+    if "totp_enabled" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0")
+    if "totp_secret_enc" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN totp_secret_enc BLOB")
+    if "totp_pending_secret_enc" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN totp_pending_secret_enc BLOB")
+    if "totp_last_counter" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN totp_last_counter INTEGER NOT NULL DEFAULT -1")
+    join_columns = {row[1] for row in conn.execute("PRAGMA table_info(join_requests)").fetchall()}
+    if "data_purged" not in join_columns:
+        conn.execute("ALTER TABLE join_requests ADD COLUMN data_purged INTEGER NOT NULL DEFAULT 0")
     columns = {row[1] for row in conn.execute("PRAGMA table_info(groups)").fetchall()}
     if "disappearing_seconds" not in columns:
         conn.execute("ALTER TABLE groups ADD COLUMN disappearing_seconds INTEGER NOT NULL DEFAULT 0")
     columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
     if "expires_at" not in columns:
         conn.execute("ALTER TABLE messages ADD COLUMN expires_at INTEGER")
+    message_columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
+    message_migrations = {
+        "reply_to_id": "INTEGER REFERENCES messages(id) ON DELETE SET NULL",
+        "forwarded_from_id": "INTEGER",
+        "pinned_at": "INTEGER",
+        "pinned_by_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+        "moderation_label": "TEXT",
+        "attachment_name": "TEXT",
+        "attachment_mime": "TEXT",
+        "deleted_by_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    }
+    for column, declaration in message_migrations.items():
+        if column not in message_columns:
+            conn.execute(f"ALTER TABLE messages ADD COLUMN {column} {declaration}")
+    conn.execute("UPDATE messages SET attachment_name=(SELECT name FROM files WHERE files.id=messages.file_id), "
+                 "attachment_mime=(SELECT mime FROM files WHERE files.id=messages.file_id) "
+                 "WHERE file_id IS NOT NULL AND attachment_name IS NULL")
     columns = {row[1] for row in conn.execute("PRAGMA table_info(user_settings)").fetchall()}
     if "default_disappearing_seconds" not in columns:
         conn.execute("ALTER TABLE user_settings ADD COLUMN default_disappearing_seconds INTEGER NOT NULL DEFAULT 0")
