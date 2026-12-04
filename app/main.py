@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -15,6 +16,8 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -29,13 +32,22 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import (CHUNK_SIZE, DATA_DIR, DB_PATH, FILES_DIR, MAX_FILE_BYTES, MAX_MESSAGE_CHARS,
-                     MIN_PASSWORD_CHARS, SESSION_SECONDS, TMP_DIR)
+from .config import (
+    CHUNK_SIZE, DATA_DIR, DB_PATH, FILES_DIR, MAX_FILE_BYTES, MAX_MESSAGE_CHARS,
+    MIN_PASSWORD_CHARS, SESSION_SECONDS, TMP_DIR, SERVER_STORAGE_MIN_GB,
+    SERVER_STORAGE_MAX_GB, SERVER_STORAGE_STEP_GB, SERVER_STORAGE_RESERVE_GB, SERVER_STORAGE_RESERVE_BYTES,
+    MAX_ACTIVE_UPLOADS_PER_USER, MAX_ACTIVE_UPLOADS_SERVER, MAX_CONCURRENT_CHUNK_REQUESTS,
+    MIN_FREE_DISK_BYTES, UPLOAD_CHUNK_BYTES, UPLOAD_STALE_SECONDS,
+)
 from .db import db, init_db
 from .hub import Hub
 from .security import hash_password, hash_token, new_token, verify_password
 from cryptography.fernet import Fernet
 import qrcode
+try:
+    import psutil
+except ImportError:  # keep the server's messaging path importable if monitoring extras are missing
+    psutil = None
 from qrcode.image.svg import SvgPathImage
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -45,6 +57,13 @@ USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 INLINE_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 ROLES = {"admin", "member", "readonly"}
 hub = Hub()
+_monitor_lock = threading.Lock()
+_net_previous = None
+_upload_chunk_semaphore: asyncio.Semaphore | None = None
+_gpu_cache = {"at": 0.0, "value": {"available": False, "name": None,
+                                      "utilization_percent": None,
+                                      "memory_used_bytes": None,
+                                      "memory_total_bytes": None}}
 
 
 def now() -> int:
@@ -60,15 +79,190 @@ def add_calendar_months(timestamp: int, months: int) -> int:
     return int(current.replace(year=year, month=month, day=day).timestamp())
 
 
+async def _upload_cleanup_loop() -> None:
+    while True:
+        await asyncio.sleep(60 * 60)
+        await run_in_threadpool(cleanup_stale_uploads)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    global _upload_chunk_semaphore
     init_db()
     cleanup_stale_uploads()
     cleanup_expired_messages()
-    yield
+    _upload_chunk_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHUNK_REQUESTS)
+    cleanup_task = asyncio.create_task(_upload_cleanup_loop())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
+        _upload_chunk_semaphore = None
 
 
 app = FastAPI(title="XACIONA", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def _storage_limit_bytes(c) -> int:
+    row = c.execute("SELECT value FROM server_settings WHERE key='storage_limit_gb'").fetchone()
+    try:
+        gb = int(row["value"]) if row else SERVER_STORAGE_MIN_GB
+    except (TypeError, ValueError):
+        gb = SERVER_STORAGE_MIN_GB
+    gb = min(SERVER_STORAGE_MAX_GB, max(SERVER_STORAGE_MIN_GB, gb))
+    return gb * 1024**3
+
+
+def _storage_snapshot(c) -> dict:
+    file_row = c.execute("SELECT COALESCE(SUM(size),0) AS bytes, COUNT(*) AS count FROM files").fetchone()
+    upload_row = c.execute(
+        "SELECT COALESCE(SUM(size),0) AS reserved, COALESCE(SUM(MAX(size-received,0)),0) AS remaining, "
+        "COUNT(*) AS count FROM uploads"
+    ).fetchone()
+    file_bytes = int(file_row["bytes"] or 0)
+    pending_bytes = int(upload_row["reserved"] or 0)
+    used = file_bytes + pending_bytes
+    quota = _storage_limit_bytes(c)
+    hard_limit = quota + SERVER_STORAGE_RESERVE_BYTES
+    reserve_used = min(SERVER_STORAGE_RESERVE_BYTES, max(0, used - quota))
+    physical = shutil.disk_usage(DATA_DIR)
+    return {
+        "file_bytes": file_bytes,
+        "file_count": int(file_row["count"] or 0),
+        "pending_upload_bytes": pending_bytes,
+        "pending_upload_remaining_bytes": int(upload_row["remaining"] or 0),
+        "pending_upload_count": int(upload_row["count"] or 0),
+        "used_bytes": used,
+        "limit_bytes": quota,
+        "reserve_bytes": SERVER_STORAGE_RESERVE_BYTES,
+        "hard_limit_bytes": hard_limit,
+        "free_to_limit_bytes": max(0, quota - used),
+        "reserve_used_bytes": reserve_used,
+        "reserve_remaining_bytes": max(0, SERVER_STORAGE_RESERVE_BYTES - reserve_used),
+        "warning_active": used > quota,
+        "over_limit": used > hard_limit,
+        "physical_total_bytes": physical.total,
+        "physical_used_bytes": physical.used,
+        "physical_free_bytes": physical.free,
+    }
+
+
+def _gpu_snapshot() -> dict:
+    global _gpu_cache
+    now_mono = time.monotonic()
+    with _monitor_lock:
+        if now_mono - _gpu_cache["at"] < 8:
+            return dict(_gpu_cache["value"])
+        value = {"available": False, "name": None, "utilization_percent": None,
+                 "memory_used_bytes": None, "memory_total_bytes": None}
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            result = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total",
+                 "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=1.5, check=True,
+                creationflags=flags,
+            )
+            line = next((x.strip() for x in result.stdout.splitlines() if x.strip()), "")
+            parts = [x.strip() for x in line.split(",")]
+            if len(parts) >= 4:
+                value = {
+                    "available": True,
+                    "name": parts[0],
+                    "utilization_percent": max(0.0, min(100.0, float(parts[1]))),
+                    "memory_used_bytes": int(float(parts[2]) * 1024**2),
+                    "memory_total_bytes": int(float(parts[3]) * 1024**2),
+                }
+        except (OSError, subprocess.SubprocessError, ValueError, StopIteration):
+            pass
+        _gpu_cache = {"at": now_mono, "value": value}
+        return dict(value)
+
+
+def _server_monitor_snapshot() -> dict:
+    global _net_previous
+    timestamp = time.time()
+    if psutil is None:
+        return {"available": False, "captured_at": int(timestamp), "error": "Install psutil to enable system monitoring."}
+    cpu = psutil.cpu_percent(interval=None)
+    vm = psutil.virtual_memory()
+    swap = psutil.swap_memory()
+    process = psutil.Process(os.getpid())
+    process_memory = process.memory_info().rss
+    process_cpu = process.cpu_percent(interval=None)
+    net = psutil.net_io_counters()
+    monotonic_now = time.monotonic()
+    with _monitor_lock:
+        previous = _net_previous
+        _net_previous = (monotonic_now, net.bytes_sent, net.bytes_recv)
+    tx_rate = rx_rate = 0.0
+    if previous:
+        elapsed = max(0.001, monotonic_now - previous[0])
+        tx_rate = max(0.0, (net.bytes_sent - previous[1]) / elapsed)
+        rx_rate = max(0.0, (net.bytes_recv - previous[2]) / elapsed)
+    return {
+        "available": True,
+        "captured_at": int(timestamp),
+        "cpu_percent": round(float(cpu), 1),
+        "process_cpu_percent": round(float(process_cpu), 1),
+        "ram_total_bytes": int(vm.total),
+        "ram_used_bytes": int(vm.used),
+        "ram_available_bytes": int(vm.available),
+        "ram_percent": round(float(vm.percent), 1),
+        "swap_total_bytes": int(swap.total),
+        "swap_used_bytes": int(swap.used),
+        "swap_percent": round(float(swap.percent), 1),
+        "process_memory_bytes": int(process_memory),
+        "network_rx_bytes_per_sec": round(rx_rate, 1),
+        "network_tx_bytes_per_sec": round(tx_rate, 1),
+        "network_rx_total_bytes": int(net.bytes_recv),
+        "network_tx_total_bytes": int(net.bytes_sent),
+        "gpu": _gpu_snapshot(),
+    }
+
+
+def _admin_user_overview(c) -> list[dict]:
+    rows = c.execute(
+        "SELECT u.id,u.username,u.display_name,u.is_admin,u.is_active, "
+        "COALESCE(f.file_count,0) AS file_count,COALESCE(f.file_bytes,0) AS file_bytes "
+        "FROM users u LEFT JOIN (SELECT uploader_id,COUNT(*) AS file_count,SUM(size) AS file_bytes "
+        "FROM files GROUP BY uploader_id) f ON f.uploader_id=u.id "
+        "ORDER BY u.username COLLATE NOCASE"
+    ).fetchall()
+    online_ids = set(hub.online_ids())
+    result = []
+    for user_row in rows:
+        uid = user_row["id"]
+        memberships = c.execute(
+            "SELECT DISTINCT g.id,g.name,g.kind,peer.username AS peer_username "
+            "FROM members m JOIN groups g ON g.id=m.group_id "
+            "LEFT JOIN members pm ON pm.group_id=g.id AND pm.user_id<>m.user_id AND g.kind='dm' "
+            "LEFT JOIN users peer ON peer.id=pm.user_id "
+            "WHERE m.user_id=? ORDER BY g.name COLLATE NOCASE", (uid,)
+        ).fetchall()
+        group_names = []
+        for membership in memberships:
+            if membership["kind"] == "dm":
+                label = f"DM: @{membership['peer_username']}" if membership["peer_username"] else "Direct message"
+            else:
+                label = membership["name"]
+            group_names.append(label)
+        result.append({
+            "id": uid,
+            "username": user_row["username"],
+            "display_name": user_row["display_name"],
+            "is_admin": bool(user_row["is_admin"]),
+            "is_active": bool(user_row["is_active"]),
+            "files_uploaded": int(user_row["file_count"] or 0),
+            "file_bytes": int(user_row["file_bytes"] or 0),
+            "groups": group_names,
+            "activity": "online" if uid in online_ids and user_row["is_active"] else "offline",
+        })
+    return result
 
 
 # ---------------------------------------------------------------- security middleware
@@ -1086,6 +1280,53 @@ async def admin_decide_join_request(request_id: int, body: JoinDecisionIn, admin
     return result
 
 
+# ---------------------------------------------------------------- server administration
+class ServerSettingsIn(BaseModel):
+    max_storage_gb: int = Field(
+        ge=SERVER_STORAGE_MIN_GB,
+        le=SERVER_STORAGE_MAX_GB,
+        description="Whole-number XACIONA file-storage quota in GB (1 to 1,048,576).",
+    )
+
+
+@app.get("/api/admin/server/dashboard")
+def admin_server_dashboard(admin: dict = Depends(admin_user)):
+    with db() as c:
+        storage = _storage_snapshot(c)
+        limit_gb = storage["limit_bytes"] // 1024**3
+        users = _admin_user_overview(c)
+    return {
+        "storage": storage,
+        "max_storage_gb": int(limit_gb),
+        "min_storage_gb": SERVER_STORAGE_MIN_GB,
+        "max_allowed_storage_gb": SERVER_STORAGE_MAX_GB,
+        "storage_step_gb": SERVER_STORAGE_STEP_GB,
+        "reserve_gb": SERVER_STORAGE_RESERVE_GB,
+        "monitor": _server_monitor_snapshot(),
+        "users": users,
+    }
+
+
+@app.get("/api/admin/server/metrics")
+def admin_server_metrics(admin: dict = Depends(admin_user)):
+    with db() as c:
+        storage = _storage_snapshot(c)
+    return {"storage": storage, "monitor": _server_monitor_snapshot()}
+
+
+@app.patch("/api/admin/server/settings")
+def update_server_settings(body: ServerSettingsIn, admin: dict = Depends(admin_user)):
+    with db() as c:
+        c.execute(
+            "INSERT INTO server_settings (key,value,updated_at,updated_by_user_id) VALUES ('storage_limit_gb',?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at,"
+            "updated_by_user_id=excluded.updated_by_user_id",
+            (str(body.max_storage_gb), now(), admin["id"]),
+        )
+        storage = _storage_snapshot(c)
+    return {"ok": True, "max_storage_gb": body.max_storage_gb, "storage": storage}
+
+
 # ---------------------------------------------------------------- users
 @app.get("/api/users")
 def list_users(user: dict = Depends(current_user)):
@@ -1700,19 +1941,50 @@ def own_upload(c, upload_id: str, user: dict):
 @app.post("/api/uploads")
 def start_upload(body: UploadIn, user: dict = Depends(current_user)):
     if body.size > MAX_FILE_BYTES:
-        raise HTTPException(413, f"Files are limited to {MAX_FILE_BYTES // 1024**3} GB")
+        raise HTTPException(413, f"A single file cannot exceed {MAX_FILE_BYTES // 1024**3} GB")
     with db() as c:
+        # Serialize reservations so parallel upload starts cannot overbook the
+        # selected quota or its one-gigabyte emergency reserve.
+        c.execute("BEGIN IMMEDIATE")
         g, role = require_member(c, body.group_id, user)
         if g["kind"] == "dm" and any(is_blocked_between(c, user["id"], peer_id)
                                       for peer_id in member_ids(c, body.group_id) if peer_id != user["id"]):
             raise HTTPException(403, "This direct conversation is unavailable")
         if not can_post(g, role, user):
             raise HTTPException(403, "You can't share files in this group")
-        free = shutil.disk_usage(TMP_DIR).free
-        if body.size > free - 256 * 1024**2:
-            raise HTTPException(507, "The server doesn't have enough free disk space for this file")
+
+        counts = c.execute(
+            "SELECT COUNT(*) AS server_count, "
+            "SUM(CASE WHEN user_id=? THEN 1 ELSE 0 END) AS user_count "
+            "FROM uploads", (user["id"],)
+        ).fetchone()
+        if int(counts["user_count"] or 0) >= MAX_ACTIVE_UPLOADS_PER_USER:
+            raise HTTPException(429, f"You can have at most {MAX_ACTIVE_UPLOADS_PER_USER} active uploads")
+        if int(counts["server_count"] or 0) >= MAX_ACTIVE_UPLOADS_SERVER:
+            raise HTTPException(503, "The server is handling too many active uploads. Try again later.")
+
+        file_total = int(c.execute("SELECT COALESCE(SUM(size),0) FROM files").fetchone()[0] or 0)
+        upload_total = int(c.execute("SELECT COALESCE(SUM(size),0) FROM uploads").fetchone()[0] or 0)
+        used = file_total + upload_total
+        quota = _storage_limit_bytes(c)
+        hard_limit = quota + SERVER_STORAGE_RESERVE_BYTES
+        if used + body.size > hard_limit:
+            if used > quota:
+                detail = "The server's 1 GB emergency storage reserve is exhausted. An administrator must clean up storage."
+            else:
+                detail = "The configured server storage limit would be exceeded. An administrator can increase the limit or clean up files."
+            raise HTTPException(507, detail)
+
+        # Include the unwritten portions of all active uploads in the physical
+        # disk reservation check. This keeps parallel sessions from promising
+        # more bytes than the host disk can accept.
+        pending = c.execute("SELECT COALESCE(SUM(MAX(size-received,0)),0) FROM uploads").fetchone()[0] or 0
+        free = shutil.disk_usage(DATA_DIR).free
+        if body.size > max(0, free - int(pending) - MIN_FREE_DISK_BYTES):
+            raise HTTPException(507, "The host disk does not have enough free space for this upload")
+
         uid = uuid.uuid4().hex
-        (TMP_DIR / uid).touch()
+        (TMP_DIR / uid).touch(exist_ok=False)
         c.execute("INSERT INTO uploads VALUES (?,?,?,?,?,0,?)",
                   (uid, user["id"], body.group_id, clean_filename(body.name), body.size, now()))
     return {"id": uid, "chunk_size": CHUNK_SIZE, "received": 0}
@@ -1731,19 +2003,52 @@ def _write_chunk(path: Path, offset: int, data: bytes) -> None:
         f.write(data)
 
 
+async def _read_bounded_chunk(request: Request, maximum: int) -> bytes:
+    data = bytearray()
+    async for part in request.stream():
+        if len(data) + len(part) > maximum:
+            raise HTTPException(413, "Upload chunks are limited to 8 MiB and the declared remaining file size")
+        data.extend(part)
+    return bytes(data)
+
+
 @app.put("/api/uploads/{upload_id}")
 async def upload_chunk(upload_id: str, offset: int, request: Request, user: dict = Depends(current_user)):
-    length = int(request.headers.get("content-length") or 0)
-    if length > CHUNK_SIZE * 2:
-        raise HTTPException(413, "Chunk too large")
-    data = await request.body()
+    if offset < 0:
+        raise HTTPException(400, "Upload offset must not be negative")
+    declared_length = request.headers.get("content-length")
+    if declared_length:
+        try:
+            if int(declared_length) > UPLOAD_CHUNK_BYTES:
+                raise HTTPException(413, "Upload chunks are limited to 8 MiB")
+        except ValueError:
+            raise HTTPException(400, "Invalid Content-Length")
+
+    # Reject unauthorized or out-of-order requests before reading their body.
     with db() as c:
+        existing = own_upload(c, upload_id, user)
+        if offset != existing["received"]:
+            return JSONResponse({"detail": "Out of sync", "received": existing["received"]}, status_code=409)
+        maximum = min(UPLOAD_CHUNK_BYTES, max(0, int(existing["size"]) - offset))
+
+    # Stream the request and enforce the bound even when Content-Length is
+    # absent, false, or supplied by an untrusted client.
+    if _upload_chunk_semaphore is not None:
+        async with _upload_chunk_semaphore:
+            data = await _read_bounded_chunk(request, maximum)
+    else:
+        data = await _read_bounded_chunk(request, maximum)
+    if not data and existing["size"] != offset:
+        raise HTTPException(400, "Empty upload chunks are not allowed")
+
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
         u = own_upload(c, upload_id, user)
         if offset != u["received"]:
             return JSONResponse({"detail": "Out of sync", "received": u["received"]}, status_code=409)
         if offset + len(data) > u["size"]:
             raise HTTPException(400, "More data than the declared file size")
-        await run_in_threadpool(_write_chunk, TMP_DIR / upload_id, offset, data)
+        await run_in_threadpool(_write_chunk, TMP_DIR / upload_id, offset, bytes(data))
         c.execute("UPDATE uploads SET received = ? WHERE id = ?", (offset + len(data), upload_id))
     return {"received": offset + len(data)}
 
@@ -1751,6 +2056,7 @@ async def upload_chunk(upload_id: str, offset: int, request: Request, user: dict
 @app.post("/api/uploads/{upload_id}/complete")
 async def finish_upload(upload_id: str, user: dict = Depends(current_user)):
     with db() as c:
+        c.execute("BEGIN IMMEDIATE")
         u = own_upload(c, upload_id, user)
         if u["received"] != u["size"]:
             raise HTTPException(409, "Upload isn't finished yet")
@@ -1760,10 +2066,13 @@ async def finish_upload(upload_id: str, user: dict = Depends(current_user)):
             raise HTTPException(403, "This direct conversation is unavailable")
         if not can_post(g, role, user):
             raise HTTPException(403, "You can't share files in this group")
+        temp_path = TMP_DIR / upload_id
+        if not temp_path.is_file() or temp_path.stat().st_size != int(u["size"]):
+            raise HTTPException(409, "The uploaded file is incomplete or its size does not match")
         mime = mimetypes.guess_type(u["name"])[0] or "application/octet-stream"
-        os.replace(TMP_DIR / upload_id, FILES_DIR / upload_id)
         c.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?)",
                   (upload_id, u["group_id"], user["id"], u["name"], u["size"], mime, now()))
+        os.replace(temp_path, FILES_DIR / upload_id)
         c.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
         message = store_message(c, u["group_id"], user["id"], "", upload_id)
         ids = member_ids(c, u["group_id"])
@@ -1796,11 +2105,24 @@ def cleanup_expired_messages() -> None:
                 (FILES_DIR / file_id).unlink(missing_ok=True)
 
 def cleanup_stale_uploads() -> None:
-    cutoff = now() - 7 * 24 * 3600
+    cutoff = now() - UPLOAD_STALE_SECONDS
     with db() as c:
-        for r in c.execute("SELECT id FROM uploads WHERE created_at < ?", (cutoff,)).fetchall():
-            (TMP_DIR / r["id"]).unlink(missing_ok=True)
+        stale = [r["id"] for r in c.execute("SELECT id FROM uploads WHERE created_at < ?", (cutoff,)).fetchall()]
+        for upload_id in stale:
+            (TMP_DIR / upload_id).unlink(missing_ok=True)
         c.execute("DELETE FROM uploads WHERE created_at < ?", (cutoff,))
+        active_uploads = {r["id"] for r in c.execute("SELECT id FROM uploads").fetchall()}
+        known_files = {r["id"] for r in c.execute("SELECT id FROM files").fetchall()}
+
+    # Also remove old orphan blobs left behind by interrupted operations or
+    # cascaded account removal. Never remove a file still represented in DB.
+    for directory, known_names in ((TMP_DIR, active_uploads), (FILES_DIR, known_files)):
+        for path in directory.iterdir():
+            try:
+                if path.is_file() and path.name not in known_names and path.stat().st_mtime < cutoff:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                continue
 
 
 @app.get("/api/messages/{message_id}/download")

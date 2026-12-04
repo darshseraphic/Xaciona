@@ -76,6 +76,8 @@ const state = {
   blockDrawerOpen: false,
   adminRequests: [], joinNotificationQueue: [], joinNoticeTimer: null, joinNoticeActive: false,
   seenJoinRequestIds: new Set(),
+  serverMonitorTimer: null, serverUsersTimer: null,
+  serverHistory: { cpu: [], ram: [], gpu: [], network: [] },
   replyTo: null, replyPreviewElement: null, contextMenu: null, contextMenuDismissListener: null, touchMenuTimer: null,
 };
 
@@ -859,6 +861,8 @@ function toggleSettings() {
   app?.classList.toggle("settings-open", state.view === "settings");
   if (state.view === "settings") {
     if (!state.settingsData) api("/api/me/settings").then((data) => { state.settingsData = data; renderRail(); renderSettingsMain(); }).catch((e) => toast(e.message));
+  } else {
+    stopServerMonitor();
   }
   const button = $("#settings-toggle");
   if (button) { button.replaceChildren(icon(state.view === "settings" ? "back" : "settings")); button.title = state.view === "settings" ? "Back to chats" : "Settings"; button.setAttribute("aria-label", button.title); }
@@ -880,7 +884,7 @@ function renderRail() {
       ["profile", "Profile", "profile"],
       ["privacy", "Privacy", "privacy"],
       ["account", "Account", "users"],
-      ...(state.user?.is_admin ? [["admin", "Admin Management", "users"]] : []),
+      ...(state.user?.is_admin ? [["admin", "Admin Management", "users"], ["server", "Server", "monitor"]] : []),
     ];
     list.replaceChildren(
       h("div", { class: "settings-nav-title" }, "Settings"),
@@ -952,7 +956,7 @@ function contactUsers() {
 }
 function settingsMobileTabs() {
   return h("nav", { class: "settings-mobile-tabs", "aria-label": "Settings sections" },
-    ...[["profile", "Profile"], ["privacy", "Privacy"], ["account", "Account"], ...(state.user?.is_admin ? [["admin", "Admin"]] : [])].map(([id, label]) =>
+    ...[["profile", "Profile"], ["privacy", "Privacy"], ["account", "Account"], ...(state.user?.is_admin ? [["admin", "Admin"], ["server", "Server"]] : [])].map(([id, label]) =>
       h("button", { type: "button", class: state.settingsSection === id ? "active" : "", onclick: () => { state.settingsSection = id; state.settingsAccordion = null; renderRail(); renderSettingsMain(); } }, label)));
 }
 async function reloadSettings() {
@@ -973,9 +977,16 @@ async function savePrivacy(patch) {
     renderRail(); renderSettingsMain();
   } catch (e) { toast(e.message); }
 }
+function stopServerMonitor() {
+  if (state.serverMonitorTimer) clearInterval(state.serverMonitorTimer);
+  if (state.serverUsersTimer) clearInterval(state.serverUsersTimer);
+  state.serverMonitorTimer = null;
+  state.serverUsersTimer = null;
+}
 function renderSettingsMain() {
   const convo = $("#convo");
   if (!convo || state.view !== "settings") return;
+  stopServerMonitor();
   const data = getSettingsData();
   const header = h("header", { class: "settings-head" },
     h("button", { class: "icon-btn settings-mobile-back", type: "button", title: "Back to chats", onclick: toggleSettings }, icon("back")),
@@ -986,6 +997,7 @@ function renderSettingsMain() {
   if (state.settingsSection === "profile") renderProfileSettings(content, data);
   else if (state.settingsSection === "privacy") renderPrivacySettings(content, data);
   else if (state.settingsSection === "admin" && state.user?.is_admin) renderAdminManagement(content);
+  else if (state.settingsSection === "server" && state.user?.is_admin) renderServerSettings(content);
   else renderAccountSettings(content, data);
 }
 async function syncAdminJoinRequests(notifyExisting = false) {
@@ -1070,6 +1082,242 @@ function renderAdminManagement(root) {
         controls);
     }) : [h("div", { class: "admin-request-empty" }, "No pending join requests.")]));
   }).catch((error) => list.replaceChildren(h("p", { class: "error" }, error.message)));
+}
+
+function serverSparkline() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 180 42");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Live performance history");
+  const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+  line.setAttribute("points", "0,38 180,38");
+  line.setAttribute("fill", "none");
+  line.setAttribute("stroke", "currentColor");
+  line.setAttribute("stroke-width", "2.4");
+  line.setAttribute("stroke-linecap", "round");
+  line.setAttribute("stroke-linejoin", "round");
+  svg.append(line);
+  return svg;
+}
+function updateServerSparkline(svg, values, maxValue = null) {
+  if (!svg) return;
+  const line = svg.querySelector("polyline");
+  if (!line) return;
+  const points = values.slice(-40);
+  if (!points.length) { line.setAttribute("points", "0,38 180,38"); return; }
+  const max = maxValue || Math.max(1, ...points);
+  const coords = points.map((value, index) => {
+    const x = points.length === 1 ? 180 : (index / (points.length - 1)) * 180;
+    const y = 38 - (Math.max(0, Math.min(max, value)) / max) * 34;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  line.setAttribute("points", coords.join(" "));
+}
+function setServerMetric(id, value) {
+  const node = document.getElementById(id);
+  if (node) node.textContent = value;
+}
+function setServerMeter(id, value) {
+  const node = document.getElementById(id);
+  if (node) node.style.width = `${Math.max(0, Math.min(100, Number(value) || 0))}%`;
+}
+function renderServerUserRows(tbody, users) {
+  if (!tbody) return;
+  const rows = users.map((user) => {
+    const groups = user.groups || [];
+    const groupCell = h("div", { class: "server-group-tags" },
+      ...(groups.length ? groups.slice(0, 3).map((name) => h("span", { class: "server-group-tag", title: name }, name)) : [h("span", { class: "muted" }, "No group access")]),
+      groups.length > 3 ? h("span", { class: "server-group-more" }, `+${groups.length - 3}`) : null);
+    return h("tr", {},
+      h("td", {}, h("div", { class: "server-user-name" }, h("b", {}, `@${user.username}`),
+        user.is_admin ? h("span", { class: "server-role-tag" }, "Admin") : null,
+        !user.is_active ? h("span", { class: "server-inactive-tag" }, "Inactive") : null),
+        h("small", {}, user.display_name || "")),
+      h("td", {}, h("b", {}, String(user.files_uploaded || 0)), h("small", {}, fmtSize(user.file_bytes || 0))),
+      h("td", {}, groupCell),
+      h("td", {}, h("span", { class: "server-activity " + (user.activity === "online" ? "online" : "offline") },
+        h("i"), user.activity === "online" ? "Online" : "Offline")));
+  });
+  tbody.replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: "4", class: "server-empty" }, "No user accounts found."))]));
+}
+function updateServerStorage(storage) {
+  if (!storage) return;
+  const total = Math.max(1, Number(storage.hard_limit_bytes));
+  const quota = Number(storage.limit_bytes);
+  const used = Number(storage.used_bytes);
+  const normal = Math.min(used, quota);
+  const reserve = Number(storage.reserve_used_bytes);
+  setServerMetric("server-storage-physical-label", `${fmtSize(storage.physical_used_bytes)} used of ${fmtSize(storage.physical_total_bytes)}`);
+  const track = document.querySelector(".server-storage-track");
+  const normalFill = document.getElementById("server-storage-normal");
+  const reserveFill = document.getElementById("server-storage-reserve");
+  const boundary = document.getElementById("server-storage-boundary");
+  if (track) track.style.setProperty("--server-quota-cut", `${quota / total * 100}%`);
+  if (normalFill) normalFill.style.width = `${normal / total * 100}%`;
+  if (reserveFill) {
+    reserveFill.style.left = `${quota / total * 100}%`;
+    reserveFill.style.width = `${reserve / total * 100}%`;
+  }
+  if (boundary) boundary.style.left = `${quota / total * 100}%`;
+  setServerMetric("server-storage-used", fmtSize(used));
+  setServerMetric("server-storage-limit", `${fmtSize(quota)} configured`);
+  setServerMetric("server-storage-files", `${fmtSize(storage.file_bytes)} in stored files`);
+  setServerMetric("server-storage-pending", `${storage.pending_upload_count} active uploads · ${fmtSize(storage.pending_upload_bytes)} reserved`);
+  setServerMetric("server-storage-free", `${fmtSize(storage.free_to_limit_bytes)} free in configured quota`);
+  setServerMetric("server-storage-physical", `${fmtSize(storage.physical_free_bytes)} free on host disk`);
+  setServerMetric("server-storage-detail", `${fmtSize(used)} used of ${fmtSize(quota)} configured + ${fmtSize(storage.reserve_bytes)} emergency reserve`);
+  const warning = document.getElementById("server-storage-warning");
+  if (warning) {
+    if (storage.over_limit) {
+      warning.hidden = false;
+      warning.textContent = "The configured quota and emergency reserve have both been exhausted. New uploads are blocked until the administrator frees storage.";
+    } else if (storage.warning_active) {
+      warning.hidden = false;
+      warning.textContent = `Emergency reserve in use: ${fmtSize(storage.reserve_used_bytes)} of ${fmtSize(storage.reserve_bytes)} consumed. Clean up server files or increase the configured quota. New uploads stop when the reserve is exhausted.`;
+    } else {
+      warning.hidden = true;
+      warning.textContent = "";
+    }
+  }
+  const diskValue = document.getElementById("server-physical-fill");
+  if (diskValue) diskValue.style.width = `${storage.physical_total_bytes ? (storage.physical_used_bytes / storage.physical_total_bytes) * 100 : 0}%`;
+}
+function updateServerMonitor(monitor) {
+  if (!monitor?.available) {
+    setServerMetric("server-monitor-status", monitor?.error || "System monitor unavailable");
+    return;
+  }
+  const history = state.serverHistory;
+  const cpu = Number(monitor.cpu_percent || 0);
+  const ram = Number(monitor.ram_percent || 0);
+  const gpu = monitor.gpu || {};
+  const gpuUsage = gpu.available ? Number(gpu.utilization_percent || 0) : 0;
+  const network = Number(monitor.network_rx_bytes_per_sec || 0) + Number(monitor.network_tx_bytes_per_sec || 0);
+  const processMemory = Number(monitor.process_memory_bytes || 0);
+  history.cpu.push(cpu); history.ram.push(ram); history.gpu.push(gpuUsage);
+  history.network.push(network); history.processMemory.push(processMemory);
+  for (const key of Object.keys(history)) if (history[key].length > 40) history[key].shift();
+  setServerMetric("server-monitor-status", `Live · updated ${new Date(monitor.captured_at * 1000).toLocaleTimeString()}`);
+  setServerMetric("server-cpu-value", `${cpu.toFixed(1)}%`);
+  setServerMetric("server-cpu-sub", `XACIONA process ${Number(monitor.process_cpu_percent || 0).toFixed(1)}%`);
+  setServerMeter("server-cpu-meter", cpu);
+  updateServerSparkline(document.getElementById("server-cpu-chart"), history.cpu, 100);
+  setServerMetric("server-ram-value", `${ram.toFixed(1)}%`);
+  setServerMetric("server-ram-sub", `${fmtSize(monitor.ram_used_bytes)} used of ${fmtSize(monitor.ram_total_bytes)}`);
+  setServerMeter("server-ram-meter", ram);
+  updateServerSparkline(document.getElementById("server-ram-chart"), history.ram, 100);
+  setServerMetric("server-memory-value", fmtSize(processMemory));
+  setServerMetric("server-memory-sub", `Process RAM · Swap ${fmtSize(monitor.swap_used_bytes)} of ${fmtSize(monitor.swap_total_bytes)} (${Number(monitor.swap_percent || 0).toFixed(1)}%)`);
+  updateServerSparkline(document.getElementById("server-memory-chart"), history.processMemory);
+  setServerMetric("server-gpu-value", gpu.available ? `${gpuUsage.toFixed(1)}%` : "Unavailable");
+  setServerMetric("server-gpu-sub", gpu.available ? `${gpu.name} · ${fmtSize(gpu.memory_used_bytes)} / ${fmtSize(gpu.memory_total_bytes)} VRAM` : "GPU metrics require a supported NVIDIA driver and nvidia-smi");
+  setServerMeter("server-gpu-meter", gpuUsage);
+  updateServerSparkline(document.getElementById("server-gpu-chart"), history.gpu, 100);
+  setServerMetric("server-network-rx", `${fmtSize(monitor.network_rx_bytes_per_sec || 0)}/s`);
+  setServerMetric("server-network-tx", `${fmtSize(monitor.network_tx_bytes_per_sec || 0)}/s`);
+  setServerMetric("server-network-total", `Received ${fmtSize(monitor.network_rx_total_bytes)} · Sent ${fmtSize(monitor.network_tx_total_bytes)}`);
+  updateServerSparkline(document.getElementById("server-network-chart"), history.network);
+}
+async function refreshServerDashboard(tbody, includeUsers = false) {
+  try {
+    const data = await api(includeUsers ? "/api/admin/server/dashboard" : "/api/admin/server/metrics");
+    updateServerStorage(data.storage);
+    updateServerMonitor(data.monitor);
+    if (includeUsers) {
+      const limitInput = document.getElementById("server-storage-limit-input");
+      if (limitInput && document.activeElement !== limitInput) limitInput.value = String(data.max_storage_gb);
+      renderServerUserRows(tbody, data.users || []);
+    }
+  } catch (error) {
+    setServerMetric("server-monitor-status", error.message || "Unable to read server metrics");
+  }
+}
+function renderServerSettings(root) {
+  const intro = h("div", { class: "settings-section-title server-section-title" },
+    h("h2", {}, "Server"),
+    h("p", {}, "Storage capacity, live host performance, network traffic, and account activity."));
+
+  const limitInput = h("input", {
+    id: "server-storage-limit-input", class: "server-limit-input", type: "number",
+    min: String(1), max: String(1048576), step: "1", value: "1",
+    inputmode: "numeric", placeholder: "For example, 2048",
+    "aria-label": "Maximum server storage limit in GB",
+  });
+  const saveLimit = h("button", { class: "btn primary", type: "button", onclick: async () => {
+    const requestedLimit = Number(limitInput.value);
+    if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 1048576) {
+      toast("Enter a whole-number storage limit between 1 and 1,048,576 GB.");
+      limitInput.focus();
+      return;
+    }
+    saveLimit.disabled = true;
+    try {
+      const result = await api("/api/admin/server/settings", { method: "PATCH", json: { max_storage_gb: requestedLimit } });
+      updateServerStorage(result.storage);
+      toast(`Server storage limit set to ${result.max_storage_gb} GB`);
+      await refreshServerDashboard(userBody, true);
+    } catch (error) { toast(error.message); }
+    finally { saveLimit.disabled = false; }
+  } }, "Save limit");
+  const quotaCard = h("section", { class: "server-card server-storage-card" },
+    h("div", { class: "server-card-heading" }, h("div", {}, h("h3", {}, "File storage"), h("p", {}, "The limit applies to stored files and reserved active uploads.")),
+      h("span", { class: "server-live-tag" }, "Storage")),
+    h("div", { class: "server-storage-summary" },
+      h("div", {}, h("strong", { id: "server-storage-used" }, "—"), h("span", {}, "Occupied / reserved")),
+      h("div", {}, h("strong", { id: "server-storage-limit" }, "—"), h("span", {}, "Configured limit"))),
+    h("div", { class: "server-storage-track", role: "img", "aria-label": "Occupied and free storage across the configured quota and emergency reserve" },
+      h("span", { id: "server-storage-normal", class: "server-storage-normal" }),
+      h("span", { id: "server-storage-reserve", class: "server-storage-reserve" }),
+      h("span", { id: "server-storage-boundary", class: "server-storage-boundary", "aria-hidden": "true" })),
+    h("div", { class: "server-storage-legend" },
+      h("span", {}, h("i", { class: "legend-normal" }), "Occupied"),
+      h("span", {}, h("i", { class: "legend-free" }), "Free configured capacity"),
+      h("span", {}, h("i", { class: "legend-reserve" }), "Emergency reserve usage")),
+    h("p", { id: "server-storage-detail", class: "server-storage-detail" }, "Reading storage usage…"),
+    h("div", { id: "server-storage-warning", class: "server-storage-warning", hidden: true }),
+    h("div", { class: "server-storage-facts" },
+      h("span", { id: "server-storage-files" }, "—"),
+      h("span", { id: "server-storage-pending" }, "—"),
+      h("span", { id: "server-storage-free" }, "—"),
+      h("span", { id: "server-storage-physical" }, "—")),
+    h("div", { class: "server-physical-row" },
+      h("span", {}, "Host disk usage"), h("span", { id: "server-storage-physical-label" }, "Physical storage")),
+    h("div", { class: "server-physical-track" }, h("span", { id: "server-physical-fill" })),
+    h("div", { class: "server-limit-controls" },
+      h("label", { for: "server-storage-limit-input" }, h("b", {}, "Max server storage limit (GB)"),
+        h("small", {}, "Enter any whole-number limit from 1 to 1,048,576 GB. An additional 1 GB is reserved for emergency use.")),
+      limitInput, saveLimit),
+    h("p", { class: "server-storage-note" }, "XACIONA stores uploaded file contents in the server's data/files directory and keeps file metadata in SQLite. The quota applies to XACIONA-managed files, not the host disk's total capacity."));
+
+  const cpuChart = serverSparkline(), ramChart = serverSparkline(), memoryChart = serverSparkline(), gpuChart = serverSparkline(), networkChart = serverSparkline();
+  cpuChart.id = "server-cpu-chart"; ramChart.id = "server-ram-chart"; memoryChart.id = "server-memory-chart"; gpuChart.id = "server-gpu-chart"; networkChart.id = "server-network-chart";
+  const monitorCard = h("section", { class: "server-card server-monitor-card" },
+    h("div", { class: "server-card-heading" }, h("div", {}, h("h3", {}, "Live monitor"), h("p", {}, "System and XACIONA process metrics refresh automatically.")),
+      h("span", { id: "server-monitor-status", class: "server-live-tag" }, "Connecting…")),
+    h("div", { class: "server-metric-grid" },
+      h("article", { class: "server-metric" }, h("span", {}, "CPU usage"), h("strong", { id: "server-cpu-value" }, "—"), h("small", { id: "server-cpu-sub" }, "System CPU"), h("div", { class: "server-meter" }, h("i", { id: "server-cpu-meter" })), cpuChart),
+      h("article", { class: "server-metric" }, h("span", {}, "Memory usage"), h("strong", { id: "server-ram-value" }, "—"), h("small", { id: "server-ram-sub" }, "System memory"), h("div", { class: "server-meter" }, h("i", { id: "server-ram-meter" })), ramChart),
+      h("article", { class: "server-metric" }, h("span", {}, "XACIONA memory (RSS)"), h("strong", { id: "server-memory-value" }, "—"), h("small", { id: "server-memory-sub" }, "Process RAM and swap"), memoryChart),
+      h("article", { class: "server-metric" }, h("span", {}, "GPU usage"), h("strong", { id: "server-gpu-value" }, "—"), h("small", { id: "server-gpu-sub" }, "Hardware metrics"), h("div", { class: "server-meter" }, h("i", { id: "server-gpu-meter" })), gpuChart)),
+    h("div", { class: "server-network-panel" },
+      h("div", { class: "server-network-copy" }, h("b", {}, "Host network traffic"),
+        h("span", { id: "server-network-total" }, "All host network interfaces · Waiting for network counters"),
+        h("div", { class: "server-network-rates" }, h("span", {}, "↓ Download ", h("b", { id: "server-network-rx" }, "—")), h("span", {}, "↑ Upload ", h("b", { id: "server-network-tx" }, "—")))),
+      networkChart));
+
+  const userBody = h("tbody", {}, h("tr", {}, h("td", { colspan: "4", class: "server-empty" }, "Loading users…")));
+  const usersCard = h("section", { class: "server-card server-users-card" },
+    h("div", { class: "server-card-heading" }, h("div", {}, h("h3", {}, "Users"), h("p", {}, "Uploaded files, group access, and current connection activity.")),
+      h("span", { class: "server-live-tag" }, "Admin only")),
+    h("div", { class: "server-table-wrap" }, h("table", { class: "server-users-table" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Username"), h("th", {}, "Files uploaded"), h("th", {}, "Groups"), h("th", {}, "Activity"))), userBody)));
+
+  root.append(intro, quotaCard, monitorCard, usersCard);
+  state.serverHistory = { cpu: [], ram: [], gpu: [], network: [], processMemory: [] };
+  refreshServerDashboard(userBody, true);
+  state.serverMonitorTimer = setInterval(() => refreshServerDashboard(userBody, false), 2000);
+  state.serverUsersTimer = setInterval(() => refreshServerDashboard(userBody, true), 12000);
 }
 
 function renderProfileSettings(root, data) {

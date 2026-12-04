@@ -143,6 +143,12 @@ CREATE TABLE IF NOT EXISTS uploads (
   received INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS server_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
 """
 
 
@@ -242,5 +248,11 @@ def init_db() -> None:
     if "default_disappearing_seconds" not in columns:
         conn.execute("ALTER TABLE user_settings ADD COLUMN default_disappearing_seconds INTEGER NOT NULL DEFAULT 0")
     conn.execute("INSERT OR IGNORE INTO user_settings (user_id) SELECT id FROM users")
+    # Default to a 1 GiB configured storage quota. The separate emergency
+    # reserve is fixed at 1 GiB and is not part of this selectable limit.
+    conn.execute(
+        "INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by_user_id) "
+        "VALUES ('storage_limit_gb', '1', CAST(strftime('%s','now') AS INTEGER), NULL)"
+    )
     conn.commit()
     conn.close()

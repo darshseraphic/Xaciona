@@ -70,7 +70,13 @@ The attachment picker item labelled **Drive** currently opens the browser's loca
 - Light, dark, and system theme modes.
 - Responsive, full-screen interface for desktop and mobile browsers.
 - A single-row message composer with the attachment button, text field, and send button; the reply preview sits above that row.
-- Centered settings pages for Profile, Privacy, Account, and Admin Management, including centered profile labels and blocked-contact empty states.
+- Centered settings pages for Profile, Privacy, Account, Admin Management, and the administrator-only Server dashboard.
+- The Server dashboard reports XACIONA-managed file storage, active upload reservations, physical host-disk free space, live CPU and RAM use, XACIONA process memory, swap, host network throughput, and supported GPU metrics. CPU, RAM, process-memory, GPU, and network history are drawn as live-updating sparklines.
+- Administrators can type a whole-number managed file-storage quota from 1 GB through 1,048,576 GB (1 PiB). A separate 1 GB emergency reserve is available above the configured quota; the dashboard raises a warning immediately when that reserve is used and blocks new uploads once the combined configured quota and reserve are exhausted.
+- The quota applies to file blobs stored under `data/files` plus the sizes reserved by active uploads. SQLite stores file metadata, not the uploaded file contents. A separate host-disk check prevents an upload from consuming the final 256 MiB of physical free disk space.
+- Uploads are transferred in 8 MiB chunks, with at most three active uploads per user and twenty across the server. The server streams and enforces the chunk-size limit even when a client omits or falsifies `Content-Length`. Abandoned uploads are cleaned up after 24 hours.
+- An administrator-only Users table shows each account's count of currently stored uploads and their total bytes, group and direct-message access, and live online/offline WebSocket connection status. Group names are listed once even when a group has several members.
+- GPU telemetry is read from `nvidia-smi` and is therefore available only when a supported NVIDIA driver and utility are installed. On other hardware, the dashboard explicitly shows GPU metrics as unavailable rather than reporting fabricated values. Network throughput is host-wide across the machine's network interfaces, not isolated to XACIONA's socket traffic.
 - Animated in-app dialogs for confirmations, emoji selection, image galleries, and message actions.
 - Rounded, squircle-style interface components and XACIONA branding.
 - Browser-installable web app manifest and locally served branding assets.
@@ -238,7 +244,11 @@ Consecutive image messages from the same sender are combined into a gallery when
 
 ### File upload behavior
 
-Files are transferred in 8 MiB chunks. The server records upload progress so a client can resume a transfer after a connection interruption. Temporary uploads older than seven days are cleaned up on server startup. The default configured maximum size for one file is 1024 GiB; this is a configured ceiling, not a performance guarantee. Actual transfer limits also depend on available disk space, filesystem limits, browser behavior, network throughput, and deployment resources.
+Files are transferred in chunks of up to 8 MiB. The server streams each request body and enforces the chunk bound even when a client omits or falsifies the Content-Length header. The server records upload progress so a client can resume a transfer after a connection interruption. A user can have at most three unfinished uploads, the server enforces a global cap of 20 unfinished uploads, and no more than eight chunk request bodies are read concurrently. Abandoned uploads are removed after 24 hours by the hourly maintenance task, or during server startup.
+
+The administrator sets the managed storage quota in **Settings → Server** by entering a whole number from 1 to 1,048,576 GB. Values are stored in binary GiB-sized units (1 GB in the interface is 1,024³ bytes). This supports enterprise-scale quotas such as 2,048 GB and provides a maximum configured quota of 1 PiB. XACIONA permits a separate fixed 1 GiB emergency reserve above the selected quota. When occupied storage and active upload reservations exceed the selected quota, the dashboard warns administrators that the reserve is being consumed. New uploads are rejected once the configured quota plus the reserve is exhausted. The server also checks physical disk space and keeps a 256 MiB free-space safety margin. A single file cannot exceed the absolute 16 GiB application ceiling, even when the aggregate server quota is larger, and the active server quota may impose a lower effective maximum.
+
+The storage bar includes stored file sizes and the full sizes reserved by unfinished uploads. XACIONA stores file contents in `data/files/` and in-progress upload content in `data/uploads_tmp/`; SQLite stores the file metadata and upload reservations. The configured quota is an application-managed file-storage limit, not a reservation of the host disk's entire capacity. The dashboard separately displays host disk capacity and free space.
 
 ## Groups, roles, and administration
 
@@ -255,6 +265,14 @@ XACIONA has a server-wide administrator role and three group membership roles.
 | Pin or unpin messages | In groups they can manage | In their group | No | No |
 
 Server administrators can use **People** to add accounts, reset passwords, grant or remove server-admin status, deactivate or reactivate accounts, and inspect group membership counts. The **Admin Management** settings page is for approving or rejecting pending join requests.
+
+The administrator-only **Server** settings section contains three operational views:
+
+- **File storage:** occupied file bytes, active upload reservations, configured quota, the additional 1 GiB emergency reserve, and actual free space on the host disk. The administrator can enter a configured quota from 1 GB to 1,048,576 GB (1 PiB) in the Server settings text field. A warning appears while the emergency reserve is in use. Lowering the quota does not delete existing content, but it may block new uploads until usage returns below the new quota plus reserve.
+- **Live monitor:** host CPU and RAM use, XACIONA process CPU and resident memory, swap use, and inbound/outbound network throughput with live trend lines. NVIDIA GPU utilization and VRAM are shown when `nvidia-smi` and a supported NVIDIA driver are installed. If those tools are not available, GPU metrics are explicitly marked unavailable; other metrics continue to work.
+- **Users:** account username, number and total size of uploaded files, accessible groups and direct conversations, and online/offline status. Online status indicates an active XACIONA WebSocket connection, not merely an unexpired login session.
+
+Only a signed-in global administrator can read the dashboard or change its storage quota. Both endpoints enforce this permission on the server.
 
 A server administrator does not automatically become a member of every private group. Group membership is required to read that group's messages and files.
 
@@ -403,7 +421,9 @@ Use full-disk encryption such as BitLocker, FileVault, or LUKS on the server com
 
 - XACIONA runs as one application server process and uses SQLite for persistent storage.
 - Login lockout counters are in memory and are reset by a server restart.
-- The upload limit is configurable, but large-file performance depends on the server's disk, memory, browser, and network resources. Test the intended file sizes and user load before relying on the service for production workloads.
+- Uploads have an 8 MiB enforced request-chunk cap, up to three unfinished uploads per user, a global unfinished-upload cap, a 24-hour stale-upload cleanup period, a disk free-space safety margin, and a quota reservation check. These limits reduce accidental or abusive resource exhaustion but are not a substitute for operating-system quotas, a reverse-proxy request limit, firewall controls, backups, and monitoring.
+- The live monitor uses `psutil` for host and process metrics. GPU telemetry currently supports NVIDIA systems exposing `nvidia-smi`; GPU metrics are unavailable on unsupported hardware or when the NVIDIA utility is not installed.
+- Large-file performance depends on the server's disk, memory, browser, and network resources. Test the intended file sizes and user load before relying on the service for production workloads.
 - The server process must remain running for users to connect and exchange live messages.
 
 ## Configuration and persistent data
@@ -413,7 +433,7 @@ Configuration is read from environment variables in `app/config.py`.
 | Variable | Default | Description |
 |---|---|---|
 | `XACIONA_DATA` | `./data` | Root directory for the SQLite database, uploaded files, temporary uploads, certificates, and TOTP key. The legacy `OFFICECHAT_DATA` variable is accepted when `XACIONA_DATA` is not set. |
-| `XACIONA_MAX_FILE_GB` | `1024` | Maximum configured size of one uploaded file, in GiB. The legacy `OFFICECHAT_MAX_FILE_GB` variable is accepted when the current variable is not set. |
+| `XACIONA_MAX_FILE_GB` | Not used | The old environment-based single-file limit has been replaced by the administrator-managed Server storage quota. The absolute application ceiling for one file is 16 GiB, subject to the current managed quota and remaining emergency reserve. |
 
 The default data directory contains:
 
@@ -421,7 +441,7 @@ The default data directory contains:
 |---|---|
 | `data/officechat.db` | SQLite database containing users, credentials hashes, groups, membership, message metadata, settings, reactions, stars, reports, sessions, and upload records. |
 | `data/files/` | Uploaded file contents. File metadata is stored in the database. |
-| `data/uploads_tmp/` | In-progress and temporary upload content. Stale upload records and temporary content are cleaned up after seven days. |
+| `data/uploads_tmp/` | In-progress and temporary upload content. Abandoned upload records and temporary content are cleaned up after 24 hours by hourly maintenance or during startup. |
 | `data/totp.key` | Server-local Fernet key used to encrypt authenticator secrets. Keep this file private and include it in protected backups. |
 | `data/cert.pem` and `data/key.pem` | Default self-signed HTTPS certificate and private key, generated when starting with `--https` and no custom certificate. |
 
@@ -482,20 +502,20 @@ Xaciona/
 |---|---|
 | `README.md` | Project overview, feature guide, installation, account workflows, security notes, configuration, and maintenance documentation. |
 | `.gitignore` | Excludes the runtime `data/` directory, Python virtual environments, bytecode caches, and pytest caches from source control. |
-| `requirements.txt` | Runtime Python dependencies: FastAPI, Uvicorn, WebSocket support, Argon2, cryptography, optional local network discovery, and QR-code generation. |
+| `requirements.txt` | Runtime Python dependencies: FastAPI, Uvicorn, WebSocket support, Argon2, cryptography, optional local network discovery, QR-code generation, and `psutil` for live server monitoring. |
 | `requirements-dev.txt` | Includes runtime requirements plus HTTPX and pytest for development and automated tests. |
 | `run.py` | Command-line entry point. Initializes the database, prompts for the first administrator when needed, repairs the `qrcode` dependency if it is missing, configures HTTP/HTTPS, prints connection addresses, and starts Uvicorn. |
 | `make_cert.py` | Generates a self-signed HTTPS certificate with localhost, hostname, and detected LAN IP subject alternative names. Also detects the LAN IP address used by the launcher. |
 | `start.bat` | Windows launcher. Creates `.venv` when missing, installs or updates dependencies on each run, and starts XACIONA with HTTPS. |
 | `start.sh` | Linux/macOS launcher. Creates `.venv` when missing, installs or updates dependencies, and starts XACIONA with HTTPS. |
 | `app/__init__.py` | Marks `app` as a Python package. |
-| `app/config.py` | Reads environment variables and defines data paths, upload limits, chunk size, session duration, message length, and minimum password length. |
-| `app/db.py` | Defines the SQLite schema, connection context manager, data-directory initialization, and forward-only migrations for attachment attribution, whole-message soft deletion, deletion actor snapshots, and per-user hidden-message records. |
+| `app/config.py` | Reads environment variables and defines data paths, 8 MiB upload chunk limits, 16 GiB absolute per-file ceiling, configurable storage quota range, 1 GiB emergency reserve, active upload limits, free-disk safety margin, stale-upload retention, session duration, message length, and minimum password length. |
+| `app/db.py` | Defines the SQLite schema, connection context manager, data-directory initialization, and forward-only migrations, including persisted server storage settings and message attachment/deletion metadata. |
 | `app/security.py` | Password hashing and verification with Argon2, cryptographically secure session-token generation, and token hashing before storage. |
 | `app/hub.py` | Tracks authenticated WebSocket connections, broadcasts live messages and user-state events, filters online presence per recipient, and closes sessions when accounts are revoked or deactivated. |
-| `app/main.py` | FastAPI application. Implements authentication, sessions, TOTP, signup and approval, profile and privacy settings, blocking, account management, user and group administration, roles, direct messages, message history, reactions, pins, stars, reports, sender and administrator message deletion, attachment deletion, uploads, downloads, expiry cleanup, WebSocket messaging, security middleware, and static-file delivery. |
+| `app/main.py` | FastAPI application. Implements authentication, sessions, TOTP, signup and approval, profile and privacy settings, blocking, account management, user and group administration, roles, direct messages, message history, reactions, pins, stars, reports, sender and administrator message deletion, attachment deletion, quota-reserved and bounded chunked uploads, downloads, expiry cleanup, administrator server storage and metrics APIs, WebSocket messaging, security middleware, and static-file delivery. |
 | `app/static/index.html` | HTML shell for the single-page application. Loads the theme initializer, web-app manifest, stylesheet, emoji data, and main JavaScript bundle. Also defines asset cache-version query strings. |
-| `app/static/app.js` | Client-side application logic: sign-in and registration screens, layout rendering, navigation, chat and group controls, settings views, message composer, WebSocket handling, galleries, attachment uploads, message menus, reactions, emoji picker, replies, forwarding, starring, pinning, reporting, sender-only and administrator message deletion, deletion tombstones, downloads, account dialogs, and admin interfaces. |
+| `app/static/app.js` | Client-side application logic: sign-in and registration screens, layout rendering, navigation, chat and group controls, settings views, administrator Server dashboard with live storage, performance charts and Users table, message composer, WebSocket handling, galleries, attachment uploads, message menus, reactions, emoji picker, replies, forwarding, starring, pinning, reporting, sender-only and administrator message deletion, deletion tombstones, downloads, account dialogs, and admin interfaces. |
 | `app/static/style.css` | Visual system and responsive layout: monochrome themes, typography, controls, dialogs, chat bubbles, gallery layout, message interaction menus, composer alignment, settings centering, mobile behavior, and animation. |
 | `app/static/theme-init.js` | Applies the saved light, dark, or system theme before the main stylesheet is painted to reduce theme flicker. |
 | `app/static/emoji-data.js` | Locally bundled emoji catalogue and searchable emoji names used by the reaction picker. |
@@ -514,7 +534,7 @@ The API is implemented in `app/main.py`. It requires a valid session for protect
 | `/api/signup`, `/api/join-request/*` | Submit, inspect, and resubmit account join requests. |
 | `/api/login`, `/api/login/2fa`, `/api/logout`, `/api/me` | Authentication, second-factor challenge, sign-out, and current-user profile. |
 | `/api/me/profile`, `/api/me/privacy`, `/api/me/blocked*`, `/api/me/password`, `/api/me/delete`, `/api/me/deactivate`, `/api/me/totp/*` | User profile, privacy, block list, password, account lifecycle, and TOTP management. |
-| `/api/admin/*` | Join-request decisions, account management, and group administration. |
+| `/api/admin/*` | Join-request decisions, account management, group administration, server storage dashboard, live metrics, user activity overview, and storage quota changes. |
 | `/api/users`, `/api/groups`, `/api/dm`, `/api/groups/{id}/members/*` | User directory, group and direct-message discovery, and group membership. |
 | `/api/groups/{id}/messages` | Authorized conversation history with pagination. |
 | `/api/messages/{id}`, `/api/messages/{id}/reactions`, `/pin`, `/star`, `/report`, `/attachment`, `/download` | Local or global message deletion, reactions, pin, star, moderation report, attachment removal, and download operations. |
@@ -532,7 +552,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The current test module contains coverage for the major authentication, authorization, account, messaging, file-transfer, and moderation behaviors, including attachment attribution, externally missing blobs, authorization for own-message and administrator deletion, rejection of non-admin deletion attempts, deletion actor attribution, report labels, and migration of legacy attachment-attribution records. Tests use a temporary test database and should not be run against a live production data directory.
+The current test module contains coverage for the major authentication, authorization, account, messaging, file-transfer, moderation, and server administration behaviors, including attachment attribution, externally missing blobs, message deletion permissions, report labels, storage quota settings and emergency-reserve warnings, administrator-only dashboard access, user/group visibility, and upload chunk-size enforcement. Tests use a temporary test database and should not be run against a live production data directory.
 
 ## Known limitations
 

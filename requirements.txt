@@ -5,3 +5,4 @@ argon2-cffi>=23.1
 cryptography>=42      # only used to generate the optional self-signed HTTPS certificate
 zeroconf>=0.131       # optional: lets people open http(s)://xaciona.local
 qrcode>=7.4          # required for authenticator-app TOTP QR codes
+psutil>=5.9.8,<8       # server CPU, memory, disk, and network monitoring
