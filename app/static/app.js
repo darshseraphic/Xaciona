@@ -76,7 +76,7 @@ const state = {
   blockDrawerOpen: false,
   adminRequests: [], joinNotificationQueue: [], joinNoticeTimer: null, joinNoticeActive: false,
   seenJoinRequestIds: new Set(),
-  serverMonitorTimer: null, serverUsersTimer: null,
+  serverMonitorTimer: null, serverUsersTimer: null, adminAccountsTimer: null,
   serverHistory: { cpu: [], ram: [], gpu: [], network: [] },
   replyTo: null, replyPreviewElement: null, contextMenu: null, contextMenuDismissListener: null, touchMenuTimer: null,
 };
@@ -980,8 +980,10 @@ async function savePrivacy(patch) {
 function stopServerMonitor() {
   if (state.serverMonitorTimer) clearInterval(state.serverMonitorTimer);
   if (state.serverUsersTimer) clearInterval(state.serverUsersTimer);
+  if (state.adminAccountsTimer) clearInterval(state.adminAccountsTimer);
   state.serverMonitorTimer = null;
   state.serverUsersTimer = null;
+  state.adminAccountsTimer = null;
 }
 function renderSettingsMain() {
   const convo = $("#convo");
@@ -1054,10 +1056,53 @@ async function decideJoinRequest(requestId, decision, pill = null) {
   }
 }
 
+function confirmAdminAccountDeletion(account, refreshAccounts) {
+  dialog("Permanently delete account", (body, close) => {
+    const requiredText = `DELETE @${account.username}`;
+    const warning = h("div", { class: "admin-delete-warning" },
+      h("b", {}, `You are about to permanently delete @${account.username}.`),
+      h("p", {}, "This removes the account, profile, active sessions, pending uploads, uploaded files, and messages, reactions, stars and reports created by this account."),
+      h("p", {}, "All direct-message conversations involving this account will be deleted for both participants, including the other participant's messages in those conversations."),
+      h("p", {}, "Shared group conversations will remain for their other members. Messages authored by this account will be removed, and media uploaded by this account will be removed even when referenced by another member's message."),
+      h("p", { class: "admin-delete-warning-final" }, "This operation cannot be undone."));
+    const phrase = h("input", { type: "text", required: true, autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: requiredText });
+    const password = h("input", { type: "password", required: true, autocomplete: "current-password" });
+    const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", placeholder: "6-digit authenticator code" });
+    const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+    const submit = h("button", { class: "btn danger-btn", type: "submit", disabled: true }, "Permanently delete account");
+    const validate = () => {
+      const codeValid = !state.user?.two_factor_enabled || /^\d{6}$/.test(code.value.trim());
+      submit.disabled = phrase.value !== requiredText || !password.value || !codeValid;
+    };
+    phrase.addEventListener("input", validate);
+    password.addEventListener("input", validate);
+    if (state.user?.two_factor_enabled) code.addEventListener("input", validate);
+    const form = h("form", { onsubmit: async (event) => {
+      event.preventDefault(); error.textContent = ""; submit.disabled = true;
+      try {
+        const payload = { confirmation: phrase.value, password: password.value };
+        if (state.user?.two_factor_enabled) payload.code = code.value.trim();
+        const result = await api(`/api/admin/accounts/${account.id}`, { method: "DELETE", json: payload });
+        close();
+        toast(`@${result.username} was permanently deleted. Removed ${result.files_deleted} files, ${result.messages_deleted} messages and ${result.direct_conversations_deleted} direct conversations.`);
+        await refreshAccounts();
+      } catch (ex) { error.textContent = ex.message; validate(); }
+    } }, warning,
+      h("label", { class: "field" }, h("span", {}, `Type ${requiredText} to confirm`), phrase),
+      h("label", { class: "field" }, h("span", {}, "Confirm your administrator password"), password),
+      state.user?.two_factor_enabled && h("label", { class: "field" }, h("span", {}, "Current authenticator code"), code),
+      error,
+      h("div", { class: "dlg-actions" },
+        h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit));
+    body.append(form);
+    phrase.focus();
+  });
+}
+
 function renderAdminManagement(root) {
   const title = h("div", { class: "settings-section-title" },
     h("h2", {}, "Admin Management"),
-    h("p", {}, "Review requests from people who want to join this XACIONA server."));
+    h("p", {}, "Review join requests and manage accounts on this XACIONA server."));
   const list = h("div", { class: "admin-request-list" }, h("p", { class: "muted" }, "Loading requests…"));
   const refresh = h("button", { class: "btn small", type: "button", onclick: async () => {
     refresh.disabled = true;
@@ -1082,6 +1127,62 @@ function renderAdminManagement(root) {
         controls);
     }) : [h("div", { class: "admin-request-empty" }, "No pending join requests.")]));
   }).catch((error) => list.replaceChildren(h("p", { class: "error" }, error.message)));
+
+  const accountCount = h("span", { class: "muted admin-account-count" }, "Loading accounts…");
+  const accountList = h("div", { class: "admin-account-list" }, h("p", { class: "muted" }, "Loading accounts…"));
+  const refreshAccountsButton = h("button", { class: "btn small", type: "button" }, "Refresh");
+  const accountsSection = h("section", { class: "admin-accounts-section" },
+    h("div", { class: "settings-section-title admin-accounts-heading" },
+      h("h3", {}, "Manage Accounts"),
+      h("p", {}, "View every account registered on this server and permanently remove an account with its server-stored data.")),
+    h("div", { class: "admin-request-toolbar admin-accounts-toolbar" }, accountCount, refreshAccountsButton),
+    accountList);
+  root.append(accountsSection);
+
+  const refreshAccounts = async () => {
+    if (!accountList.isConnected || refreshAccountsButton.disabled) return;
+    refreshAccountsButton.disabled = true;
+    accountList.replaceChildren(h("p", { class: "muted" }, "Loading accounts…"));
+    try {
+      const accounts = await api("/api/admin/accounts");
+      accountCount.textContent = `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`;
+      const cards = accounts.map((account) => {
+        const role = account.is_admin ? h("span", { class: "tag" }, "Administrator") : h("span", { class: "tag" }, "Member");
+        const active = h("span", { class: "admin-account-status " + (account.activity === "online" ? "online" : "offline") },
+          account.activity === "online" ? "Online" : "Offline");
+        const deactivated = account.is_active ? null : h("span", { class: "tag warn" }, "Deactivated");
+        const groupText = account.groups?.length ? account.groups.join(" · ") : "No group access";
+        const action = account.id === state.user?.id
+          ? h("span", { class: "admin-account-current" }, "Current account")
+          : h("button", { class: "btn small danger-btn", type: "button", onclick: () => confirmAdminAccountDeletion(account, refreshAccounts) }, "Delete account");
+        return h("article", { class: "admin-account-card" },
+          h("div", { class: "admin-account-top" },
+            h("div", { class: "admin-account-identity" },
+              h("b", {}, account.display_name || account.username),
+              h("span", {}, "@" + account.username),
+              h("div", { class: "admin-account-tags" }, role, active, deactivated)),
+            action),
+          h("div", { class: "admin-account-stats" },
+            h("span", {}, `Created ${formatSessionDate(account.created_at)}`),
+            h("span", {}, `${account.files_uploaded} files · ${fmtSize(account.file_bytes)}`),
+            h("span", {}, `${account.messages_authored} messages`),
+            h("span", {}, `${account.groups?.length || 0} groups / chats`)),
+          h("div", { class: "admin-account-groups" },
+            h("b", {}, "Group access"), h("span", {}, groupText)));
+      });
+      accountList.replaceChildren(...(cards.length ? cards : [h("div", { class: "admin-request-empty" }, "No accounts have been created yet.")]));
+    } catch (error) {
+      accountCount.textContent = "Accounts unavailable";
+      accountList.replaceChildren(h("p", { class: "error" }, error.message));
+    } finally { refreshAccountsButton.disabled = false; }
+  };
+  refreshAccountsButton.addEventListener("click", refreshAccounts);
+  refreshAccounts();
+  state.adminAccountsTimer = setInterval(() => {
+    if (state.view === "settings" && state.settingsSection === "admin" && accountList.isConnected) {
+      refreshAccounts();
+    }
+  }, 12000);
 }
 
 function serverSparkline() {
@@ -1473,6 +1574,92 @@ function renderBlockedSettings(root, data) {
     h("div", { class: "blocked-list" }, h("h3", {}, `Blocked (${blocked.length})`), ...(rows.length ? rows : [h("p", { class: "muted" }, "No blocked contacts.")])));
 }
 
+function formatSessionDate(value) {
+  if (!value) return "Unknown";
+  try { return new Date(Number(value) * 1000).toLocaleString(); }
+  catch { return "Unknown"; }
+}
+
+async function loadActiveSessions(listRoot, countNode, revokeOthersButton) {
+  if (!listRoot?.isConnected) return;
+  listRoot.replaceChildren(h("p", { class: "muted session-empty" }, "Loading active sessions…"));
+  if (revokeOthersButton) revokeOthersButton.disabled = true;
+  try {
+    const sessions = await api("/api/me/sessions");
+    if (!listRoot.isConnected) return;
+    if (countNode) countNode.textContent = `${sessions.length} active ${sessions.length === 1 ? "session" : "sessions"}`;
+    const otherCount = sessions.filter((item) => !item.is_current).length;
+    if (revokeOthersButton) revokeOthersButton.disabled = otherCount === 0;
+    if (!sessions.length) {
+      listRoot.replaceChildren(h("p", { class: "muted session-empty" }, "No active sessions found."));
+      return;
+    }
+    listRoot.replaceChildren(...sessions.map((item) => {
+      const details = h("div", { class: "session-details" },
+        h("span", {}, `IP address: ${item.ip_address || "Unavailable"}`),
+        h("span", {}, `Signed in: ${formatSessionDate(item.created_at)}`),
+        h("span", {}, `Last active: ${formatSessionDate(item.last_seen_at)}`),
+        h("span", {}, `Expires: ${formatSessionDate(item.expires_at)}`));
+      const action = item.is_current
+        ? h("span", { class: "session-current-badge" }, "Current device")
+        : h("button", { class: "btn small danger", type: "button", onclick: () => confirmRevokeSession(item, () => loadActiveSessions(listRoot, countNode, revokeOthersButton)) }, "Sign out");
+      return h("article", { class: "session-card" },
+        h("div", { class: "session-card-head" },
+          h("div", {}, h("b", {}, item.device || "Unknown device"),
+            h("small", {}, item.is_current ? "This browser is using your current session." : "A browser or device signed in to your account.")),
+          action),
+        details);
+    }));
+  } catch (error) {
+    if (listRoot.isConnected) listRoot.replaceChildren(h("p", { class: "error session-empty" }, error.message));
+  }
+}
+
+function confirmRevokeSession(session, refresh) {
+  dialog("Sign out device", (body, close) => {
+    const error = h("p", { class: "error", role: "alert" });
+    const submit = h("button", { class: "btn danger-btn", type: "button", onclick: async () => {
+      submit.disabled = true; error.textContent = "";
+      try {
+        const result = await api(`/api/me/sessions/${encodeURIComponent(session.session_id)}`, { method: "DELETE" });
+        close();
+        if (result.is_current) await signedOut();
+        else { toast("That device has been signed out."); refresh(); }
+      } catch (ex) { error.textContent = ex.message; submit.disabled = false; }
+    } }, "Sign out");
+    body.append(h("p", {}, `Sign out ${session.device || "this device"}? It will lose access to XACIONA and will need to sign in again.`),
+      error, h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit));
+  });
+}
+
+function openRevokeOtherSessions(refresh) {
+  dialog("Sign out other devices", (body, close) => {
+    const password = h("input", { type: "password", autocomplete: "current-password", required: true });
+    const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6" });
+    const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+    const submit = h("button", { class: "btn danger-btn", type: "submit" }, "Sign out other devices");
+    const fields = [h("label", { class: "field" }, h("span", {}, "Confirm your password"), password)];
+    if (state.user?.two_factor_enabled) {
+      code.required = true;
+      fields.push(h("label", { class: "field" }, h("span", {}, "Current authenticator code"), code));
+    }
+    body.append(h("p", {}, "Every other signed-in browser and device will be disconnected. This device will remain signed in."),
+      h("form", { onsubmit: async (event) => {
+        event.preventDefault(); error.textContent = ""; submit.disabled = true;
+        try {
+          const payload = { password: password.value };
+          if (state.user?.two_factor_enabled) payload.code = code.value.trim();
+          const result = await api("/api/me/sessions/revoke-others", { method: "POST", json: payload });
+          close();
+          toast(`${result.revoked_count} other ${result.revoked_count === 1 ? "session was" : "sessions were"} signed out.`);
+          refresh();
+        } catch (ex) { error.textContent = ex.message; submit.disabled = false; }
+      } }, ...fields, error, h("div", { class: "dlg-actions" },
+        h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit)));
+    password.focus();
+  });
+}
+
 function renderAccountSettings(root) {
   const sectionTitle = h("div", { class: "settings-section-title" },
     h("h2", {}, "Account"), h("p", {}, "Manage your password and account status."));
@@ -1485,6 +1672,18 @@ function renderAccountSettings(root) {
   const logoutRow = h("div", { class: "account-setting-row" },
     h("div", {}, h("b", {}, "Log out"), h("small", {}, "Sign out of this device.")),
     h("button", { class: "btn", type: "button", onclick: logoutCurrentUser }, "Log out"));
+
+  const sessionsCount = h("span", { class: "muted session-count" }, "Loading sessions…");
+  const sessionList = h("div", { class: "session-list" });
+  const revokeOthersButton = h("button", { class: "btn danger", type: "button", onclick: () => openRevokeOtherSessions(() => loadActiveSessions(sessionList, sessionsCount, revokeOthersButton)) }, "Sign out all other devices");
+  const refreshSessionsButton = h("button", { class: "btn small", type: "button", onclick: () => loadActiveSessions(sessionList, sessionsCount, revokeOthersButton) }, "Refresh");
+  const sessionsPanel = h("section", { class: "account-sessions-panel" },
+    h("div", { class: "sessions-panel-head" },
+      h("div", {}, h("h3", {}, "Active Sessions"), h("p", {}, "Review the browsers and devices signed in to your account."), sessionsCount),
+      refreshSessionsButton),
+    sessionList,
+    h("div", { class: "sessions-panel-actions" }, revokeOthersButton),
+    h("p", { class: "session-security-note" }, "Session identifiers and authentication tokens are never displayed. IP addresses are informational and may show your server's network address when using a proxy."));
 
   const period = h("select", { "aria-label": "Deactivation period" },
     h("option", { value: "7_days" }, "7 days"),
@@ -1536,7 +1735,8 @@ function renderAccountSettings(root) {
     h("div", {}, h("b", {}, "Delete account"), h("small", {}, "Permanently remove your access and personal profile information.")),
     h("button", { class: "btn danger-btn", type: "button", onclick: openDeleteAccount }, "Delete account"));
 
-  root.append(sectionTitle, h("div", { class: "account-settings-list" }, twoFactorRow, passwordRow, logoutRow, deactivateCard, deleteRow));
+  root.append(sectionTitle, h("div", { class: "account-settings-list" }, twoFactorRow, passwordRow, logoutRow, sessionsPanel, deactivateCard, deleteRow));
+  loadActiveSessions(sessionList, sessionsCount, revokeOthersButton);
 }
 
 async function selectGroup(id, { openPane = true } = {}) {
@@ -2493,7 +2693,7 @@ function openPassword() {
     body.append(h("form", { onsubmit: async (e) => {
       e.preventDefault(); err.textContent = "";
       if (nw.value !== again.value) { err.textContent = "The new passwords don't match."; return; }
-      try { await api("/api/me/password", { method: "POST", json: { old_password: old.value, new_password: nw.value } }); close(); toast("Password changed. Other devices were signed out."); }
+      try { await api("/api/me/password", { method: "POST", json: { old_password: old.value, new_password: nw.value } }); close(); state.ws?.close(1000, "Session credentials refreshed"); toast("Password changed. Other devices were signed out."); }
       catch (ex) { err.textContent = ex.message; }
     } },
     h("label", { class: "field" }, h("span", {}, "Current password"), old),

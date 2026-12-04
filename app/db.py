@@ -1,4 +1,5 @@
 import sqlite3
+import secrets
 from contextlib import contextmanager
 
 from .config import DATA_DIR, DB_PATH, FILES_DIR, TMP_DIR
@@ -49,7 +50,11 @@ CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  session_id TEXT,
+  last_seen_at INTEGER NOT NULL DEFAULT 0,
+  user_agent TEXT NOT NULL DEFAULT '',
+  ip_address TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS groups (
   id INTEGER PRIMARY KEY,
@@ -247,6 +252,27 @@ def init_db() -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(user_settings)").fetchall()}
     if "default_disappearing_seconds" not in columns:
         conn.execute("ALTER TABLE user_settings ADD COLUMN default_disappearing_seconds INTEGER NOT NULL DEFAULT 0")
+    # Session metadata migration. Existing authentication token hashes and expiry
+    # timestamps are preserved; only an opaque management ID and descriptive
+    # metadata columns are added.
+    session_columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+    session_migrations = {
+        "session_id": "TEXT",
+        "last_seen_at": "INTEGER NOT NULL DEFAULT 0",
+        "user_agent": "TEXT NOT NULL DEFAULT ''",
+        "ip_address": "TEXT NOT NULL DEFAULT ''",
+    }
+    for column, declaration in session_migrations.items():
+        if column not in session_columns:
+            conn.execute(f"ALTER TABLE sessions ADD COLUMN {column} {declaration}")
+    for row in conn.execute("SELECT token_hash,created_at FROM sessions WHERE session_id IS NULL OR session_id='' ").fetchall():
+        conn.execute("UPDATE sessions SET session_id=?, last_seen_at=CASE WHEN last_seen_at=0 THEN created_at ELSE last_seen_at END WHERE token_hash=?",
+                     (secrets.token_urlsafe(24), row["token_hash"]))
+    conn.execute("UPDATE sessions SET last_seen_at=created_at WHERE last_seen_at=0")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_session_id ON sessions(session_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user_expiry ON sessions(user_id, expires_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at)")
+
     conn.execute("INSERT OR IGNORE INTO user_settings (user_id) SELECT id FROM users")
     # Default to a 1 GiB configured storage quota. The separate emergency
     # reserve is fixed at 1 GiB and is not part of this selectable limit.

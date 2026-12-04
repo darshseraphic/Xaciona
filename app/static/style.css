@@ -883,7 +883,7 @@ dialog.message-dialog {
 .settings-nav-spacer { flex: 1; min-height: 30px; }
 .settings-nav-back { min-height: 42px; margin-bottom: 12px; font-size: 11px; }
 .settings-head {
-  min-height: 88px; flex: none; display: flex; align-items: center; gap: 13px; padding: 18px 34px;
+  min-height: 92px; flex: none; display: flex; align-items: center; gap: 13px; padding: 18px 34px;
   border-bottom: 1px solid var(--rule); background: var(--bg);
 }
 .settings-head h1 { margin: 0; color: var(--ink); font-size: 21px; font-weight: 740; letter-spacing: -.035em; }
@@ -1633,4 +1633,121 @@ input[type=date] { min-height: 42px; width: 100%; padding: 10px 12px; border: 1p
   .server-network-panel { grid-template-columns: 1fr; }
   .server-network-panel > svg { height: 38px; }
   .server-storage-facts { display: grid; }
+}
+
+/* Security Layer 2: owner-scoped active session management */
+.account-sessions-panel {
+  width: min(680px, 100%);
+  display: grid;
+  gap: 12px;
+  padding: 17px;
+  border: 1px solid var(--rule);
+  border-radius: 22px;
+  background: var(--panel);
+}
+.sessions-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.sessions-panel-head h3 { margin: 0 0 5px; color: var(--ink); font-size: 13px; }
+.sessions-panel-head p { margin: 0 0 6px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.session-count { font-size: 10px; }
+.session-list { display: grid; gap: 8px; }
+.session-card { display: grid; gap: 10px; padding: 13px; border: 1px solid var(--rule); border-radius: 17px; background: var(--surface); }
+.session-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.session-card-head > div { min-width: 0; display: grid; gap: 4px; }
+.session-card-head b { color: var(--ink); font-size: 11px; }
+.session-card-head small { color: var(--muted); font-size: 9px; line-height: 1.45; }
+.session-current-badge { flex: none; padding: 6px 9px; border: 1px solid var(--rule); border-radius: 999px; color: var(--ink); background: var(--panel); font-size: 9px; font-weight: 700; }
+.session-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; padding-top: 9px; border-top: 1px solid var(--rule); }
+.session-details span { min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-size: 9px; line-height: 1.45; }
+.session-empty { margin: 0; padding: 12px 4px; font-size: 11px; }
+.sessions-panel-actions { display: flex; justify-content: flex-end; padding-top: 2px; }
+.session-security-note { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.55; }
+@media (max-width: 720px) {
+  .account-sessions-panel { padding: 13px; border-radius: 19px; }
+  .session-card-head { align-items: flex-start; flex-direction: column; }
+  .session-card-head > .btn { width: 100%; }
+  .session-details { grid-template-columns: 1fr; }
+  .sessions-panel-actions > .btn { width: 100%; }
+}
+
+/* Administrator account directory and destructive account-removal confirmation. */
+.admin-accounts-section { width: min(940px, 100%); display: grid; gap: 10px; margin-top: 38px; padding-top: 27px; border-top: 1px solid var(--rule); }
+.admin-accounts-heading { margin: 0; }
+.admin-accounts-heading h3 { margin: 0 0 7px; color: var(--ink); font-size: 16px; }
+.admin-accounts-heading p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.admin-accounts-toolbar { width: 100%; margin: 0; }
+.admin-account-count { font-size: 11px; font-weight: 650; }
+.admin-account-list { display: grid; gap: 9px; }
+.admin-account-card { display: grid; gap: 11px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 22px; background: var(--panel); }
+.admin-account-top { min-width: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.admin-account-identity { min-width: 0; display: grid; gap: 4px; }
+.admin-account-identity > b { color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
+.admin-account-identity > span { color: var(--muted); font-size: 10px; }
+.admin-account-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 3px; }
+.admin-account-tags .tag:not(.warn) { background: #171717; color: #fff; }
+.admin-account-status { display: inline-flex; align-items: center; min-height: 22px; padding: 3px 8px; border-radius: 999px; font-size: 9px; font-weight: 750; }
+.admin-account-status.online { background: #e9eee9; color: #263d2b; }
+.admin-account-status.offline { background: #eee; color: #4a4a4a; }
+:root[data-theme="dark"] .admin-account-status.online { background: #263b2b; color: #d5f0d9; }
+:root[data-theme="dark"] .admin-account-status.offline { background: #343434; color: #e2e2e2; }
+:root[data-theme="dark"] .admin-account-tags .tag:not(.warn) { background: #fff; color: #111; }
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .admin-account-tags .tag:not(.warn) { background: #fff; color: #111; }
+}
+.admin-account-top > .btn { flex: none; }
+.admin-account-current { flex: none; align-self: center; color: var(--muted); font-size: 9px; font-weight: 700; }
+.admin-account-stats { display: flex; flex-wrap: wrap; gap: 6px 14px; padding-top: 9px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 10px; }
+.admin-account-groups { min-width: 0; display: grid; gap: 4px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.admin-account-groups b { color: var(--ink); font-size: 9px; }
+.admin-account-groups span { overflow-wrap: anywhere; }
+.admin-delete-warning { display: grid; gap: 9px; margin-bottom: 16px; color: var(--ink); font-size: 11px; line-height: 1.55; }
+.admin-delete-warning > b { font-size: 13px; }
+.admin-delete-warning p { margin: 0; color: var(--muted); }
+.admin-delete-warning .admin-delete-warning-final { color: var(--danger); font-weight: 750; }
+@media (max-width: 560px) {
+  .admin-accounts-section { margin-top: 28px; padding-top: 22px; }
+  .admin-account-card { padding: 13px; border-radius: 19px; }
+  .admin-account-top { flex-direction: column; }
+  .admin-account-top > .btn { width: 100%; }
+  .admin-account-current { align-self: flex-start; }
+  .admin-account-stats { gap: 7px 10px; }
+}
+
+
+/* ---------- unified 75px top divider across application panes ---------- */
+:root { --workspace-header-height: 75px; }
+
+/* The brand strip is a fixed-height top bar. Search and filters stay below it. */
+.rail-head { padding: 0; border-bottom: 0; }
+.rail-head > .brand-row {
+  height: var(--workspace-header-height);
+  min-height: var(--workspace-header-height);
+  margin: 0;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--rule);
+}
+.rail-head > .searchbar { margin: 16px 18px 0; }
+.rail-head > .filter-tabs { margin: 15px 18px 12px; }
+
+/* Direct-message, group, and settings headers share the same exact height. */
+.convo-head,
+.settings-head {
+  height: var(--workspace-header-height);
+  min-height: var(--workspace-header-height);
+  flex: 0 0 var(--workspace-header-height);
+  box-sizing: border-box;
+}
+
+/* The members side panel receives a matching top heading and divider. */
+.members > h3:first-child {
+  min-height: var(--workspace-header-height);
+  margin: -18px -15px 14px;
+  padding: 0 15px;
+  border-bottom: 1px solid var(--rule);
+}
+
+@media (max-width: 720px) {
+  .rail-head > .brand-row { padding-inline: 13px; }
+  .rail-head > .searchbar { margin-inline: 13px; }
+  .rail-head > .filter-tabs { margin-inline: 13px; }
 }

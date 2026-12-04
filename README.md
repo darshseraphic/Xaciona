@@ -212,7 +212,9 @@ Approved users sign in with their username and password. If authenticator-app tw
 
 Sessions are represented by an opaque cookie. The session lifetime is 14 days. The cookie is configured as HttpOnly and SameSite Strict; the Secure attribute is enabled when the application is served over HTTPS.
 
-To sign out, open **Settings → Account** and choose **Log out**. The server invalidates the current session and clears the browser cookie.
+To sign out, open **Settings → Account** and choose **Log out**. The server invalidates the current session, closes WebSocket connections attached to that exact session, and clears the browser cookie.
+
+Open **Settings → Account → Active Sessions** to review the browsers and devices signed in to your account. Each entry shows a browser/operating-system label, the source IP address recorded at sign-in, creation time, last activity, expiry, and whether it is the current browser. You can sign out an individual remote session or choose **Sign out all other devices**. The bulk action requires the account password and, when two-factor authentication is enabled, a fresh authenticator code. A user can only inspect or revoke sessions belonging to their own account. Session identifiers shown in the interface are opaque management IDs; authentication tokens and token hashes are never returned.
 
 ## Messaging and file sharing
 
@@ -264,7 +266,19 @@ XACIONA has a server-wide administrator role and three group membership roles.
 | Read or download group content | Only if a member | Yes | Yes | Yes |
 | Pin or unpin messages | In groups they can manage | In their group | No | No |
 
-Server administrators can use **People** to add accounts, reset passwords, grant or remove server-admin status, deactivate or reactivate accounts, and inspect group membership counts. The **Admin Management** settings page is for approving or rejecting pending join requests.
+Server administrators can use **People** to add accounts, reset passwords, grant or remove server-admin status, deactivate or reactivate accounts, and inspect group membership counts. The **Admin Management** settings page contains both pending join requests and a **Manage Accounts** directory directly below them. The directory lists every server account with its username, role, creation date, uploaded-file count and size, authored-message count, group/direct-message access, and online/offline activity. It refreshes automatically every 12 seconds while the Admin Management page remains open, and also provides a manual refresh action.
+
+### Manage Accounts and permanent deletion
+
+The **Manage Accounts** directory is available only to server administrators. Administrators can refresh the directory and permanently delete another account. The current administrator account is shown but cannot be deleted from its own session. Deleting an active administrator is blocked if it would leave the server without an active administrator.
+
+Permanent deletion requires the administrator's current password and the exact typed phrase `DELETE @username`. Administrators with two-factor authentication enabled must also provide a fresh, non-replayed authenticator code. The server checks these requirements and the administrator role independently of the client interface.
+
+The deletion operation removes the target account and its profile/avatar, credentials, 2FA secrets, sessions, login challenges, settings, privacy exceptions, blocks, pending uploads, uploaded files, authored messages, reactions, stars, reports, and message-deletion records. The account's approved join-request record and request-token hash are also removed. Active WebSocket connections are revoked immediately and presence/group views are refreshed.
+
+Direct-message conversations involving the deleted account are permanently removed for both participants, including the other participant's messages and files in those direct conversations. In shared group conversations, the group remains for its other members; messages authored by the deleted account are removed. All files uploaded by the deleted account are removed even when referenced by another member's message; the other member's text remains and the missing-media notice is shown. A group with no remaining members is removed. If the deleted account was the only group administrator, an active remaining member is promoted so the group is not left without an administrator. Shared group creator attribution is cleared when the creator account is removed.
+
+This is a destructive server-side purge, not the user's self-service account deletion flow. Back up the full `data/` directory before using it in production. The confirmation dialog describes the scope, and the action cannot be undone.
 
 The administrator-only **Server** settings section contains three operational views:
 
@@ -318,12 +332,13 @@ The person who creates a new direct conversation supplies the default that is st
 The Account section provides:
 
 - Authenticator-app two-factor authentication setup and disable controls.
-- Password change after confirming the current password.
-- Log out.
+- Password change after confirming the current password. The current session token is rotated, its expiry is renewed for the normal 14-day session period, and all other sessions are revoked.
+- Active Sessions management, including individual remote sign-out and signing out all other devices.
+- Log out of the current device.
 - Temporary deactivation for 7 days, 1 month, 6 months, or a custom date within the next year.
 - Permanent account deletion with password verification and typed confirmation.
 
-When a password is changed, other active sessions and outstanding two-factor login challenges for that user are removed. The current session is retained.
+When a password is changed, other active sessions and outstanding two-factor login challenges for that user are removed. The current browser receives a newly generated session token, while its old WebSocket connections are closed after the updated cookie has been delivered so they can reconnect using the rotated credential.
 
 ### Two-factor authentication setup
 
@@ -388,15 +403,26 @@ XACIONA includes application-level security controls, but it is not an end-to-en
 - Passwords are hashed with Argon2 through `argon2-cffi`.
 - Session tokens are generated from cryptographically secure random bytes. Only SHA-256 hashes of session tokens are stored in SQLite.
 - Session cookies are HttpOnly and SameSite Strict. The Secure cookie attribute is enabled for HTTPS requests.
-- Sessions expire after 14 days.
+- Sessions expire after 14 days. The database stores an independent opaque session ID, creation and last-activity timestamps, a bounded user-agent string, and the direct client IP address for account-owner session review. Existing session rows receive these metadata fields through a forward-only migration without changing their token hashes or expiry times.
+- The **Settings → Account → Active Sessions** interface is owner-scoped. Session-list responses are marked `Cache-Control: no-store`; API responses never include cookie values or token hashes.
+- Individual session revocation removes only the selected session and closes WebSockets authenticated by that session. Other devices remain connected.
+- **Sign out all other devices** requires the current password and, when TOTP is enabled, a non-replayed current authenticator code. The current session is preserved.
+- Password changes rotate the current session token, remove all other session rows, and close the old WebSocket connections. Administrator password resets and account deactivation continue to revoke all sessions for the affected user.
+- Every WebSocket is checked against its exact database session when it connects, before processing inbound events, and on a server-side revalidation timer (20 seconds). Revoked or expired sessions are closed and cannot reconnect with the old cookie.
+- `last_seen_at` is updated at a bounded interval rather than on every request. Device labels are display-only values derived from the supplied browser user-agent. IP addresses are informational and are captured from the direct network peer; X-Forwarded-For is not trusted unless a deployment deliberately configures a trusted proxy.
+- Online presence is based on live WebSocket connections across all of a user's sessions. Revoking one device does not show the user offline while another session remains connected.
+- Personal session controls are located under **Account**. The **Server** section remains dedicated to infrastructure metrics and storage. Existing administrator password-reset and account-deactivation actions revoke every session of the affected account; a separate global session console is not part of this layer.
+- The launcher uses a single Uvicorn process. The WebSocket Hub is process-local; if multiple workers are deliberately used with a shared database, other workers detect revocation on their next 20-second session revalidation rather than receiving an immediate cross-worker event. Immediate multi-worker revocation would require a shared event bus.
 - Five failed password attempts for the same client-address and username key trigger a 60-second login lockout. The failed-attempt counters are held in server memory and reset when the server restarts.
 - Two-factor authentication uses time-based six-digit codes. The server prevents reuse of an already accepted time-step counter and limits attempts for a pending login challenge.
 - TOTP secrets are encrypted at rest with a Fernet key stored in `data/totp.key`.
 
+For the implementation details, session schema, API behavior, WebSocket lifecycle, and deployment assumptions, see [`docs/SECURITY_LAYER_2.md`](docs/SECURITY_LAYER_2.md).
+
 ### Request and browser protections
 
 - Cross-origin write requests are blocked when the supplied Origin host does not match the request host.
-- WebSocket connections apply the same origin-host check and require an authenticated session.
+- WebSocket connections apply the same origin-host check and require an unexpired database session. Each live socket is bound to the exact session that authenticated it and is periodically revalidated even when a backgrounded browser does not send heartbeat pings.
 - The application sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `X-Frame-Options: DENY` response headers.
 - A Content Security Policy restricts script and connection sources to the application origin, disallows plugin objects, prevents base-URL changes, and prevents framing. File responses use a separate sandbox policy.
 - File and avatar access checks the signed-in user's group membership and relevant privacy/blocking rules.
@@ -478,6 +504,10 @@ Xaciona/
 ├── make_cert.py
 ├── start.bat
 ├── start.sh
+├── docs/
+│   ├── ADMIN_ACCOUNT_MANAGEMENT.md
+│   ├── SECURITY_LAYER_2.md
+│   └── SECURITY_LAYER_2_ARCHITECTURE_PLAN.md
 ├── app/
 │   ├── __init__.py
 │   ├── config.py
@@ -501,6 +531,9 @@ Xaciona/
 | File or directory | Contents and responsibility |
 |---|---|
 | `README.md` | Project overview, feature guide, installation, account workflows, security notes, configuration, and maintenance documentation. |
+| `docs/ADMIN_ACCOUNT_MANAGEMENT.md` | Administrator account directory, permanent deletion safeguards, data-erasure scope, notifications, and operational notes. |
+| `docs/SECURITY_LAYER_2.md` | Implemented Security Layer 2 reference for session metadata, owner-scoped session APIs, WebSocket revocation, lifecycle rules, privacy, deployment assumptions, and automated verification. |
+| `docs/SECURITY_LAYER_2_ARCHITECTURE_PLAN.md` | Original design plan retained as the architecture baseline for this implementation. |
 | `.gitignore` | Excludes the runtime `data/` directory, Python virtual environments, bytecode caches, and pytest caches from source control. |
 | `requirements.txt` | Runtime Python dependencies: FastAPI, Uvicorn, WebSocket support, Argon2, cryptography, optional local network discovery, QR-code generation, and `psutil` for live server monitoring. |
 | `requirements-dev.txt` | Includes runtime requirements plus HTTPX and pytest for development and automated tests. |
@@ -510,19 +543,19 @@ Xaciona/
 | `start.sh` | Linux/macOS launcher. Creates `.venv` when missing, installs or updates dependencies, and starts XACIONA with HTTPS. |
 | `app/__init__.py` | Marks `app` as a Python package. |
 | `app/config.py` | Reads environment variables and defines data paths, 8 MiB upload chunk limits, 16 GiB absolute per-file ceiling, configurable storage quota range, 1 GiB emergency reserve, active upload limits, free-disk safety margin, stale-upload retention, session duration, message length, and minimum password length. |
-| `app/db.py` | Defines the SQLite schema, connection context manager, data-directory initialization, and forward-only migrations, including persisted server storage settings and message attachment/deletion metadata. |
+| `app/db.py` | Defines the SQLite schema, connection context manager, data-directory initialization, and forward-only migrations, including session IDs and device/activity metadata, persisted server storage settings, and message attachment/deletion metadata. |
 | `app/security.py` | Password hashing and verification with Argon2, cryptographically secure session-token generation, and token hashing before storage. |
-| `app/hub.py` | Tracks authenticated WebSocket connections, broadcasts live messages and user-state events, filters online presence per recipient, and closes sessions when accounts are revoked or deactivated. |
-| `app/main.py` | FastAPI application. Implements authentication, sessions, TOTP, signup and approval, profile and privacy settings, blocking, account management, user and group administration, roles, direct messages, message history, reactions, pins, stars, reports, sender and administrator message deletion, attachment deletion, quota-reserved and bounded chunked uploads, downloads, expiry cleanup, administrator server storage and metrics APIs, WebSocket messaging, security middleware, and static-file delivery. |
+| `app/hub.py` | Tracks authenticated WebSocket connections by user and exact session, broadcasts live messages and user-state events, filters online presence per recipient, and supports per-session or per-user connection revocation. |
+| `app/main.py` | FastAPI application. Implements authentication, sessions, TOTP, signup and approval, profile and privacy settings, blocking, account management and permanent administrator account-data purging, user and group administration, roles, direct messages, message history, reactions, pins, stars, reports, sender and administrator message deletion, attachment deletion, quota-reserved and bounded chunked uploads, downloads, expiry cleanup, administrator server storage and metrics APIs, WebSocket messaging, security middleware, and static-file delivery. |
 | `app/static/index.html` | HTML shell for the single-page application. Loads the theme initializer, web-app manifest, stylesheet, emoji data, and main JavaScript bundle. Also defines asset cache-version query strings. |
-| `app/static/app.js` | Client-side application logic: sign-in and registration screens, layout rendering, navigation, chat and group controls, settings views, administrator Server dashboard with live storage, performance charts and Users table, message composer, WebSocket handling, galleries, attachment uploads, message menus, reactions, emoji picker, replies, forwarding, starring, pinning, reporting, sender-only and administrator message deletion, deletion tombstones, downloads, account dialogs, and admin interfaces. |
-| `app/static/style.css` | Visual system and responsive layout: monochrome themes, typography, controls, dialogs, chat bubbles, gallery layout, message interaction menus, composer alignment, settings centering, mobile behavior, and animation. |
+| `app/static/app.js` | Client-side application logic: sign-in and registration screens, layout rendering, navigation, chat and group controls, settings views, administrator Server dashboard with live storage, performance charts and Users table, Admin Management join-request review and Manage Accounts directory with guarded permanent deletion, message composer, WebSocket handling, galleries, attachment uploads, message menus, reactions, emoji picker, replies, forwarding, starring, pinning, reporting, sender-only and administrator message deletion, deletion tombstones, downloads, account dialogs, and admin interfaces. |
+| `app/static/style.css` | Visual system and responsive layout: monochrome themes, typography, controls, dialogs, chat bubbles, gallery layout, message interaction menus, composer alignment, settings centering, Admin Management account cards and deletion warning, mobile behavior, and animation. |
 | `app/static/theme-init.js` | Applies the saved light, dark, or system theme before the main stylesheet is painted to reduce theme flicker. |
 | `app/static/emoji-data.js` | Locally bundled emoji catalogue and searchable emoji names used by the reaction picker. |
 | `app/static/brand-logo.png` | Official XACIONA raster logo used by the interface, browser icon, and installable app manifest. |
 | `app/static/icon.svg` | Vector XACIONA icon asset. |
 | `app/static/manifest.webmanifest` | Web application metadata for browser installation, standalone display, theme colors, and application icon. |
-| `tests/test_api.py` | Automated API and application tests for users, groups, roles, authentication, lockout, live messaging, resumable uploads, direct messages, registration approvals, TOTP, profile/privacy, blocking, disappearing messages, account deletion/deactivation, reactions, stars, pins, forwarding, community/admin reporting, local/global message deletion, deletion actor attribution, grouped image downloads, and deleted attachment attribution. |
+| `tests/test_api.py` | Automated API and application tests for users, groups, roles, authentication, lockout, live messaging, session migration/listing/revocation, WebSocket invalidation, idle revalidation and session isolation, password rotation, TOTP reauthentication, resumable uploads, direct messages, registration approvals, TOTP, profile/privacy, blocking, disappearing messages, account deletion/deactivation, reactions, stars, pins, forwarding, community/admin reporting, local/global message deletion, deletion actor attribution, grouped image downloads, deleted attachment attribution, and administrator account-data purging. |
 
 ## API and real-time interface overview
 
@@ -533,8 +566,10 @@ The API is implemented in `app/main.py`. It requires a valid session for protect
 | `/api/setup*` | First-run setup status and initial administrator creation. |
 | `/api/signup`, `/api/join-request/*` | Submit, inspect, and resubmit account join requests. |
 | `/api/login`, `/api/login/2fa`, `/api/logout`, `/api/me` | Authentication, second-factor challenge, sign-out, and current-user profile. |
-| `/api/me/profile`, `/api/me/privacy`, `/api/me/blocked*`, `/api/me/password`, `/api/me/delete`, `/api/me/deactivate`, `/api/me/totp/*` | User profile, privacy, block list, password, account lifecycle, and TOTP management. |
-| `/api/admin/*` | Join-request decisions, account management, group administration, server storage dashboard, live metrics, user activity overview, and storage quota changes. |
+| `/api/me/sessions`, `/api/me/sessions/{session_id}`, `/api/me/sessions/revoke-others` | List the current user's sessions, revoke one owned session, or sign out all other devices with password and optional TOTP reauthentication. |
+| `/api/me/profile`, `/api/me/privacy`, `/api/me/blocked*`, `/api/me/password`, `/api/me/delete`, `/api/me/deactivate`, `/api/me/totp/*` | User profile, privacy, block list, password/session rotation, account lifecycle, and TOTP management. |
+| `/api/admin/*` | Join-request decisions, account directory and permanent account-data purge, group administration, server storage dashboard, live metrics, user activity overview, and storage quota changes. |
+| `/api/admin/accounts`, `/api/admin/accounts/{id}` | Administrator-only account inventory and irreversible account/data deletion with password and optional TOTP reauthentication. |
 | `/api/users`, `/api/groups`, `/api/dm`, `/api/groups/{id}/members/*` | User directory, group and direct-message discovery, and group membership. |
 | `/api/groups/{id}/messages` | Authorized conversation history with pagination. |
 | `/api/messages/{id}`, `/api/messages/{id}/reactions`, `/pin`, `/star`, `/report`, `/attachment`, `/download` | Local or global message deletion, reactions, pin, star, moderation report, attachment removal, and download operations. |

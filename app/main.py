@@ -25,7 +25,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
@@ -70,6 +70,13 @@ def now() -> int:
     return int(time.time())
 
 
+def cleanup_expired_sessions() -> int:
+    """Remove expired database sessions; live sockets independently revalidate."""
+    with db() as c:
+        cur = c.execute("DELETE FROM sessions WHERE expires_at<=?", (now(),))
+        return int(cur.rowcount or 0)
+
+
 def add_calendar_months(timestamp: int, months: int) -> int:
     current = datetime.fromtimestamp(timestamp, timezone.utc)
     month_index = current.month - 1 + months
@@ -83,6 +90,7 @@ async def _upload_cleanup_loop() -> None:
     while True:
         await asyncio.sleep(60 * 60)
         await run_in_threadpool(cleanup_stale_uploads)
+        await run_in_threadpool(cleanup_expired_sessions)
 
 
 @asynccontextmanager
@@ -91,6 +99,7 @@ async def lifespan(_: FastAPI):
     init_db()
     cleanup_stale_uploads()
     cleanup_expired_messages()
+    cleanup_expired_sessions()
     _upload_chunk_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHUNK_REQUESTS)
     cleanup_task = asyncio.create_task(_upload_cleanup_loop())
     try:
@@ -227,10 +236,13 @@ def _server_monitor_snapshot() -> dict:
 
 def _admin_user_overview(c) -> list[dict]:
     rows = c.execute(
-        "SELECT u.id,u.username,u.display_name,u.is_admin,u.is_active, "
-        "COALESCE(f.file_count,0) AS file_count,COALESCE(f.file_bytes,0) AS file_bytes "
-        "FROM users u LEFT JOIN (SELECT uploader_id,COUNT(*) AS file_count,SUM(size) AS file_bytes "
+        "SELECT u.id,u.username,u.display_name,u.is_admin,u.is_active,u.created_at, "
+        "COALESCE(f.file_count,0) AS file_count,COALESCE(f.file_bytes,0) AS file_bytes, "
+        "COALESCE(m.message_count,0) AS message_count "
+        "FROM users u "
+        "LEFT JOIN (SELECT uploader_id,COUNT(*) AS file_count,SUM(size) AS file_bytes "
         "FROM files GROUP BY uploader_id) f ON f.uploader_id=u.id "
+        "LEFT JOIN (SELECT user_id,COUNT(*) AS message_count FROM messages GROUP BY user_id) m ON m.user_id=u.id "
         "ORDER BY u.username COLLATE NOCASE"
     ).fetchall()
     online_ids = set(hub.online_ids())
@@ -257,8 +269,10 @@ def _admin_user_overview(c) -> list[dict]:
             "display_name": user_row["display_name"],
             "is_admin": bool(user_row["is_admin"]),
             "is_active": bool(user_row["is_active"]),
+            "created_at": int(user_row["created_at"] or 0),
             "files_uploaded": int(user_row["file_count"] or 0),
             "file_bytes": int(user_row["file_bytes"] or 0),
+            "messages_authored": int(user_row["message_count"] or 0),
             "groups": group_names,
             "activity": "online" if uid in online_ids and user_row["is_active"] else "offline",
         })
@@ -286,25 +300,115 @@ async def security(request: Request, call_next):
 
 
 # ---------------------------------------------------------------- auth helpers
-def user_from_token(token: str | None) -> dict | None:
+SESSION_ACTIVITY_TOUCH_SECONDS = 45
+WS_SESSION_REVALIDATE_SECONDS = 20
+
+
+def auth_context_from_token(token: str | None, *, touch: bool = True) -> dict | None:
+    """Resolve a cookie token to its current database session and owning user.
+
+    The database session row is authoritative for HTTP and WebSocket access.
+    Only the token hash is read/stored; the raw cookie token is never returned.
+    """
     if not token:
         return None
+    token_digest = hash_token(token)
+    timestamp = now()
     with db() as c:
-        row = c.execute(
-            "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id "
-            "WHERE s.token_hash = ? AND s.expires_at > ?",
-            (hash_token(token), now())).fetchone()
-        if row and not row["is_active"] and row["deactivated_until"] and row["deactivated_until"] <= now():
-            c.execute("UPDATE users SET is_active=1, deactivated_until=NULL WHERE id=?", (row["id"],))
-            row = c.execute("SELECT * FROM users WHERE id=?", (row["id"],)).fetchone()
-    return dict(row) if row and row["is_active"] else None
+        session_row = c.execute(
+            "SELECT session_id,token_hash,user_id,created_at,expires_at,last_seen_at,user_agent,ip_address "
+            "FROM sessions WHERE token_hash=? AND expires_at>?",
+            (token_digest, timestamp),
+        ).fetchone()
+        if not session_row:
+            return None
+        user_row = c.execute("SELECT * FROM users WHERE id=?", (session_row["user_id"],)).fetchone()
+        if not user_row:
+            return None
+        if not user_row["is_active"] and user_row["deactivated_until"] and user_row["deactivated_until"] <= timestamp:
+            c.execute("UPDATE users SET is_active=1,deactivated_until=NULL WHERE id=?", (user_row["id"],))
+            user_row = c.execute("SELECT * FROM users WHERE id=?", (user_row["id"],)).fetchone()
+        if not user_row or not user_row["is_active"]:
+            return None
+        last_seen = int(session_row["last_seen_at"] or 0)
+        if touch and timestamp - last_seen >= SESSION_ACTIVITY_TOUCH_SECONDS:
+            c.execute("UPDATE sessions SET last_seen_at=? WHERE token_hash=? AND expires_at>?",
+                      (timestamp, token_digest, timestamp))
+            last_seen = timestamp
+        session = {
+            "session_id": session_row["session_id"],
+            "token_hash": session_row["token_hash"],
+            "user_id": session_row["user_id"],
+            "created_at": session_row["created_at"],
+            "expires_at": session_row["expires_at"],
+            "last_seen_at": last_seen,
+            "user_agent": session_row["user_agent"] or "",
+            "ip_address": session_row["ip_address"] or "",
+        }
+        user = dict(user_row)
+    return {"user": user, "session": session}
 
 
-def current_user(request: Request) -> dict:
-    user = user_from_token(request.cookies.get(COOKIE))
-    if not user:
+def user_from_token(token: str | None) -> dict | None:
+    """Backward-compatible helper for existing internal call sites."""
+    context = auth_context_from_token(token)
+    return context["user"] if context else None
+
+
+def current_session_context(request: Request) -> dict:
+    context = auth_context_from_token(request.cookies.get(COOKIE))
+    if not context:
         raise HTTPException(401, "Sign in to continue")
-    return user
+    return context
+
+
+def current_user(context: dict = Depends(current_session_context)) -> dict:
+    return context["user"]
+
+
+def _session_device_label(user_agent: str | None) -> str:
+    """Create a display-only browser/OS label from an untrusted user-agent string."""
+    value = (user_agent or "")[:500]
+    browser = "Unknown browser"
+    if "Edg/" in value:
+        browser = "Microsoft Edge"
+    elif "OPR/" in value:
+        browser = "Opera"
+    elif "Firefox/" in value:
+        browser = "Firefox"
+    elif "Chrome/" in value and "Chromium/" not in value:
+        browser = "Chrome"
+    elif "Safari/" in value:
+        browser = "Safari"
+    operating_system = "Unknown device"
+    if "Windows" in value:
+        operating_system = "Windows"
+    elif "Mac OS X" in value or "Macintosh" in value:
+        operating_system = "macOS"
+    elif "Android" in value:
+        operating_system = "Android"
+    elif "iPhone" in value or "iPad" in value:
+        operating_system = "iOS"
+    elif "Linux" in value:
+        operating_system = "Linux"
+    if browser == "Unknown browser" and operating_system == "Unknown device":
+        return "Unknown device"
+    if browser == "Unknown browser":
+        return operating_system
+    if operating_system == "Unknown device":
+        return browser
+    return f"{browser} on {operating_system}"
+
+
+def _request_ip(request: Request) -> str:
+    # Do not trust X-Forwarded-For unless a deployment explicitly configures a
+    # trusted proxy. The direct peer address is safe to display as metadata.
+    return (request.client.host if request.client else "")[:64]
+
+
+def _safe_user_agent(request: Request) -> str:
+    value = request.headers.get("user-agent", "")
+    return "".join(ch for ch in value if ch >= " " and ch != "\x7f")[:500]
 
 
 def admin_user(user: dict = Depends(current_user)) -> dict:
@@ -411,12 +515,19 @@ def _register_fail(key) -> None:
         entry[0], entry[1] = 0, time.time() + 60
 
 
-def _start_session(c: sqlite3.Connection, user_id: int, request: Request, response: Response) -> None:
+def _start_session(c: sqlite3.Connection, user_id: int, request: Request, response: Response) -> str:
     token = new_token()
-    c.execute("INSERT INTO sessions VALUES (?,?,?,?)",
-              (hash_token(token), user_id, now(), now() + SESSION_SECONDS))
+    timestamp = now()
+    session_id = secrets.token_urlsafe(24)
+    c.execute(
+        "INSERT INTO sessions (token_hash,user_id,created_at,expires_at,session_id,last_seen_at,user_agent,ip_address) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (hash_token(token), user_id, timestamp, timestamp + SESSION_SECONDS, session_id, timestamp,
+         _safe_user_agent(request), _request_ip(request)),
+    )
     response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="strict",
                         secure=request.url.scheme == "https", path="/")
+    return session_id
 
 
 def _totp_fernet() -> Fernet:
@@ -887,18 +998,105 @@ def login_two_factor(body: TOTPVerifyIn, request: Request, response: Response):
 
 
 @app.post("/api/logout")
-def logout(request: Request, response: Response):
-    token = request.cookies.get(COOKIE)
-    if token:
-        with db() as c:
-            c.execute("DELETE FROM sessions WHERE token_hash = ?", (hash_token(token),))
+async def logout(request: Request, response: Response,
+                 context: dict = Depends(current_session_context)):
+    token_hash_value = context["session"]["token_hash"]
+    session_id = context["session"]["session_id"]
+    with db() as c:
+        c.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash_value,))
     response.delete_cookie(COOKIE, path="/")
+    await hub.kick_session(session_id)
     return {"ok": True}
 
 
 @app.get("/api/me")
 def me(user: dict = Depends(current_user)):
     return public_user(user)
+
+
+@app.get("/api/me/sessions")
+def list_my_sessions(response: Response, context: dict = Depends(current_session_context)):
+    user_id = context["user"]["id"]
+    current_session_id = context["session"]["session_id"]
+    with db() as c:
+        rows = c.execute(
+            "SELECT session_id,created_at,last_seen_at,expires_at,user_agent,ip_address "
+            "FROM sessions WHERE user_id=? AND expires_at>? ORDER BY last_seen_at DESC,created_at DESC",
+            (user_id, now()),
+        ).fetchall()
+    response.headers["Cache-Control"] = "no-store"
+    return [{
+        "session_id": row["session_id"],
+        "device": _session_device_label(row["user_agent"]),
+        "ip_address": row["ip_address"] or "",
+        "created_at": int(row["created_at"]),
+        "last_seen_at": int(row["last_seen_at"] or row["created_at"]),
+        "expires_at": int(row["expires_at"]),
+        "is_current": row["session_id"] == current_session_id,
+    } for row in rows]
+
+
+@app.delete("/api/me/sessions/{session_id}")
+async def revoke_my_session(session_id: str, response: Response,
+                            context: dict = Depends(current_session_context)):
+    if not (16 <= len(session_id) <= 128):
+        raise HTTPException(404, "Session not found")
+    user_id = context["user"]["id"]
+    current_session_id = context["session"]["session_id"]
+    with db() as c:
+        row = c.execute("SELECT session_id FROM sessions WHERE session_id=? AND user_id=? AND expires_at>?",
+                        (session_id, user_id, now())).fetchone()
+        if not row:
+            raise HTTPException(404, "Session not found")
+        c.execute("DELETE FROM sessions WHERE session_id=? AND user_id=?", (session_id, user_id))
+    is_current = session_id == current_session_id
+    await hub.kick_session(session_id)
+    if is_current:
+        response.delete_cookie(COOKIE, path="/")
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "is_current": is_current}
+
+
+class RevokeOtherSessionsIn(BaseModel):
+    password: str
+    code: str | None = Field(default=None, min_length=6, max_length=6)
+
+
+@app.post("/api/me/sessions/revoke-others")
+async def revoke_other_sessions(body: RevokeOtherSessionsIn, response: Response,
+                                context: dict = Depends(current_session_context)):
+    current = context["session"]
+    user_id = context["user"]["id"]
+    revoked_ids: list[str] = []
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        fresh_user = c.execute("SELECT * FROM users WHERE id=? AND is_active=1", (user_id,)).fetchone()
+        if not fresh_user or not verify_password(fresh_user["password_hash"], body.password):
+            raise HTTPException(403, "Your password is incorrect")
+        if fresh_user["totp_enabled"]:
+            if not body.code:
+                raise HTTPException(403, "Enter a current authenticator code to continue")
+            secret = _totp_fernet().decrypt(bytes(fresh_user["totp_secret_enc"])).decode("ascii")
+            counter = _verify_totp(secret, body.code, last_counter=fresh_user["totp_last_counter"])
+            if counter is None:
+                raise HTTPException(403, "The authenticator code is invalid or has already been used")
+            c.execute("UPDATE users SET totp_last_counter=? WHERE id=?", (counter, user_id))
+        current_row = c.execute(
+            "SELECT 1 FROM sessions WHERE session_id=? AND token_hash=? AND user_id=? AND expires_at>?",
+            (current["session_id"], current["token_hash"], user_id, now()),
+        ).fetchone()
+        if not current_row:
+            raise HTTPException(401, "Your current session has expired. Sign in again.")
+        revoked_ids = [r[0] for r in c.execute(
+            "SELECT session_id FROM sessions WHERE user_id=? AND session_id<>?",
+            (user_id, current["session_id"]),
+        ).fetchall()]
+        c.execute("DELETE FROM sessions WHERE user_id=? AND session_id<>?",
+                  (user_id, current["session_id"]))
+    for revoked_id in revoked_ids:
+        await hub.kick_session(revoked_id)
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "revoked_count": len(revoked_ids)}
 
 
 @app.post("/api/me/totp/setup")
@@ -1123,16 +1321,45 @@ class PasswordIn(BaseModel):
 
 
 @app.post("/api/me/password")
-def change_password(body: PasswordIn, request: Request, user: dict = Depends(current_user)):
+async def change_password(body: PasswordIn, request: Request, response: Response,
+                          background_tasks: BackgroundTasks,
+                          context: dict = Depends(current_session_context)):
+    user = context["user"]
+    current_session = context["session"]
     if not verify_password(user["password_hash"], body.old_password):
         raise HTTPException(403, "Current password is wrong")
     check_password(body.new_password)
-    keep = hash_token(request.cookies[COOKIE])
+    rotated_token = new_token()
+    rotated_hash = hash_token(rotated_token)
     with db() as c:
-        c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(body.new_password), user["id"]))
-        c.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user["id"], keep))
+        c.execute("BEGIN IMMEDIATE")
+        current_row = c.execute(
+            "SELECT token_hash FROM sessions WHERE session_id=? AND token_hash=? AND user_id=? AND expires_at>?",
+            (current_session["session_id"], current_session["token_hash"], user["id"], now()),
+        ).fetchone()
+        if not current_row:
+            raise HTTPException(401, "Your session has expired. Sign in again.")
+        revoked_ids = [r[0] for r in c.execute(
+            "SELECT session_id FROM sessions WHERE user_id=? AND session_id<>?",
+            (user["id"], current_session["session_id"]),
+        ).fetchall()]
+        c.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(body.new_password), user["id"]))
+        c.execute("DELETE FROM sessions WHERE user_id=? AND session_id<>?",
+                  (user["id"], current_session["session_id"]))
+        rotated_at = now()
+        c.execute("UPDATE sessions SET token_hash=?,last_seen_at=?,expires_at=? WHERE session_id=? AND user_id=?",
+                  (rotated_hash, rotated_at, rotated_at + SESSION_SECONDS, current_session["session_id"], user["id"]))
         c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
-    return {"ok": True}
+    response.set_cookie(COOKIE, rotated_token, max_age=SESSION_SECONDS, httponly=True, samesite="strict",
+                        secure=request.url.scheme == "https", path="/")
+    for revoked_id in revoked_ids:
+        await hub.kick_session(revoked_id)
+    # Run after the response has delivered the rotated HttpOnly cookie. This
+    # closes every tab bound to the old token without racing the browser's
+    # follow-up /api/me check against the Set-Cookie response.
+    background_tasks.add_task(hub.kick_session, current_session["session_id"])
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "sessions_revoked": len(revoked_ids), "session_rotated": True}
 
 
 class DeleteAccountIn(BaseModel):
@@ -1216,6 +1443,254 @@ def admin_join_requests(admin: dict = Depends(admin_user)):
         return [{"id": r["id"], "username": r["username"], "display_name": r["display_name"],
                  "bio": r["bio"], "avatar_url": f"/api/admin/join-requests/{r['id']}/avatar" if r["avatar_mime"] else None,
                  "denied_count": r["denied_count"], "created_at": r["created_at"]} for r in rows]
+
+
+@app.get("/api/admin/accounts")
+def admin_accounts(response: Response, admin: dict = Depends(admin_user)):
+    """Return the server account directory for administrators only."""
+    with db() as c:
+        accounts = _admin_user_overview(c)
+    response.headers["Cache-Control"] = "no-store"
+    return accounts
+
+
+class AdminDeleteAccountIn(BaseModel):
+    confirmation: str
+    password: str
+    code: str | None = Field(default=None, min_length=6, max_length=6)
+
+
+@app.delete("/api/admin/accounts/{uid}")
+async def admin_delete_account(uid: int, body: AdminDeleteAccountIn, response: Response,
+                               admin: dict = Depends(admin_user)):
+    """Permanently erase one account and its account-owned server data."""
+    if uid == admin["id"]:
+        raise HTTPException(400, "You cannot delete the account you are currently using")
+    if not verify_password(admin.get("password_hash"), body.password):
+        raise HTTPException(403, "Your administrator password is incorrect")
+
+    file_ids_to_remove: set[str] = set()
+    temp_upload_ids: set[str] = set()
+    affected_user_ids: set[int] = set()
+    affected_group_ids: set[int] = set()
+    group_recipients: dict[int, set[int]] = {}
+    surviving_shared_group_ids: set[int] = set()
+    removed_username = ""
+    result = {}
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        admin_row = c.execute(
+            "SELECT is_admin,is_active,password_hash,totp_enabled,totp_secret_enc,totp_last_counter "
+            "FROM users WHERE id=?", (admin["id"],)
+        ).fetchone()
+        if not admin_row or not admin_row["is_admin"] or not admin_row["is_active"]:
+            raise HTTPException(403, "Administrator access is no longer available")
+        if not verify_password(admin_row["password_hash"], body.password):
+            raise HTTPException(403, "Your administrator password has changed. Sign in again and retry.")
+        if admin_row["totp_enabled"]:
+            if not body.code:
+                raise HTTPException(403, "Enter your current authenticator code to permanently delete an account")
+            try:
+                secret = _totp_fernet().decrypt(bytes(admin_row["totp_secret_enc"])).decode("ascii")
+            except Exception:
+                raise HTTPException(503, "The administrator authenticator key is unavailable")
+            counter = _verify_totp(secret, body.code, last_counter=admin_row["totp_last_counter"])
+            if counter is None:
+                raise HTTPException(403, "The authenticator code is incorrect or has already been used")
+            c.execute("UPDATE users SET totp_last_counter=? WHERE id=?", (counter, admin["id"]))
+
+        target = c.execute(
+            "SELECT id,username,is_admin,is_active FROM users WHERE id=?", (uid,)
+        ).fetchone()
+        if not target:
+            raise HTTPException(404, "Account not found")
+        removed_username = target["username"]
+        expected_confirmation = f"DELETE @{removed_username}"
+        if body.confirmation != expected_confirmation:
+            raise HTTPException(422, f'Type "{expected_confirmation}" exactly to confirm permanent deletion')
+        if target["is_admin"] and target["is_active"]:
+            active_admins = c.execute(
+                "SELECT COUNT(*) FROM users WHERE is_admin=1 AND is_active=1"
+            ).fetchone()[0]
+            if active_admins <= 1:
+                raise HTTPException(409, "The last active administrator account cannot be deleted")
+
+        # Find all conversations this account participates in. Direct-message
+        # conversations are account-specific and are erased for both participants.
+        memberships = c.execute(
+            "SELECT m.group_id,m.role,g.kind FROM members m JOIN groups g ON g.id=m.group_id "
+            "WHERE m.user_id=?", (uid,)
+        ).fetchall()
+        created_groups = c.execute(
+            "SELECT id,kind FROM groups WHERE created_by=?", (uid,)
+        ).fetchall()
+        content_groups = c.execute(
+            "SELECT id,kind FROM groups g WHERE "
+            "EXISTS (SELECT 1 FROM messages m WHERE m.group_id=g.id AND m.user_id=?) "
+            "OR EXISTS (SELECT 1 FROM files f WHERE f.group_id=g.id AND f.uploader_id=?)", (uid, uid)
+        ).fetchall()
+        affected_group_ids = {int(row["group_id"]) for row in memberships}
+        affected_group_ids.update(int(row["id"]) for row in created_groups)
+        affected_group_ids.update(int(row["id"]) for row in content_groups)
+        dm_group_ids = {int(row["group_id"]) for row in memberships if row["kind"] == "dm"}
+        dm_group_ids.update(int(row["id"]) for row in created_groups if row["kind"] == "dm")
+        dm_group_ids.update(int(row["id"]) for row in content_groups if row["kind"] == "dm")
+        target_admin_group_ids = {int(row["group_id"]) for row in memberships if row["role"] == "admin"}
+        shared_group_ids = affected_group_ids - dm_group_ids
+        for gid in affected_group_ids:
+            recipients = {int(member_row["user_id"]) for member_row in c.execute(
+                "SELECT user_id FROM members WHERE group_id=? AND user_id<>?", (gid, uid)
+            ).fetchall()}
+            group_recipients[gid] = recipients
+            affected_user_ids.update(recipients)
+
+        # Capture all disk objects before deleting their metadata. The actual
+        # filesystem removals happen only after the SQLite transaction commits.
+        temp_upload_ids = {r["id"] for r in c.execute(
+            "SELECT id FROM uploads WHERE user_id=?", (uid,)
+        ).fetchall()}
+        owned_file_ids = {r["id"] for r in c.execute(
+            "SELECT id FROM files WHERE uploader_id=?", (uid,)
+        ).fetchall()}
+        dm_file_ids = set()
+        for dm_gid in dm_group_ids:
+            dm_file_ids.update(r["id"] for r in c.execute(
+                "SELECT id FROM files WHERE group_id=?", (dm_gid,)
+            ).fetchall())
+        target_message_rows = c.execute(
+            "SELECT id,file_id FROM messages WHERE user_id=?", (uid,)
+        ).fetchall()
+        target_message_file_ids = {r["file_id"] for r in target_message_rows if r["file_id"]}
+        messages_to_delete = int(c.execute(
+            "SELECT COUNT(*) FROM messages WHERE user_id=?", (uid,)
+        ).fetchone()[0])
+        for dm_gid in dm_group_ids:
+            messages_to_delete += int(c.execute(
+                "SELECT COUNT(*) FROM messages WHERE group_id=? AND user_id<>?", (dm_gid, uid)
+            ).fetchone()[0])
+        file_ids_to_remove.update(owned_file_ids)
+        file_ids_to_remove.update(dm_file_ids)
+
+        # If another member's shared-group message points to a file uploaded by
+        # this account, retain the text message but remove its media reference.
+        # message_dict renders the existing server-missing media placeholder.
+        if owned_file_ids:
+            stamp = now()
+            c.execute(
+                "UPDATE messages SET "
+                "attachment_name=COALESCE(attachment_name,(SELECT name FROM files WHERE files.id=messages.file_id)), "
+                "attachment_mime=COALESCE(attachment_mime,(SELECT mime FROM files WHERE files.id=messages.file_id)), "
+                "file_id=NULL,attachment_deleted_at=?,attachment_deleted_by_user_id=NULL, "
+                "attachment_deleted_by_username=NULL,attachment_deletion_source='server_missing' "
+                "WHERE file_id IN (SELECT id FROM files WHERE uploader_id=?) AND user_id<>?",
+                (stamp, uid, uid)
+            )
+
+        # Clear forward provenance before removing the original messages.
+        c.execute(
+            "UPDATE messages SET forwarded_from_id=NULL WHERE forwarded_from_id IN "
+            "(SELECT id FROM messages WHERE user_id=?)", (uid,)
+        )
+        # Remove the account's authored messages in all surviving shared groups.
+        c.execute("DELETE FROM messages WHERE user_id=?", (uid,))
+
+        # Delete each DM group before removing the target's membership, so DMs
+        # created by the other participant are still found through membership.
+        for dm_gid in dm_group_ids:
+            c.execute("DELETE FROM groups WHERE id=? AND kind='dm'", (dm_gid,))
+        # Remove the account's remaining memberships before checking whether
+        # shared groups still have members or need a replacement group admin.
+        c.execute("DELETE FROM members WHERE user_id=?", (uid,))
+
+        # Remove now-empty non-DM groups. If a shared group remains but its
+        # deleted member was the only group admin, promote an existing active
+        # global admin first, then the oldest remaining member.
+        additional_group_messages_deleted = 0
+        for gid in shared_group_ids:
+            remaining = c.execute("SELECT COUNT(*) FROM members WHERE group_id=?", (gid,)).fetchone()[0]
+            if remaining == 0:
+                additional_group_messages_deleted += int(c.execute(
+                    "SELECT COUNT(*) FROM messages WHERE group_id=?", (gid,)
+                ).fetchone()[0])
+                extra_file_rows = c.execute("SELECT id FROM files WHERE group_id=?", (gid,)).fetchall()
+                file_ids_to_remove.update(r["id"] for r in extra_file_rows)
+                c.execute("DELETE FROM groups WHERE id=?", (gid,))
+                continue
+            surviving_shared_group_ids.add(gid)
+            existing_group_admin = c.execute(
+                "SELECT 1 FROM members m JOIN users u ON u.id=m.user_id "
+                "WHERE m.group_id=? AND m.role='admin' AND u.is_active=1 LIMIT 1", (gid,)
+            ).fetchone() if gid in target_admin_group_ids else True
+            if not existing_group_admin:
+                successor = c.execute(
+                    "SELECT m.user_id FROM members m JOIN users u ON u.id=m.user_id "
+                    "WHERE m.group_id=? AND u.is_active=1 "
+                    "ORDER BY u.is_admin DESC,m.rowid ASC LIMIT 1", (gid,)
+                ).fetchone()
+                if successor:
+                    c.execute("UPDATE members SET role='admin' WHERE group_id=? AND user_id=?",
+                              (gid, successor["user_id"]))
+
+        # Delete all files uploaded by this account. Any media references in
+        # other users' messages were detached above; the message text remains.
+        if owned_file_ids:
+            c.execute("DELETE FROM files WHERE uploader_id=?", (uid,))
+
+        # Files attached only to messages authored by this account can now be
+        # safely erased as orphans, even if an older schema had another uploader.
+        for fid in target_message_file_ids:
+            if c.execute("SELECT 1 FROM files WHERE id=?", (fid,)).fetchone() and not c.execute(
+                "SELECT 1 FROM messages WHERE file_id=? LIMIT 1", (fid,)
+            ).fetchone():
+                c.execute("DELETE FROM files WHERE id=?", (fid,))
+                file_ids_to_remove.add(fid)
+
+        # DMs and empty groups may have cascaded file records; retain their disk ids.
+        file_ids_to_remove.update(dm_file_ids)
+        file_ids_to_remove.update(owned_file_ids)
+        if temp_upload_ids:
+            c.execute("DELETE FROM uploads WHERE user_id=?", (uid,))
+
+        # Deleting the user cascades sessions, 2FA challenges, privacy settings,
+        # blocks, reactions, stars, reports and other user-owned relationships.
+        # Remove the onboarding request and hashed request token associated with
+        # the approved username so the deleted account leaves no registration residue.
+        c.execute("DELETE FROM join_requests WHERE username=?", (removed_username,))
+        c.execute("DELETE FROM users WHERE id=?", (uid,))
+
+        result = {
+            "ok": True,
+            "username": removed_username,
+            "files_deleted": len(file_ids_to_remove),
+            "messages_deleted": messages_to_delete + additional_group_messages_deleted,
+            "direct_conversations_deleted": len(dm_group_ids),
+            "shared_groups_preserved": len(surviving_shared_group_ids),
+        }
+
+    # Best-effort physical cleanup after the committed database purge. A later
+    # stale-upload sweep also removes orphaned blobs if the OS temporarily locks one.
+    for file_id in file_ids_to_remove:
+        try:
+            (FILES_DIR / file_id).unlink(missing_ok=True)
+        except OSError:
+            pass
+    for upload_id in temp_upload_ids:
+        try:
+            (TMP_DIR / upload_id).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    await hub.kick_user(uid)
+    await hub.send_to_all({"type": "users_changed"})
+    if affected_user_ids:
+        await hub.send_to_users(affected_user_ids, {"type": "groups_changed"})
+    for gid in surviving_shared_group_ids:
+        recipients = group_recipients.get(gid, set())
+        if recipients:
+            await hub.send_to_users(recipients, {"type": "message_refresh", "group_id": gid})
+    await hub.broadcast_presence()
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @app.get("/api/admin/join-requests/{request_id}/avatar")
@@ -1853,15 +2328,43 @@ async def socket(ws: WebSocket):
         await ws.close(code=1008)
         return
     token = ws.cookies.get(COOKIE)
-    user = user_from_token(token)
-    if not user:
+    auth_context = auth_context_from_token(token)
+    if not auth_context:
         await ws.close(code=1008)
         return
+    user = auth_context["user"]
+    session_id = auth_context["session"]["session_id"]
     await ws.accept()
-    await hub.add(user["id"], ws)
+    await hub.add(user["id"], session_id, ws)
     try:
+        # Close the registration/revocation race: a session may have been
+        # revoked after the first validation but before the socket was added.
+        verified = auth_context_from_token(token)
+        if not verified or verified["session"]["session_id"] != session_id:
+            await ws.close(code=1008, reason="This session is no longer valid")
+            return
         while True:
-            raw = await ws.receive_text()
+            try:
+                raw = await asyncio.wait_for(ws.receive_text(), timeout=WS_SESSION_REVALIDATE_SECONDS)
+            except asyncio.TimeoutError:
+                # This server-side timeout runs even when mobile browsers suspend
+                # their JavaScript timers and stop sending heartbeat pings.
+                refreshed = auth_context_from_token(token)
+                if not refreshed or refreshed["session"]["session_id"] != session_id:
+                    await ws.close(code=1008, reason="This session has been signed out")
+                    return
+                continue
+            except WebSocketDisconnect:
+                break
+
+            # Revalidate every inbound event, including pings and unknown event
+            # types. A revoked or expired cookie must not keep a live socket.
+            refreshed = auth_context_from_token(token)
+            if not refreshed or refreshed["session"]["session_id"] != session_id:
+                await ws.close(code=1008, reason="This session has been signed out")
+                return
+            fresh = refreshed["user"]
+
             try:
                 msg = json.loads(raw)
                 kind = msg.get("type")
@@ -1881,9 +2384,15 @@ async def socket(ws: WebSocket):
             ids: list[int] = []
             stored = None
             with db() as c:
-                fresh = user_from_token(token)         # session may have been revoked
-                if not fresh:
-                    await ws.close(code=1008)
+                # Recheck the exact session immediately before the state-changing
+                # operation, not merely the user account or socket registration.
+                valid = c.execute(
+                    "SELECT 1 FROM sessions WHERE session_id=? AND token_hash=? AND user_id=? AND expires_at>?",
+                    (session_id, hash_token(token), fresh["id"], now()),
+                ).fetchone()
+                active_user = c.execute("SELECT is_active FROM users WHERE id=?", (fresh["id"],)).fetchone()
+                if not valid or not active_user or not active_user["is_active"]:
+                    await ws.close(code=1008, reason="This session has been signed out")
                     return
                 g = c.execute("SELECT * FROM groups WHERE id = ?", (gid,)).fetchone() if isinstance(gid, int) else None
                 role = role_of(c, gid, fresh["id"]) if g else None
@@ -1907,8 +2416,6 @@ async def socket(ws: WebSocket):
             if error:
                 await ws.send_json({"type": "error", "group_id": gid, "message": error})
             else:
-                # Bio and image access are resolved separately for each viewer via their profile directory
-                # and the authenticated avatar endpoint, so a broadcast never leaks private About data.
                 stored["bio"] = ""
                 await hub.send_to_users(ids, {"type": "message", "message": stored})
     except WebSocketDisconnect:
@@ -1916,7 +2423,7 @@ async def socket(ws: WebSocket):
     except Exception:
         pass
     finally:
-        await hub.remove(user["id"], ws)
+        await hub.remove(user["id"], session_id, ws)
 
 
 # ---------------------------------------------------------------- resumable uploads
