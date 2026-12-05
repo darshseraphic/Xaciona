@@ -54,10 +54,12 @@ Settings -> Server -> Security & Rate Limits (global-admin read-only view)
 | `app/rate_limit.py` | Policy defaults, HMAC fingerprints, request token buckets, failed-verification windows, cooldowns, key integrity, cleanup, and dashboard summaries. |
 | `app/db.py` | Creates the rate-limit tables and indexes through the normal non-destructive schema initialization. |
 | `app/config.py` | Provides the optional trusted-proxy CIDR configuration. |
-| `app/main.py` | Applies rate limits before route work and records credential failures or successes. Exposes the administrator-only security summary endpoint. |
-| `app/static/app.js` | Displays policy defaults, event counts, active cooldowns, and recent security events. It does not grant or deny requests. |
-| `app/static/style.css` | Responsive styling for the Server security panel. |
-| `tests/test_api.py` | Tests persistence, concurrency, cooldown behavior, route coverage, privacy, trusted proxies, and administrator access. |
+| `app/middleware.py` | Applies inexpensive source-level request budgets before body parsing and records consistent HTTP 429/503 behavior. |
+| `app/routes/auth.py` and account routes | Enforce account-aware failed-credential rules and protected-operation budgets. |
+| `app/routes/admin_server.py` | Exposes the administrator-only security summary endpoint. |
+| `app/static/app-server-settings.js` | Displays policy defaults, event counts, active cooldowns, and recent security events. It does not grant or deny requests. |
+| `app/static/style-panels.css` | Responsive styling for the Server security panel. |
+| `tests/test_05_rate_limits.py` and `tests/test_07_security_hygiene.py` | Tests persistence, concurrency, cooldown behavior, route coverage, privacy, trusted proxies, and administrator access. |
 
 ## 3. Persistent database state
 
@@ -176,7 +178,7 @@ The automated suite covers persistent request budgets, atomic concurrent consump
 Run checks from the project root:
 
 ```bash
-python -m py_compile app/main.py app/db.py app/rate_limit.py
-node --check app/static/app.js
+python -m py_compile app/*.py app/routes/*.py tools/*.py
+for file in app/static/app-*.js; do node --check "$file"; done
 PYTHONPATH=. python -m pytest -q
 ```

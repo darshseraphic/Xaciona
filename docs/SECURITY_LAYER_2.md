@@ -106,7 +106,7 @@ Online presence is based on all live sockets for an account. Revoking one sessio
 
 ## Automated verification
 
-`tests/test_api.py` covers:
+`tests/test_04_sessions.py` covers:
 
 - Forward migration of legacy session rows without changing valid token hashes or expiry.
 - Owner-scoped session listing and non-revealing cross-account revocation behavior.
@@ -120,7 +120,7 @@ Online presence is based on all live sockets for an account. Revoking one sessio
 Run the complete test suite from the project root:
 
 ```bash
-python -m py_compile app/main.py app/db.py app/hub.py
-node --check app/static/app.js
+python -m py_compile app/*.py app/routes/*.py tools/*.py
+for file in app/static/app-*.js; do node --check "$file"; done
 PYTHONPATH=. pytest -q
 ```

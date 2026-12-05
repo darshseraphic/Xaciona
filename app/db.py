@@ -181,6 +181,38 @@ CREATE TABLE IF NOT EXISTS security_events (
 );
 CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_security_events_scope_created ON security_events(scope, created_at DESC);
+CREATE TABLE IF NOT EXISTS totp_recovery_codes (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_totp_recovery_user_used ON totp_recovery_codes(user_id, used_at);
+CREATE TABLE IF NOT EXISTS security_verification_grants (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  action_scope TEXT NOT NULL,
+  issued_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_security_grants_user_session ON security_verification_grants(user_id, session_id);
+CREATE INDEX IF NOT EXISTS idx_security_grants_expiry ON security_verification_grants(expires_at);
+CREATE TABLE IF NOT EXISTS security_audit_events (
+  id INTEGER PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  target_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  event_type TEXT NOT NULL,
+  action_scope TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL CHECK (result IN ('success','failure','denied','revoked')),
+  source_hint TEXT NOT NULL DEFAULT 'unknown',
+  metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_security_audit_created ON security_audit_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_security_audit_actor_created ON security_audit_events(actor_user_id, created_at DESC);
 """
 
 
@@ -240,26 +272,26 @@ def init_db() -> None:
     if "expires_at" not in columns:
         conn.execute("ALTER TABLE messages ADD COLUMN expires_at INTEGER")
     message_columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
-    message_migrations = {
-        "reply_to_id": "INTEGER REFERENCES messages(id) ON DELETE SET NULL",
-        "forwarded_from_id": "INTEGER",
-        "pinned_at": "INTEGER",
-        "pinned_by_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
-        "moderation_label": "TEXT",
-        "attachment_name": "TEXT",
-        "attachment_mime": "TEXT",
-        "deleted_by_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
-        "attachment_deleted_by_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
-        "attachment_deleted_by_username": "TEXT",
-        "attachment_deleted_at": "INTEGER",
-        "attachment_deletion_source": "TEXT",
-        "message_deleted_at": "INTEGER",
-        "message_deleted_by_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
-        "message_deleted_by_username": "TEXT",
-    }
-    for column, declaration in message_migrations.items():
+    message_migrations = (
+        ("reply_to_id", "ALTER TABLE messages ADD COLUMN reply_to_id INTEGER REFERENCES messages(id) ON DELETE SET NULL"),
+        ("forwarded_from_id", "ALTER TABLE messages ADD COLUMN forwarded_from_id INTEGER"),
+        ("pinned_at", "ALTER TABLE messages ADD COLUMN pinned_at INTEGER"),
+        ("pinned_by_id", "ALTER TABLE messages ADD COLUMN pinned_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+        ("moderation_label", "ALTER TABLE messages ADD COLUMN moderation_label TEXT"),
+        ("attachment_name", "ALTER TABLE messages ADD COLUMN attachment_name TEXT"),
+        ("attachment_mime", "ALTER TABLE messages ADD COLUMN attachment_mime TEXT"),
+        ("deleted_by_user_id", "ALTER TABLE messages ADD COLUMN deleted_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+        ("attachment_deleted_by_user_id", "ALTER TABLE messages ADD COLUMN attachment_deleted_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+        ("attachment_deleted_by_username", "ALTER TABLE messages ADD COLUMN attachment_deleted_by_username TEXT"),
+        ("attachment_deleted_at", "ALTER TABLE messages ADD COLUMN attachment_deleted_at INTEGER"),
+        ("attachment_deletion_source", "ALTER TABLE messages ADD COLUMN attachment_deletion_source TEXT"),
+        ("message_deleted_at", "ALTER TABLE messages ADD COLUMN message_deleted_at INTEGER"),
+        ("message_deleted_by_user_id", "ALTER TABLE messages ADD COLUMN message_deleted_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+        ("message_deleted_by_username", "ALTER TABLE messages ADD COLUMN message_deleted_by_username TEXT"),
+    )
+    for column, statement in message_migrations:
         if column not in message_columns:
-            conn.execute(f"ALTER TABLE messages ADD COLUMN {column} {declaration}")
+            conn.execute(statement)
     conn.execute("UPDATE messages SET attachment_name=(SELECT name FROM files WHERE files.id=messages.file_id), "
                  "attachment_mime=(SELECT mime FROM files WHERE files.id=messages.file_id) "
                  "WHERE file_id IS NOT NULL AND attachment_name IS NULL")
@@ -283,15 +315,15 @@ def init_db() -> None:
     # timestamps are preserved; only an opaque management ID and descriptive
     # metadata columns are added.
     session_columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
-    session_migrations = {
-        "session_id": "TEXT",
-        "last_seen_at": "INTEGER NOT NULL DEFAULT 0",
-        "user_agent": "TEXT NOT NULL DEFAULT ''",
-        "ip_address": "TEXT NOT NULL DEFAULT ''",
-    }
-    for column, declaration in session_migrations.items():
+    session_migrations = (
+        ("session_id", "ALTER TABLE sessions ADD COLUMN session_id TEXT"),
+        ("last_seen_at", "ALTER TABLE sessions ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0"),
+        ("user_agent", "ALTER TABLE sessions ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''"),
+        ("ip_address", "ALTER TABLE sessions ADD COLUMN ip_address TEXT NOT NULL DEFAULT ''"),
+    )
+    for column, statement in session_migrations:
         if column not in session_columns:
-            conn.execute(f"ALTER TABLE sessions ADD COLUMN {column} {declaration}")
+            conn.execute(statement)
     for row in conn.execute("SELECT token_hash,created_at FROM sessions WHERE session_id IS NULL OR session_id='' ").fetchall():
         conn.execute("UPDATE sessions SET session_id=?, last_seen_at=CASE WHEN last_seen_at=0 THEN created_at ELSE last_seen_at END WHERE token_hash=?",
                      (secrets.token_urlsafe(24), row["token_hash"]))
@@ -307,5 +339,12 @@ def init_db() -> None:
         "INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by_user_id) "
         "VALUES ('storage_limit_gb', '1', CAST(strftime('%s','now') AS INTEGER), NULL)"
     )
+    # Security Layer 4 uses additive, independently indexed tables. The CREATE
+    # TABLE statements above are safe for both fresh and existing databases.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_totp_recovery_user_used ON totp_recovery_codes(user_id,used_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_security_grants_user_session ON security_verification_grants(user_id,session_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_security_grants_expiry ON security_verification_grants(expires_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_security_audit_created ON security_audit_events(created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_security_audit_actor_created ON security_audit_events(actor_user_id,created_at DESC)")
     conn.commit()
     conn.close()

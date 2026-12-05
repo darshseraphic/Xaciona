@@ -30,8 +30,8 @@ For significant changes, open an issue or discussion first so the design can be 
 Typical checks from the repository root are:
 
 ```sh
-python -m py_compile app/main.py app/db.py app/hub.py
-node --check app/static/app.js
+python -m py_compile app/*.py app/routes/*.py tools/*.py
+for file in app/static/app-*.js; do node --check "$file"; done
 python -m pytest -q
 ```
 

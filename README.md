@@ -36,7 +36,7 @@ This document describes the code and features in this repository revision. It in
 - Passwords of at least 8 characters.
 - Password hashing using Argon2.
 - Login throttling after repeated failed attempts.
-- Optional authenticator-app two-factor authentication using six-digit, time-based one-time passwords (TOTP).
+- Mandatory authenticator-app TOTP for every global server administrator; optional TOTP remains available to ordinary members.
 - Session cookies with a 14-day maximum lifetime.
 
 ### Conversations and messages
@@ -201,27 +201,28 @@ A server administrator can create an account directly:
 1. Open **People** from the application sidebar.
 2. Use the **Add a person** form.
 3. Enter the username, display name, and a temporary password of at least 8 characters.
-4. Select the administrator option only when the new person should receive server-wide administrator privileges.
+4. Create the account as a standard member. New accounts cannot be created directly as global administrators.
 5. Select **Add person**.
 6. Give the new user their temporary password through an appropriate private channel.
+7. Before promotion, the user must sign in and enable authenticator-app 2FA under **Settings → Account**. After enrollment, return to People/Manage Accounts and promote the enrolled account.
 
 Administrator-created users do not need to pass through join-request approval. The administrator can later reset a password, change a user's administrator status, or deactivate/reactivate the account from the same People interface.
 
 ## Signing in and signing out
 
-Approved users sign in with their username and password. If authenticator-app two-factor authentication is enabled, the sign-in flow asks for a six-digit code after the password has been accepted.
+Approved users sign in with their username and password. Accounts with authenticator-app two-factor authentication enabled then verify a six-digit TOTP code or an unused recovery code. Global server administrators must enable TOTP: administrators who have not enrolled are restricted to the enrollment and logout flow until setup is complete.
 
 Sessions are represented by an opaque cookie. The session lifetime is 14 days. The cookie is configured as HttpOnly and SameSite Strict; the Secure attribute is enabled when the application is served over HTTPS.
 
 To sign out, open **Settings → Account** and choose **Log out**. The server invalidates the current session, closes WebSocket connections attached to that exact session, and clears the browser cookie.
 
-Open **Settings → Account → Active Sessions** to review the browsers and devices signed in to your account. Each entry shows a browser/operating-system label, the source IP address recorded at sign-in, creation time, last activity, expiry, and whether it is the current browser. You can sign out an individual remote session or choose **Sign out all other devices**. The bulk action requires the account password and, when two-factor authentication is enabled, a fresh authenticator code. A user can only inspect or revoke sessions belonging to their own account. Session identifiers shown in the interface are opaque management IDs; authentication tokens and token hashes are never returned.
+Open **Settings → Account → Active Sessions** to review the browsers and devices signed in to your account. Each entry shows a browser/operating-system label, the source IP address recorded at sign-in, creation time, last activity, expiry, and whether it is the current browser. You can sign out an individual remote session or choose **Sign out all other devices**. The bulk action requires fresh identity verification: current password and, when TOTP is enabled, a fresh authenticator code or one unused recovery code. A user can only inspect or revoke sessions belonging to their own account. Session identifiers shown in the interface are opaque management IDs; authentication tokens and token hashes are never returned.
 
 ## Messaging and file sharing
 
 ### Direct messages
 
-Select **Start a new chat**, choose a person, and open the conversation. A direct conversation can only be created with an active, non-blocked user. Blocking between either participant makes the direct conversation unavailable for sending and downloading.
+Select **Start a new chat**, choose a person, and open the conversation. A direct conversation can only be created with an active, non-blocked user. When either participant has blocked the other, the Chat button remains visible but is disabled and shown in a muted gray style. The server independently rejects attempts to create that direct conversation. Blocking between either participant also makes an existing direct conversation unavailable for sending and downloading.
 
 ### Groups and announcement channels
 
@@ -332,12 +333,14 @@ The person who creates a new direct conversation supplies the default that is st
 
 The Account section provides:
 
-- Authenticator-app two-factor authentication setup and disable controls.
+- Authenticator-app TOTP enrollment and recovery-code management. TOTP is mandatory for global administrators and optional for ordinary members; global administrators cannot disable it while they retain that role.
 - Password change after confirming the current password. The current session token is rotated, its expiry is renewed for the normal 14-day session period, and all other sessions are revoked.
 - Active Sessions management, including individual remote sign-out and signing out all other devices.
 - Log out of the current device.
 - Temporary deactivation for 7 days, 1 month, 6 months, or a custom date within the next year.
-- Permanent account deletion with password verification and typed confirmation.
+- Permanent account deletion with typed confirmation and a fresh identity-verification prompt.
+- A shared confirmation prompt for sensitive account changes. It requires the current password and, when TOTP is enabled, a fresh authenticator code or eligible recovery code. Verification grants expire after two minutes and are bound to one session and one action.
+- A read-only recovery-code balance and a fresh-TOTP-protected recovery-code regeneration action.
 
 When a password is changed, other active sessions and outstanding two-factor login challenges for that user are removed. The current browser receives a newly generated session token, while its old WebSocket connections are closed after the updated cookie has been delivered so they can reconnect using the rotated credential.
 
@@ -348,16 +351,15 @@ When a password is changed, other active sessions and outstanding two-factor log
 3. Enter the current six-digit authenticator code to confirm enrollment.
 4. After enrollment, future sign-ins require a code that changes every 30 seconds.
 
-To disable two-factor authentication, the user must provide both their account password and a valid authenticator code. TOTP secrets are encrypted on the server using the local `data/totp.key` key file. This key must be included in secure backups. If it is lost or replaced while encrypted TOTP secrets remain in the database, those secrets cannot be decrypted and users may be unable to complete two-factor sign-in.
+TOTP setup requires the current account password and a fresh authenticator code. Enabling TOTP generates ten one-time recovery codes; only their hashes are stored, and the plaintext codes are displayed once. Members may disable TOTP after fresh identity verification; a global administrator must first be demoted by another administrator before TOTP can be disabled. TOTP secrets are encrypted on the server using the local `data/totp.key` key file. This key must be included in secure backups. If it is lost or replaced while encrypted TOTP secrets remain in the database, those secrets cannot be decrypted and users may be unable to complete two-factor sign-in. See [`docs/SECURITY_LAYER_4.md`](docs/SECURITY_LAYER_4.md) for mandatory administrator enrollment, recovery, and action verification.
 
 ## Deleting an account
 
 A user can delete their own account from **Settings → Account → Delete account**:
 
 1. Open the Delete account dialog.
-2. Enter the current account password.
-3. Type `DELETE` exactly into the confirmation field.
-4. Confirm the operation.
+2. Type `DELETE` exactly into the confirmation field.
+3. Confirm the operation and complete the **Confirm your identity** prompt with the current password and, when TOTP is enabled, a fresh authenticator code or eligible unused recovery code.
 
 The server signs the user out, removes the active sessions and login challenges, clears the personal profile data and avatar, disables two-factor authentication, removes the user's privacy settings and block relationships, and replaces the account identity with the **Deleted User** display name. The account can no longer be used to sign in.
 
@@ -397,7 +399,7 @@ The browser also schedules a UI refresh for the next message expiry. This refres
 
 ## Security model and operational guidance
 
-XACIONA includes application-level security controls, but it is not an end-to-end encrypted messenger and should be deployed as a service whose server computer and administrators are trusted.
+XACIONA includes application-level security controls, but it is not an end-to-end encrypted messenger and should be deployed as a service whose server computer and administrators are trusted. Security Layer 4 requires authenticator-app TOTP for every global administrator, provides ten one-time recovery codes, and requires short-lived, single-use, session- and action-scoped step-up verification for sensitive account and administrator changes. See [`docs/SECURITY_LAYER_4.md`](docs/SECURITY_LAYER_4.md).
 
 ### Authentication and sessions
 
@@ -414,9 +416,10 @@ XACIONA includes application-level security controls, but it is not an end-to-en
 - Online presence is based on live WebSocket connections across all of a user's sessions. Revoking one device does not show the user offline while another session remains connected.
 - Personal session controls are located under **Account**. The **Server** section remains dedicated to infrastructure metrics and storage. Existing administrator password-reset and account-deactivation actions revoke every session of the affected account; a separate global session console is not part of this layer.
 - The launcher uses a single Uvicorn process. The WebSocket Hub is process-local; if multiple workers are deliberately used with a shared database, other workers detect revocation on their next 20-second session revalidation rather than receiving an immediate cross-worker event. Immediate multi-worker revocation would require a shared event bus.
-- Five failed password attempts for the same client-address and username key trigger a 60-second login lockout. The failed-attempt counters are held in server memory and reset when the server restarts.
-- Two-factor authentication uses time-based six-digit codes. The server prevents reuse of an already accepted time-step counter and limits attempts for a pending login challenge.
-- TOTP secrets are encrypted at rest with a Fernet key stored in `data/totp.key`.
+- Two-factor authentication uses time-based six-digit codes. The server prevents reuse of an already accepted time-step counter, applies persistent rate limits across login challenges, and supports one-time hashed recovery codes.
+- TOTP secrets are encrypted at rest with a Fernet key stored in `data/totp.key`. Global administrators are forced to enroll TOTP before normal access; recovery codes are single-use and stored as hashes.
+- Sensitive account and global-administrator changes require short-lived, single-use verification grants bound to the user, active session, and exact operation scope. These grants are stored by hash and require fresh password plus TOTP when enrolled.
+- The backend rejects privileged operations for administrators without TOTP, including direct API requests and WebSocket access. Global administrators cannot disable TOTP while retaining the administrator role.
 
 For the implementation details, session schema, API behavior, WebSocket lifecycle, and deployment assumptions, see [`docs/SECURITY_LAYER_2.md`](docs/SECURITY_LAYER_2.md).
 
@@ -529,26 +532,83 @@ Xaciona/
 ├── start.sh
 ├── docs/
 │   ├── ADMIN_ACCOUNT_MANAGEMENT.md
+│   ├── MAINTAINABILITY_REFACTOR.md
 │   ├── SECURITY_LAYER_2.md
-│   └── SECURITY_LAYER_2_ARCHITECTURE_PLAN.md
+│   ├── SECURITY_LAYER_2_ARCHITECTURE_PLAN.md
+│   ├── SECURITY_LAYER_3.md
+│   ├── SECURITY_LAYER_3_ARCHITECTURE_PLAN.md
+│   ├── SECURITY_LAYER_4.md
+│   └── STARTUP_TROUBLESHOOTING.md
+├── tools/
+│   ├── __init__.py
+│   └── recover_admin_2fa.py
 ├── app/
 │   ├── __init__.py
+│   ├── auth_context.py
+│   ├── chat_services.py
 │   ├── config.py
 │   ├── db.py
 │   ├── hub.py
+│   ├── lifecycle.py
 │   ├── main.py
+│   ├── middleware.py
+│   ├── privacy.py
+│   ├── rate_limit.py
+│   ├── rate_limit_helpers.py
 │   ├── security.py
+│   ├── security_factors.py
+│   ├── server_monitor.py
+│   ├── sql.py
+│   ├── routes/
+│   │   ├── __init__.py
+│   │   ├── account_lifecycle.py
+│   │   ├── account_profile.py
+│   │   ├── account_sessions.py
+│   │   ├── admin_accounts.py
+│   │   ├── admin_join_requests.py
+│   │   ├── admin_server.py
+│   │   ├── auth.py
+│   │   ├── groups.py
+│   │   ├── messages.py
+│   │   ├── uploads.py
+│   │   └── websocket.py
 │   └── static/
-│       ├── app.js
+│       ├── app-foundation.js
+│       ├── app-dialogs.js
+│       ├── app-auth.js
+│       ├── app-shell.js
+│       ├── app-server-settings.js
+│       ├── app-user-settings.js
+│       ├── app-conversation.js
+│       ├── app-message-rendering.js
+│       ├── app-message-actions.js
+│       ├── app-members.js
+│       ├── app-uploads.js
+│       ├── app-live.js
+│       ├── app-admin-dialogs.js
 │       ├── brand-logo.png
 │       ├── emoji-data.js
 │       ├── icon.svg
 │       ├── index.html
 │       ├── manifest.webmanifest
 │       ├── style.css
+│       ├── style-base.css
+│       ├── style-theme.css
+│       ├── style-settings.css
+│       ├── style-security.css
+│       ├── style-panels.css
 │       └── theme-init.js
 └── tests/
-    └── test_api.py
+    ├── __init__.py
+    ├── conftest.py
+    ├── helpers.py
+    ├── test_01_accounts.py
+    ├── test_02_messaging.py
+    ├── test_03_server_uploads.py
+    ├── test_04_sessions.py
+    ├── test_05_rate_limits.py
+    ├── test_06_admin_2fa.py
+    └── test_07_security_hygiene.py
 ```
 
 | File or directory | Contents and responsibility |
@@ -558,9 +618,13 @@ Xaciona/
 | `CONTRIBUTING.md` | Contribution workflow, pull-request expectations, contributor representations, and the ownership-preserving license grant required for submitted contributions. |
 | `SECURITY.md` | Private vulnerability-reporting instructions, coordinated-disclosure expectations, authorized-testing guidance, scope, and security limitations. |
 | `docs/ADMIN_ACCOUNT_MANAGEMENT.md` | Administrator account directory, permanent deletion safeguards, data-erasure scope, notifications, and operational notes. |
+| `docs/MAINTAINABILITY_REFACTOR.md` | Backend/frontend module boundaries, consolidated helpers, SQL hardening, test-suite organization, and validation commands. |
 | `docs/SECURITY_LAYER_2.md` | Implemented Security Layer 2 reference for session metadata, owner-scoped session APIs, WebSocket revocation, lifecycle rules, privacy, deployment assumptions, and automated verification. |
 | `docs/SECURITY_LAYER_2_ARCHITECTURE_PLAN.md` | Original Security Layer 2 architecture baseline. |
+| `docs/STARTUP_TROUBLESHOOTING.md` | Startup readiness, host/port, HTTPS, hostname, firewall, and maintenance troubleshooting. |
 | `docs/SECURITY_LAYER_3.md` | Implemented persistent request/failure budgets, progressive cooldowns, HMAC key protection, trusted-proxy configuration, dashboard behavior, retention, operational limits, and verification. |
+| `docs/SECURITY_LAYER_4.md` | Mandatory global-administrator TOTP, one-time recovery codes, scoped step-up grants, privileged-action enforcement, audit records, and offline administrator recovery. |
+| `docs/SECURITY_LAYER_4_ARCHITECTURE_PLAN.md` | Original Security Layer 4 architecture and acceptance plan, marked with the completed implementation reference. |
 | `docs/SECURITY_LAYER_3_ARCHITECTURE_PLAN.md` | Security Layer 3 design baseline, updated to reference the completed implementation. |
 | `.gitignore` | Excludes the runtime `data/` directory, Python virtual environments, bytecode caches, and pytest caches from source control. |
 | `requirements.txt` | Runtime Python dependencies: FastAPI, Uvicorn, WebSocket support, Argon2, cryptography, optional local network discovery, QR-code generation, and `psutil` for live server monitoring. |
@@ -574,17 +638,61 @@ Xaciona/
 | `app/db.py` | Defines the SQLite schema, connection context manager, data-directory initialization, and forward-only migrations, including session IDs and device/activity metadata, persisted server storage settings, and message attachment/deletion metadata. |
 | `app/security.py` | Password hashing and verification with Argon2, cryptographically secure session-token generation, and token hashing before storage. |
 | `app/rate_limit.py` | Persistent SQLite-backed request and failed-verification rate limits, HMAC pseudonymous identifiers, progressive cooldowns, key-integrity checking, event retention, and administrator-safe summaries. |
+| `tools/recover_admin_2fa.py` | Interactive, local-only recovery helper that clears a locked-out global administrator's 2FA enrollment state, revokes sessions, audits the operation, and forces normal mandatory re-enrollment. |
 | `app/hub.py` | Tracks authenticated WebSocket connections by user and exact session, broadcasts live messages and user-state events, filters online presence per recipient, and supports per-session or per-user connection revocation. |
-| `app/main.py` | FastAPI application. Implements authentication, sessions, TOTP, signup and approval, profile and privacy settings, blocking, account management and permanent administrator account-data purging, user and group administration, roles, direct messages, message history, reactions, pins, stars, reports, sender and administrator message deletion, attachment deletion, quota-reserved and bounded chunked uploads, downloads, expiry cleanup, administrator server storage and metrics APIs, WebSocket messaging, security middleware, and static-file delivery. |
-| `app/static/index.html` | HTML shell for the single-page application. Loads the theme initializer, web-app manifest, stylesheet, emoji data, and main JavaScript bundle. Also defines asset cache-version query strings. |
-| `app/static/app.js` | Client-side application logic: sign-in and registration screens, layout rendering, navigation, chat and group controls, settings views, administrator Server dashboard with live storage, performance charts and Users table, Admin Management join-request review and Manage Accounts directory with guarded permanent deletion, message composer, WebSocket handling, galleries, attachment uploads, message menus, reactions, emoji picker, replies, forwarding, starring, pinning, reporting, sender-only and administrator message deletion, deletion tombstones, downloads, account dialogs, and admin interfaces. |
-| `app/static/style.css` | Visual system and responsive layout: monochrome themes, typography, controls, dialogs, chat bubbles, gallery layout, message interaction menus, composer alignment, settings centering, Admin Management account cards and deletion warning, mobile behavior, and animation. |
+| `app/main.py` | Small FastAPI composition root. Creates the application, exposes compatibility imports used by route modules, installs middleware, mounts static files, and registers the routers. Business logic is delegated to `app/routes/` and focused service modules. |
+| `app/auth_context.py` | Resolves authenticated users and session context, device labels, request IP addresses, user-agent metadata, trusted proxy chains, and administrator dependencies. |
+| `app/chat_services.py` | Shared chat domain operations: username/password validation, user/group lookup, membership and role checks, message serialization/storage, and safe orphan-file cleanup. |
+| `app/privacy.py` | User visibility defaults, privacy settings, contact/block relationships, and recipient-specific online-presence filtering. |
+| `app/security_factors.py` | TOTP encryption and validation, session creation/rotation, recovery-code generation and consumption, scoped step-up verification, and security audit helpers. |
+| `app/rate_limit_helpers.py` | Route-facing helpers for request budgets, failure-window policies, reauthentication rules, and consistent HTTP 429 responses. |
+| `app/server_monitor.py` | Server storage snapshots, CPU/memory/network/GPU readings, and administrator-only user storage/activity summaries. |
+| `app/middleware.py` | Request-wide cross-origin checks, mandatory administrator-2FA gating, source-level rate limits, bounded signup-body streaming, and response security headers. |
+| `app/lifecycle.py` | FastAPI lifespan setup, database and rate-limit key initialization, semaphore setup, and scheduled background maintenance. |
+| `app/sql.py` | Safe dynamic UPDATE helper. Table and column identifiers must pass explicit allowlists; all values are supplied through bound SQL parameters. |
+| `app/routes/auth.py` | First-run setup, signup/join-request submission and status, login, 2FA challenge verification, and logout endpoints. |
+| `app/routes/account_sessions.py` | Active-session listing/revocation, password and TOTP verification, authenticator enrollment, recovery-code management, and scoped step-up grants. |
+| `app/routes/account_profile.py` | Profile and privacy updates, avatar management, public profile visibility, and blocked-contact operations. |
+| `app/routes/account_lifecycle.py` | Password rotation, account deactivation, and self-service account deletion with session revocation. |
+| `app/routes/admin_accounts.py` | Administrator account directory, guarded account creation/updates, password resets, deactivation, and permanent account/data deletion. |
+| `app/routes/admin_join_requests.py` | Administrator review, approval, and denial of signup/join requests. |
+| `app/routes/admin_server.py` | Administrator server storage configuration, health/performance metrics, and Security & Rate Limits dashboard APIs. |
+| `app/routes/groups.py` | Group creation, membership, role management, and group lifecycle endpoints. |
+| `app/routes/messages.py` | Direct/group message history, message creation, reactions, replies, forwarding, pins, stars, reporting, and deletion/moderation behavior. |
+| `app/routes/uploads.py` | Upload reservations and chunks, storage/disk quota checks, file downloads, attachment deletion, and expired/orphan media cleanup. |
+| `app/routes/websocket.py` | Authenticated WebSocket lifecycle, per-session revalidation, message/event handling, and revocation-aware disconnects. |
+| `app/static/index.html` | HTML shell for the single-page application. Loads the theme initializer, web-app manifest, CSS entry point, emoji data, and ordered classic JavaScript files. Also defines asset cache-version query strings. |
+| `app/static/app-foundation.js` through `app/static/app-admin-dialogs.js` | Client-side application logic split into ordered classic scripts: shared state and utilities, dialogs, authentication, app shell, Server settings, user settings, conversations, message rendering/actions, members, uploads, live updates, and administrator dialogs. The scripts share globals and must remain in the order declared by `index.html`. |
+| `app/static/style.css` | Ordered CSS entry point. Imports `style-base.css`, `style-theme.css`, `style-settings.css`, `style-security.css`, and `style-panels.css` to preserve cascade order while keeping stylesheets focused. |
 | `app/static/theme-init.js` | Applies the saved light, dark, or system theme before the main stylesheet is painted to reduce theme flicker. |
 | `app/static/emoji-data.js` | Locally bundled emoji catalogue and searchable emoji names used by the reaction picker. |
 | `app/static/brand-logo.png` | Official XACIONA raster logo used by the interface, browser icon, and installable app manifest. |
 | `app/static/icon.svg` | Vector XACIONA icon asset. |
 | `app/static/manifest.webmanifest` | Web application metadata for browser installation, standalone display, theme colors, and application icon. |
-| `tests/test_api.py` | Automated API and application tests for users, groups, roles, authentication, lockout, live messaging, session migration/listing/revocation, WebSocket invalidation, idle revalidation and session isolation, password rotation, TOTP reauthentication, resumable uploads, direct messages, registration approvals, TOTP, profile/privacy, blocking, disappearing messages, account deletion/deactivation, reactions, stars, pins, forwarding, community/admin reporting, local/global message deletion, deletion actor attribution, grouped image downloads, deleted attachment attribution, and administrator account-data purging. |
+| `tests/` | Split regression suites for account/authentication, messaging, server and uploads, sessions, rate limits, administrator 2FA, and security hygiene. Shared fixtures and TestClient helpers live in `conftest.py` and `helpers.py`. |
+| `tests/conftest.py` | Test data isolation, shared application initialization, fixtures, and cleanup between tests. |
+| `tests/helpers.py` | Reusable TestClient construction and account/session/message helper routines. |
+| `tests/test_01_accounts.py` | Signup, login, profile, privacy, and account lifecycle tests. |
+| `tests/test_02_messaging.py` | Direct/group messaging, membership, reactions, moderation, deletion, and related workflows. |
+| `tests/test_03_server_uploads.py` | Server dashboard, storage policy, upload streaming, chunk reservations, and file-serving tests. |
+| `tests/test_04_sessions.py` | Session migration, active-session management, WebSocket revocation, and password/session rotation tests. |
+| `tests/test_05_rate_limits.py` | Persistent request budgets, failed-verification cooldowns, concurrency, and proxy/rate-limit behavior. |
+| `tests/test_06_admin_2fa.py` | Mandatory administrator 2FA, recovery codes, scoped step-up grants, administrator promotion, and offline recovery tests. |
+| `tests/test_07_security_hygiene.py` | SQL binding/injection regressions, hardcoded-secret pattern checks, function-definition checks, and source-module size limits. |
+
+## Code organization and maintenance boundaries
+
+The backend is organized by responsibility rather than keeping all endpoints in one file:
+
+- `app/main.py` composes the FastAPI application and registers routers.
+- `app/routes/` contains endpoint groups for authentication, account sessions/profile/lifecycle, administrator accounts and join requests, server settings, groups, messages, uploads, and WebSockets.
+- `app/auth_context.py`, `app/privacy.py`, `app/chat_services.py`, `app/security_factors.py`, `app/rate_limit_helpers.py`, and `app/server_monitor.py` hold reusable services shared by route handlers.
+- `app/middleware.py` enforces request-level security controls; `app/lifecycle.py` manages startup and background maintenance.
+- `app/sql.py` centralizes allowlisted dynamic row updates. Values are bound as SQL parameters; dynamic identifiers must pass explicit allowlists.
+- `app/static/` keeps browser logic in ordered classic scripts and CSS in ordered imported files. The script order in `index.html` is intentional because the scripts share the same browser global scope.
+- `tests/` is divided into focused suites so security-sensitive flows can be run and diagnosed independently.
+
+Avoid adding new route handlers to `app/main.py`. Put the handler in the matching router and place reusable non-HTTP logic in a service module. Keep source modules below 500 lines where practical, and preserve the classic-script/CSS import order when changing frontend assets.
 
 ## API and real-time interface overview
 
@@ -595,11 +703,12 @@ The API is implemented in `app/main.py`. It requires a valid session for protect
 | `/api/setup*` | First-run setup status and initial administrator creation. |
 | `/api/signup`, `/api/join-request/*` | Submit, inspect, and resubmit account join requests. |
 | `/api/login`, `/api/login/2fa`, `/api/logout`, `/api/me` | Authentication, second-factor challenge, sign-out, and current-user profile. |
-| `/api/me/sessions`, `/api/me/sessions/{session_id}`, `/api/me/sessions/revoke-others` | List the current user's sessions, revoke one owned session, or sign out all other devices with password and optional TOTP reauthentication. |
-| `/api/me/profile`, `/api/me/privacy`, `/api/me/blocked*`, `/api/me/password`, `/api/me/delete`, `/api/me/deactivate`, `/api/me/totp/*` | User profile, privacy, block list, password/session rotation, account lifecycle, and TOTP management. |
+| `/api/me/sessions`, `/api/me/sessions/{session_id}`, `/api/me/sessions/revoke-others` | List the current user's sessions, revoke one owned session, or sign out all other devices with password and fresh TOTP/recovery reauthentication when enabled. |
+| `/api/me/profile`, `/api/me/privacy`, `/api/me/blocked*`, `/api/me/password`, `/api/me/delete`, `/api/me/deactivate`, `/api/me/totp/*` | User profile, privacy, block list, password/session rotation, account lifecycle, authenticator enrollment, disable, and recovery-code management. |
+| `/api/me/security/status`, `/api/me/security/verify` | Read the current account's 2FA/enrollment/recovery-code status and issue a two-minute single-use action-scoped verification grant. |
 | `/api/admin/*` | Join-request decisions, account directory and permanent account-data purge, group administration, server storage dashboard, live metrics, user activity overview, and storage quota changes. |
 | `/api/admin/server/security` | Global-administrator-only, read-only summary of persistent rate-limit policies, cooldowns, and recent security events. |
-| `/api/admin/accounts`, `/api/admin/accounts/{id}` | Administrator-only account inventory and irreversible account/data deletion with password and optional TOTP reauthentication. |
+| `/api/admin/accounts`, `/api/admin/accounts/{id}` | Administrator-only account inventory and irreversible account/data deletion protected by fresh identity verification. |
 | `/api/users`, `/api/groups`, `/api/dm`, `/api/groups/{id}/members/*` | User directory, group and direct-message discovery, and group membership. |
 | `/api/groups/{id}/messages` | Authorized conversation history with pagination. |
 | `/api/messages/{id}`, `/api/messages/{id}/reactions`, `/pin`, `/star`, `/report`, `/attachment`, `/download` | Local or global message deletion, reactions, pin, star, moderation report, attachment removal, and download operations. |
@@ -617,7 +726,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The current test module contains coverage for the major authentication, authorization, account, messaging, file-transfer, moderation, and server administration behaviors, including attachment attribution, externally missing blobs, message deletion permissions, report labels, storage quota settings and emergency-reserve warnings, administrator-only dashboard access, user/group visibility, and upload chunk-size enforcement. Tests use a temporary test database and should not be run against a live production data directory.
+The split test suites cover authentication, authorization, account lifecycle, messaging, file transfer, moderation, administrator 2FA, session revocation, rate limiting, server administration, and source-level security hygiene. This revision contains 68 automated tests. Tests use a temporary test database and should not be run against a live production data directory.
 
 ## Known limitations
 
@@ -628,7 +737,7 @@ The current test module contains coverage for the major authentication, authoriz
 - Expired messages are permanently removed when the server expiry-cleanup routine is invoked at startup or by applicable history/download requests. An idle server may therefore retain expired rows until the next cleanup trigger.
 - The item labelled Drive is a local folder picker, not a cloud storage integration.
 - Video calls, voice calls, cloud-drive integrations, and end-to-end encryption are not implemented in this repository revision.
-- Login failure counters are held in process memory and are reset when the server restarts.
+- Authentication and reauthentication failure counters are stored persistently in SQLite and survive application restarts. See [`docs/SECURITY_LAYER_3.md`](docs/SECURITY_LAYER_3.md).
 - SQLite and a single server process are suitable for modest deployments, but capacity should be tested with the expected user count, file sizes, and message volume.
 
 For security-sensitive or public-facing use, review the source, harden the host and network, install a trusted TLS certificate, and perform an independent security assessment before deployment.

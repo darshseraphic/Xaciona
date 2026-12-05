@@ -6,7 +6,7 @@ from argon2.exceptions import InvalidHashError, VerificationError
 
 _ph = PasswordHasher()
 # Used so a login attempt for an unknown user costs the same time as a real one.
-_DUMMY_HASH = _ph.hash("not-a-real-password")
+_DUMMY_HASH = _ph.hash(secrets.token_urlsafe(32))
 
 
 def hash_password(password: str) -> str:

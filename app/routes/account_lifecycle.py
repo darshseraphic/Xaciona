@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+from fastapi import APIRouter
+from .. import main as core
+
+router = APIRouter()
+
+class PasswordIn(core.BaseModel):
+    new_password: str
+    old_password: str | None = None  # accepted for older clients; step-up is the authoritative check
+
+@router.post("/api/me/password")
+async def change_password(body: PasswordIn, request: core.Request, response: core.Response,
+                          background_tasks: core.BackgroundTasks,
+                          context: dict = core.Depends(core.current_session_context)):
+    user = context["user"]
+    current_session = context["session"]
+    core._require_step_up(request, user, "account.password.change")
+    core.check_password(body.new_password)
+    rotated_token = core.new_token()
+    rotated_hash = core.hash_token(rotated_token)
+    with core.db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        current_row = c.execute(
+            "SELECT token_hash FROM sessions WHERE session_id=? AND token_hash=? AND user_id=? AND expires_at>?",
+            (current_session["session_id"], current_session["token_hash"], user["id"], core.now()),
+        ).fetchone()
+        if not current_row:
+            raise core.HTTPException(401, "Your session has expired. Sign in again.")
+        revoked_ids = [r[0] for r in c.execute(
+            "SELECT session_id FROM sessions WHERE user_id=? AND session_id<>?",
+            (user["id"], current_session["session_id"]),
+        ).fetchall()]
+        c.execute("UPDATE users SET password_hash=? WHERE id=?", (core.hash_password(body.new_password), user["id"]))
+        c.execute("DELETE FROM sessions WHERE user_id=? AND session_id<>?",
+                  (user["id"], current_session["session_id"]))
+        rotated_at = core.now()
+        c.execute("UPDATE sessions SET token_hash=?,last_seen_at=?,expires_at=? WHERE session_id=? AND user_id=?",
+                  (rotated_hash, rotated_at, rotated_at + core.SESSION_SECONDS, current_session["session_id"], user["id"]))
+        c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
+        c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (user["id"],))
+        core._audit_security_event(c, request, event_type="password_changed", result="success", actor_user_id=int(user["id"]))
+    response.set_cookie(core.COOKIE, rotated_token, max_age=core.SESSION_SECONDS, httponly=True, samesite="strict",
+                        secure=request.url.scheme == "https", path="/")
+    for revoked_id in revoked_ids:
+        await core.hub.kick_session(revoked_id)
+    # Run after the response has delivered the rotated HttpOnly cookie. This
+    # closes every tab bound to the old token without racing the browser's
+    # follow-up /api/me check against the Set-Cookie response.
+    background_tasks.add_task(core.hub.kick_session, current_session["session_id"])
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "sessions_revoked": len(revoked_ids), "session_rotated": True}
+
+class DeleteAccountIn(core.BaseModel):
+    confirmation: str
+    password: str | None = None  # ignored by current clients; verification is supplied via step-up grant
+
+@router.post("/api/me/delete")
+async def delete_my_account(body: DeleteAccountIn, response: core.Response,
+                            request: core.Request, user: dict = core.Depends(core.current_user)):
+    if body.confirmation != "DELETE":
+        raise core.HTTPException(422, 'Type "DELETE" to confirm account deletion')
+    core._require_step_up(request, user, "account.delete")
+    with core.db() as c:
+        if user["is_admin"] and c.execute("SELECT COUNT(*) FROM users WHERE is_admin=1 AND is_active=1").fetchone()[0] <= 1:
+            raise core.HTTPException(409, "Add another administrator before deleting the only admin account")
+        # Preserve historical messages and file ownership references, but remove
+        # credentials and personal profile data so this account can no longer be used.
+        tombstone_username = f"deleted_{user['id']}_{core.uuid.uuid4().hex[:10]}"
+        c.execute("UPDATE users SET username=?, display_name='Deleted User', bio='', avatar_mime=NULL, "
+                  "avatar_blob=NULL, password_hash=?, is_admin=0, is_active=0, deactivated_until=NULL, "
+                  "totp_enabled=0,totp_secret_enc=NULL,totp_pending_secret_enc=NULL,totp_last_counter=-1 "
+                  "WHERE id=?", (tombstone_username, core.hash_password(core.uuid.uuid4().hex), user["id"]))
+        c.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+        c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
+        c.execute("DELETE FROM user_settings WHERE user_id=?", (user["id"],))
+        c.execute("DELETE FROM privacy_exceptions WHERE user_id=? OR excluded_user_id=?", (user["id"], user["id"]))
+        c.execute("DELETE FROM blocked_users WHERE blocker_id=? OR blocked_id=?", (user["id"], user["id"]))
+        c.execute("DELETE FROM uploads WHERE user_id=?", (user["id"],))
+        core._audit_security_event(c, request, event_type="account_deleted", result="success",
+                              actor_user_id=int(user["id"]), action_scope="account.delete")
+        c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (user["id"],))
+        c.execute("DELETE FROM totp_recovery_codes WHERE user_id=?", (user["id"],))
+    response.delete_cookie(core.COOKIE, path="/")
+    await core.hub.kick(user["id"])
+    await core.hub.send_to_all({"type": "users_changed"})
+    await core.hub.broadcast_presence()
+    return {"ok": True}
+
+class DeactivateAccountIn(core.BaseModel):
+    period: str
+    custom_until: int | None = None
+    password: str | None = None  # legacy field; identity is verified using a scoped grant
+
+@router.post("/api/me/deactivate")
+async def deactivate_my_account(body: DeactivateAccountIn, request: core.Request, response: core.Response,
+                                user: dict = core.Depends(core.current_user)):
+    core._require_step_up(request, user, "account.deactivate")
+    current = core.now()
+    if body.period == "7_days":
+        until = current + 7 * 86400
+    elif body.period == "1_month":
+        until = core.add_calendar_months(current, 1)
+    elif body.period == "6_months":
+        until = core.add_calendar_months(current, 6)
+    elif body.period == "custom":
+        until = body.custom_until or 0
+        if until < current + 60 or until > current + 366 * 86400:
+            raise core.HTTPException(422, "Choose a future date within the next year")
+    else:
+        raise core.HTTPException(422, "Choose a valid deactivation period")
+    with core.db() as c:
+        if user["is_admin"] and c.execute("SELECT COUNT(*) FROM users WHERE is_admin=1 AND is_active=1").fetchone()[0] <= 1:
+            raise core.HTTPException(409, "Add another administrator before deactivating the only admin account")
+        c.execute("UPDATE users SET is_active=0, deactivated_until=? WHERE id=?", (until, user["id"]))
+        c.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+        c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
+        c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (user["id"],))
+        core._audit_security_event(c, request, event_type="account_deactivated", result="success",
+                              actor_user_id=int(user["id"]), action_scope="account.deactivate",
+                              metadata={"deactivated_until": until})
+    response.delete_cookie(core.COOKIE, path="/")
+    await core.hub.kick(user["id"])
+    await core.hub.send_to_all({"type": "users_changed"})
+    await core.hub.broadcast_presence()
+    return {"ok": True, "deactivated_until": until}

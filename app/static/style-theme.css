@@ -1,0 +1,500 @@
+/* ---------- theme mode and text selection ---------- */
+::selection { background: #000; color: #fff; }
+:root[data-theme="dark"] ::selection { background: #fff; color: #000; }
+:root[data-theme="system"] { color-scheme: light dark; }
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+
+:root[data-theme="dark"] {
+  --page: #101010;
+  --bg: #171717;
+  --panel: #191919;
+  --surface: #242424;
+  --ink: #f3f3f3;
+  --muted: #a0a0a0;
+  --rule: #363636;
+  --accent: #f1f1f1;
+  --accent-ink: #111;
+  --mine: #f1f1f1;
+  --notice: #c7c7c7;
+  --notice-bg: #262626;
+  --danger: #efb0b0;
+  --online: #bdbdbd;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] ::selection { background: #fff; color: #000; }
+  :root[data-theme="system"] {
+    --page: #101010;
+    --bg: #171717;
+    --panel: #191919;
+    --surface: #242424;
+    --ink: #f3f3f3;
+    --muted: #a0a0a0;
+    --rule: #363636;
+    --accent: #f1f1f1;
+    --accent-ink: #111;
+    --mine: #f1f1f1;
+    --notice: #c7c7c7;
+    --notice-bg: #262626;
+    --danger: #efb0b0;
+    --online: #bdbdbd;
+  }
+}
+
+:root[data-theme="dark"] body,
+:root[data-theme="dark"] .convo,
+:root[data-theme="dark"] .convo-head,
+:root[data-theme="dark"] .messages,
+:root[data-theme="dark"] .composer,
+:root[data-theme="dark"] .rail,
+:root[data-theme="dark"] .rail-foot,
+:root[data-theme="dark"] .members,
+:root[data-theme="dark"] dialog,
+:root[data-theme="dark"] .auth-card {
+  background: var(--bg);
+  color: var(--ink);
+}
+:root[data-theme="dark"] .rail-head,
+:root[data-theme="dark"] .convo-head,
+:root[data-theme="dark"] .composer,
+:root[data-theme="dark"] .rail-foot,
+:root[data-theme="dark"] .members,
+:root[data-theme="dark"] dialog > header { border-color: var(--rule); }
+:root[data-theme="dark"] .searchbar,
+:root[data-theme="dark"] .filter-tabs,
+:root[data-theme="dark"] .gitem.active,
+:root[data-theme="dark"] .gitem:hover,
+:root[data-theme="dark"] .composer textarea,
+:root[data-theme="dark"] .composer .attach,
+:root[data-theme="dark"] .actions .btn,
+:root[data-theme="dark"] .checklist,
+:root[data-theme="dark"] .choices label,
+:root[data-theme="dark"] .upload,
+:root[data-theme="dark"] .notice-card {
+  background: #222;
+  border-color: #363636;
+  color: var(--ink);
+}
+:root[data-theme="dark"] .filter-tabs::before { background: #3a3a3a; border-color: #4a4a4a; }
+:root[data-theme="dark"] .filter-tab.active { color: #fff; }
+:root[data-theme="dark"] .filter-tab.active .tab-count { background: #eee; color: #111; }
+:root[data-theme="dark"] .tab-count { background: #3a3a3a; color: #ccc; }
+:root[data-theme="dark"] .gitem .name,
+:root[data-theme="dark"] .msg .meta b,
+:root[data-theme="dark"] .notice-card .meta b,
+:root[data-theme="dark"] .brand-copy > span,
+:root[data-theme="dark"] .me .who span,
+:root[data-theme="dark"] .convo-head .sub { color: #b5b5b5; }
+:root[data-theme="dark"] .gitem .stamp,
+:root[data-theme="dark"] .preview,
+:root[data-theme="dark"] .msg .meta time,
+:root[data-theme="dark"] .notice-card .meta time,
+:root[data-theme="dark"] .day,
+:root[data-theme="dark"] .file .fsize,
+:root[data-theme="dark"] .upload .ustate,
+:root[data-theme="dark"] .readonly-note { color: #929292; }
+:root[data-theme="dark"] .avatar { background: #393939; color: #f1f1f1; }
+:root[data-theme="dark"] .presence-dot { border-color: #191919; }
+:root[data-theme="dark"] .account-status { background: #ddd; box-shadow: 0 0 0 3px #333; }
+:root[data-theme="dark"] .bubble { background: #2b2b2b; color: #f3f3f3; }
+:root[data-theme="dark"] .msg.mine .bubble,
+:root[data-theme="dark"] .msg.mine .attachment-bubble { background: #f1f1f1; color: #111; }
+:root[data-theme="dark"] .msg.mine .meta b,
+:root[data-theme="dark"] .msg.mine .meta time { color: #a0a0a0; }
+:root[data-theme="dark"] .attachment-bubble { background: #2b2b2b; border-color: #414141; color: #f3f3f3; }
+:root[data-theme="dark"] .file { background: #303030; border-color: #484848; color: #f3f3f3; }
+:root[data-theme="dark"] .msg.mine .file { background: transparent; border-color: #555; color: #111; }
+:root[data-theme="dark"] .msg.mine .attachment-bubble .file { background: transparent; border: 0; color: inherit; }
+:root[data-theme="dark"] .notice-card { border-left-color: #777; }
+:root[data-theme="dark"] .day::before,
+:root[data-theme="dark"] .day::after { background: #333; }
+:root[data-theme="dark"] .composer textarea { color: var(--ink); }
+:root[data-theme="dark"] .composer textarea:focus,
+:root[data-theme="dark"] input:focus,
+:root[data-theme="dark"] select:focus,
+:root[data-theme="dark"] textarea:focus { background: #292929; }
+:root[data-theme="dark"] .btn { background: #222; border-color: #3b3b3b; color: var(--ink); }
+:root[data-theme="dark"] .btn:hover,
+:root[data-theme="dark"] .icon-btn:hover,
+:root[data-theme="dark"] .attachment-option:hover { background: #303030; border-color: #484848; color: #fff; }
+:root[data-theme="dark"] .btn.primary { background: #f1f1f1; border-color: #f1f1f1; color: #111; }
+:root[data-theme="dark"] .start-chat { background: #f1f1f1; color: #111; }
+:root[data-theme="dark"] .start-chat:hover { background: #ddd; }
+:root[data-theme="dark"] .send-btn { background: #f1f1f1; color: #111; }
+:root[data-theme="dark"] .send-btn:hover { background: #ddd; }
+:root[data-theme="dark"] .attachment-menu { background: #202020; border-color: #3b3b3b; }
+:root[data-theme="dark"] .attachment-option { color: #f3f3f3; }
+:root[data-theme="dark"] .attachment-option svg { color: #aaa; }
+:root[data-theme="dark"] .brand-mark { background: #f1f1f1; color: #111; }
+:root[data-theme="dark"] .icon-btn { color: #c4c4c4; }
+:root[data-theme="dark"] .auth-card { border-color: #383838; box-shadow: 0 18px 55px rgba(0,0,0,.35); }
+:root[data-theme="dark"] .messages.dragging::after { background: rgba(25,25,25,.94); color: #eee; border-color: #777; }
+:root[data-theme="dark"] .chat-search-input { background: #222 !important; border-color: #393939 !important; color: #eee; }
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] body,
+  :root[data-theme="system"] .convo,
+  :root[data-theme="system"] .convo-head,
+  :root[data-theme="system"] .messages,
+  :root[data-theme="system"] .composer,
+  :root[data-theme="system"] .rail,
+  :root[data-theme="system"] .rail-foot,
+  :root[data-theme="system"] .members,
+  :root[data-theme="system"] dialog,
+  :root[data-theme="system"] .auth-card { background: var(--bg); color: var(--ink); }
+  :root[data-theme="system"] .rail-head,
+  :root[data-theme="system"] .convo-head,
+  :root[data-theme="system"] .composer,
+  :root[data-theme="system"] .rail-foot,
+  :root[data-theme="system"] .members,
+  :root[data-theme="system"] dialog > header { border-color: var(--rule); }
+  :root[data-theme="system"] .searchbar,
+  :root[data-theme="system"] .filter-tabs,
+  :root[data-theme="system"] .gitem.active,
+  :root[data-theme="system"] .gitem:hover,
+  :root[data-theme="system"] .composer textarea,
+  :root[data-theme="system"] .composer .attach,
+  :root[data-theme="system"] .actions .btn,
+  :root[data-theme="system"] .checklist,
+  :root[data-theme="system"] .choices label,
+  :root[data-theme="system"] .upload,
+  :root[data-theme="system"] .notice-card { background: #222; border-color: #363636; color: var(--ink); }
+  :root[data-theme="system"] .filter-tabs::before { background: #3a3a3a; border-color: #4a4a4a; }
+  :root[data-theme="system"] .filter-tab.active { color: #fff; }
+  :root[data-theme="system"] .filter-tab.active .tab-count { background: #eee; color: #111; }
+  :root[data-theme="system"] .tab-count { background: #3a3a3a; color: #ccc; }
+  :root[data-theme="system"] .gitem .name,
+  :root[data-theme="system"] .msg .meta b,
+  :root[data-theme="system"] .notice-card .meta b,
+  :root[data-theme="system"] .brand-copy > span,
+  :root[data-theme="system"] .me .who span,
+  :root[data-theme="system"] .convo-head .sub { color: #b5b5b5; }
+  :root[data-theme="system"] .gitem .stamp,
+  :root[data-theme="system"] .preview,
+  :root[data-theme="system"] .msg .meta time,
+  :root[data-theme="system"] .notice-card .meta time,
+  :root[data-theme="system"] .day,
+  :root[data-theme="system"] .file .fsize,
+  :root[data-theme="system"] .upload .ustate,
+  :root[data-theme="system"] .readonly-note { color: #929292; }
+  :root[data-theme="system"] .avatar { background: #393939; color: #f1f1f1; }
+  :root[data-theme="system"] .presence-dot { border-color: #191919; }
+  :root[data-theme="system"] .account-status { background: #ddd; box-shadow: 0 0 0 3px #333; }
+  :root[data-theme="system"] .bubble { background: #2b2b2b; color: #f3f3f3; }
+  :root[data-theme="system"] .msg.mine .bubble,
+  :root[data-theme="system"] .msg.mine .attachment-bubble { background: #f1f1f1; color: #111; }
+  :root[data-theme="system"] .msg.mine .meta b,
+  :root[data-theme="system"] .msg.mine .meta time { color: #a0a0a0; }
+  :root[data-theme="system"] .attachment-bubble { background: #2b2b2b; border-color: #414141; color: #f3f3f3; }
+  :root[data-theme="system"] .file { background: #303030; border-color: #484848; color: #f3f3f3; }
+  :root[data-theme="system"] .msg.mine .file { background: transparent; border-color: #555; color: #111; }
+  :root[data-theme="system"] .msg.mine .attachment-bubble .file { background: transparent; border: 0; color: inherit; }
+:root[data-theme="dark"] .msg.mine .attachment-bubble .file { background: transparent; border: 0; color: inherit; }
+  :root[data-theme="system"] .day::before,
+  :root[data-theme="system"] .day::after { background: #333; }
+  :root[data-theme="system"] .btn { background: #222; border-color: #3b3b3b; color: var(--ink); }
+  :root[data-theme="system"] .btn:hover,
+  :root[data-theme="system"] .icon-btn:hover,
+  :root[data-theme="system"] .attachment-option:hover { background: #303030; border-color: #484848; color: #fff; }
+  :root[data-theme="system"] .btn.primary,
+  :root[data-theme="system"] .start-chat { background: #f1f1f1; border-color: #f1f1f1; color: #111; }
+  :root[data-theme="system"] .send-btn { background: #f1f1f1; color: #111; }
+  :root[data-theme="system"] .attachment-menu { background: #202020; border-color: #3b3b3b; }
+  :root[data-theme="system"] .attachment-option { color: #f3f3f3; }
+  :root[data-theme="system"] .attachment-option svg { color: #aaa; }
+  :root[data-theme="system"] .brand-mark { background: #f1f1f1; color: #111; }
+  :root[data-theme="system"] .icon-btn { color: #c4c4c4; }
+  :root[data-theme="system"] .auth-card { border-color: #383838; box-shadow: 0 18px 55px rgba(0,0,0,.35); }
+  :root[data-theme="system"] .messages.dragging::after { background: rgba(25,25,25,.94); color: #eee; border-color: #777; }
+  :root[data-theme="system"] .chat-search-input { background: #222 !important; border-color: #393939 !important; color: #eee; }
+}
+
+/* The outer shell stays edge-to-edge; the login surface uses the matching 43px outer arc. */
+.auth-card, dialog { border-radius: var(--outer-radius); }
+.searchbar, .filter-tabs, .gitem, .bubble, .attachment-bubble, .file, .composer textarea, .attachment-menu, .notice-card, .upload, .checklist { border-radius: var(--inner-radius); }
+.auth-card input { border-radius: var(--inner-radius); }
+
+.inner-element { border-radius: var(--inner-radius); }
+.outer-card { padding: 15px; border-radius: var(--outer-radius); border: 1px solid var(--rule); }
+
+.msg .attachment-bubble .file, .msg.mine .attachment-bubble .file { margin: 0; border: 0; background: transparent; color: inherit; padding: 5px 7px; }
+
+
+/* Mobile login fields: preserve readable foreground/background during focus and browser autofill. */
+.auth-card input,
+.auth-card input:focus,
+.auth-card input:active,
+.auth-card input:-webkit-autofill,
+.auth-card input:-webkit-autofill:hover,
+.auth-card input:-webkit-autofill:focus,
+.auth-card input:-webkit-autofill:active,
+.auth-card input:autofill {
+  background-color: var(--surface) !important;
+  color: var(--ink) !important;
+  -webkit-text-fill-color: var(--ink) !important;
+  caret-color: var(--ink) !important;
+  border-color: var(--rule);
+}
+.auth-card input:-webkit-autofill,
+.auth-card input:-webkit-autofill:hover,
+.auth-card input:-webkit-autofill:focus,
+.auth-card input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 1000px var(--surface) inset !important;
+  box-shadow: 0 0 0 1000px var(--surface) inset !important;
+}
+
+/* Compact message rhythm: clear separation between senders, tight stacking within a burst. */
+.msg {
+  margin-block: 7px 2px;
+  transition: margin .18s ease;
+}
+.msg.cont { margin-top: 0; margin-bottom: 0; }
+.msg .meta { margin-bottom: 3px; }
+.msg .bubble, .msg .attachment-bubble {
+  transition: background-color .18s ease, border-color .18s ease, color .18s ease;
+}
+@media (max-width: 720px) {
+  .msg { max-width: 94%; gap: 7px; margin-block: 6px 2px; }
+  .msg.cont { margin-top: 0; margin-bottom: 0; }
+  .msg > .avatar { width: 28px; height: 28px; }
+  .bubble { padding: 8px 11px; font-size: 12px; }
+  .day { margin: 10px 0 11px; }
+}
+
+/* Attachment-first message layout: controls and timestamps overlay the media. */
+.msg-content { gap: 4px; }
+.msg .meta { margin: 0 0 2px 2px; }
+.msg .bubble {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  min-width: 52px;
+  padding: 9px 11px 20px;
+  line-height: 1.45;
+}
+.msg .body { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg .message-time {
+  position: absolute;
+  right: 9px;
+  bottom: 5px;
+  color: currentColor;
+  opacity: .58;
+  font-size: 8px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.msg .attachment-bubble {
+  position: relative;
+  max-width: min(100%, 440px);
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 22px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.msg .image-attachment { isolation: isolate; }
+.msg .media-open { display: block; max-width: 100%; line-height: 0; }
+.msg .image-attachment .thumb {
+  display: block;
+  width: auto;
+  max-width: min(100%, 440px);
+  max-height: 310px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  object-fit: contain;
+  background: #111;
+}
+.msg .media-download {
+  position: absolute;
+  z-index: 2;
+  top: 9px;
+  right: 9px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255,255,255,.22);
+  border-radius: 50%;
+  background: rgba(20,20,20,.72);
+  color: #fff;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  text-decoration: none;
+  transition: background .16s ease, transform .16s ease;
+}
+.msg .media-download:hover { background: rgba(0,0,0,.92); transform: translateY(-1px); }
+.msg .media-download svg { width: 16px; height: 16px; }
+.msg .media-caption {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  min-height: 45px;
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  padding: 21px 58px 9px 11px;
+  background: linear-gradient(180deg, transparent, rgba(0,0,0,.72));
+  color: #fff;
+  pointer-events: none;
+}
+.msg .media-filename {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 650;
+}
+.msg .media-caption .fsize { flex: none; color: rgba(255,255,255,.72); font-size: 9px; }
+.msg .media-time {
+  position: absolute;
+  z-index: 3;
+  right: 10px;
+  bottom: 8px;
+  padding: 3px 6px;
+  border: 1px solid rgba(255,255,255,.16);
+  border-radius: 20px;
+  background: rgba(0,0,0,.48);
+  color: #fff;
+  font-size: 8px;
+  line-height: 1.1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.msg .file-attachment {
+  min-width: min(270px, 100%);
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 52px 19px 11px;
+  background: var(--surface);
+  border-color: var(--rule);
+}
+.msg .file-symbol {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--muted);
+}
+.msg .file-symbol svg { width: 17px; height: 17px; }
+.msg .file-info { min-width: 0; display: grid; gap: 3px; }
+.msg .file-info .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; font-weight: 650; }
+.msg .file-info .fsize { color: var(--muted); font-size: 9px; }
+.msg .file-attachment .media-time { right: 10px; bottom: 7px; padding: 0; border: 0; background: transparent; color: var(--muted); }
+.msg .file-attachment .media-download { top: 9px; right: 9px; width: 30px; height: 30px; background: var(--bg); color: var(--ink); border-color: var(--rule); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.msg.mine .file-attachment { background: var(--mine); border-color: var(--mine); color: var(--accent-ink); }
+.msg.mine .file-symbol { background: rgba(127,127,127,.14); color: currentColor; }
+.msg.mine .file-info .fsize, .msg.mine .file-attachment .media-time { color: currentColor; opacity: .62; }
+.msg.mine .file-attachment .media-download { background: rgba(127,127,127,.14); border-color: rgba(127,127,127,.24); color: currentColor; }
+.msg.mine .bubble { background: var(--mine); color: var(--accent-ink); }
+.msg:not(.mine) .bubble { background: var(--surface); color: var(--ink); }
+.msg.cont .meta { display: none; }
+.notice-card .meta time { display: none; }
+@media (max-width: 720px) {
+  .msg .image-attachment { max-width: min(100%, 380px); }
+  .msg .image-attachment .thumb { max-width: 100%; max-height: 280px; }
+  .msg .file-attachment { min-width: min(245px, 100%); }
+  .msg .media-download { width: 32px; height: 32px; }
+}
+
+/* ---------- signup profile details ---------- */
+.auth { overflow-y: auto; }
+.auth-card { width: min(460px, 100%); }
+.auth-card .profile-form .field { margin-bottom: 11px; }
+.profile-photo-row { display: flex; align-items: center; gap: 13px; margin: 0 0 17px; }
+.profile-photo-picker { position: relative; width: 78px; height: 78px; flex: none; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
+.profile-photo-preview { width: 78px; height: 78px; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--rule); border-radius: 50%; background: var(--surface); color: var(--muted); font-size: 31px; transition: border-color .16s ease, transform .16s ease; }
+.profile-photo-picker:hover .profile-photo-preview { border-color: #999; transform: scale(1.025); }
+.profile-photo-preview img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.profile-photo-edit { position: absolute; right: -1px; bottom: -1px; width: 27px; height: 27px; display: grid; place-items: center; border: 2px solid var(--bg); border-radius: 50%; background: #272727; color: #fff; }
+.profile-photo-edit svg { width: 13px; height: 13px; }
+.profile-photo-help { color: var(--muted); font-size: 12px; }
+.profile-file-input { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; overflow: hidden !important; clip: rect(0,0,0,0) !important; white-space: nowrap !important; border: 0 !important; }
+.btn.profile-done { width: 100%; min-height: 44px; margin-top: 2px; border-color: #bdbdbd; background: #bdbdbd; color: #fff; font-weight: 650; transition: background .2s ease, color .2s ease, border-color .2s ease, transform .2s ease; }
+.btn.profile-done.ready { border-color: #272727; background: #272727; color: #fff; }
+.btn.profile-done:disabled { opacity: 1; cursor: not-allowed; }
+.avatar { position: relative; overflow: hidden; }
+/* Keep sender portraits visible on every message row, including compact continuation rows. */
+.msg > .avatar { visibility: visible !important; opacity: 1; }
+.avatar.has-image { background: transparent !important; }
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; border-radius: inherit; object-fit: cover; opacity: 0; transition: opacity .12s ease; }
+.avatar.has-image img { opacity: 1; }
+.msg.private-message .msg-content { padding-top: 0; }
+
+:root[data-theme="dark"] .btn.profile-done { border-color: #555; background: #555; color: #ddd; }
+:root[data-theme="dark"] .btn.profile-done.ready { border-color: #f1f1f1; background: #f1f1f1; color: #111; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .btn.profile-done { border-color: #555; background: #555; color: #ddd; }
+  :root[data-theme="system"] .btn.profile-done.ready { border-color: #f1f1f1; background: #f1f1f1; color: #111; }
+}
+@media (max-width: 720px) {
+  .auth { min-height: var(--app-height, 100dvh); padding: 18px 14px; place-items: safe center; }
+  .auth-card { padding: 25px 21px; margin: auto 0; }
+  .profile-photo-row { margin-bottom: 14px; }
+}
+.user-choice-copy { display: grid; min-width: 0; gap: 2px; }
+.user-choice-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-choice-bio { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Profile picture cropper */
+.avatar-crop-dialog {
+  width: min(430px, calc(100% - 24px));
+  max-height: min(90vh, 720px);
+  overflow: hidden;
+}
+.avatar-crop-dialog > header { gap: 12px; }
+.avatar-crop-dialog > header .icon-btn { width: 36px; height: 36px; border-radius: 13px; }
+.avatar-crop-body { display: grid; justify-items: center; gap: 13px; padding: 20px 22px 22px; }
+.avatar-crop-stage {
+  position: relative;
+  width: min(300px, calc(100vw - 96px));
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: #111;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.avatar-crop-stage:active { cursor: grabbing; }
+.avatar-crop-stage img {
+  position: absolute;
+  display: block;
+  max-width: none;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.avatar-crop-hint { margin: 0; color: var(--muted); font-size: 12px; text-align: center; }
+.avatar-crop-zoom { width: min(300px, 100%); display: grid; grid-template-columns: auto minmax(90px, 1fr) 45px; gap: 12px; align-items: center; color: var(--ink); font-size: 12px; }
+.avatar-crop-zoom input { width: 100%; accent-color: var(--ink); }
+.avatar-crop-zoom-value { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.avatar-crop-actions { width: min(300px, 100%); margin-top: 2px; }
+.avatar-crop-actions .btn { min-width: 104px; }
+.avatar-crop-actions .btn.primary { flex: 1; }
+.profile-photo-picker.is-loading { opacity: .55; pointer-events: none; }
+.profile-photo-preview img { object-fit: contain; background: transparent; }
+@media (max-width: 480px) {
+  .avatar-crop-body { padding: 17px 14px 18px; }
+  .avatar-crop-stage { width: min(270px, calc(100vw - 76px)); }
+}
+:root[data-theme="dark"] .avatar-crop-stage { border-color: #f2f2f2; }
+:root[data-theme="dark"] .avatar-crop-zoom input { accent-color: #f2f2f2; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .avatar-crop-stage { border-color: #f2f2f2; }
+  :root[data-theme="system"] .avatar-crop-zoom input { accent-color: #f2f2f2; }
+}
+
+

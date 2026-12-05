@@ -293,8 +293,11 @@ def cleanup_rate_limit_data(timestamp: int | None = None) -> tuple[int, int]:
             (ts - BUCKET_RETENTION_SECONDS, ts),
         ).fetchall()]
         if stale_bucket_ids:
-            placeholders = ",".join("?" for _ in stale_bucket_ids)
-            buckets = c.execute(f"DELETE FROM rate_limit_buckets WHERE rowid IN ({placeholders})", stale_bucket_ids).rowcount
+            c.executemany(
+                "DELETE FROM rate_limit_buckets WHERE rowid=?",
+                [(row_id,) for row_id in stale_bucket_ids],
+            )
+            buckets = len(stale_bucket_ids)
         else:
             buckets = 0
         stale_event_ids = [row[0] for row in c.execute(
@@ -302,8 +305,11 @@ def cleanup_rate_limit_data(timestamp: int | None = None) -> tuple[int, int]:
             (ts - EVENT_RETENTION_SECONDS,),
         ).fetchall()]
         if stale_event_ids:
-            placeholders = ",".join("?" for _ in stale_event_ids)
-            events = c.execute(f"DELETE FROM security_events WHERE id IN ({placeholders})", stale_event_ids).rowcount
+            c.executemany(
+                "DELETE FROM security_events WHERE id=?",
+                [(event_id,) for event_id in stale_event_ids],
+            )
+            events = len(stale_event_ids)
         else:
             events = 0
         c.execute(

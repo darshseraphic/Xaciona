@@ -1,6 +1,6 @@
 # Security Policy
 
-XACIONA handles account credentials, sessions, messages, uploaded files, and server administration. Security reports are welcome and should be sent privately so that vulnerabilities can be investigated without putting users or deployments at unnecessary risk.
+XACIONA handles account credentials, sessions, authenticator factors and recovery codes, messages, uploaded files, and server administration. Security reports are welcome and should be sent privately so that vulnerabilities can be investigated without putting users or deployments at unnecessary risk.
 
 ## 1. Reporting a vulnerability
 
@@ -73,19 +73,35 @@ Back up `data/rate_limit.key` together with `data/officechat.db`. XACIONA checks
 
 By default, XACIONA trusts the direct network peer and ignores forwarded client-address headers. When operating behind a reverse proxy, set `XACIONA_TRUSTED_PROXY_CIDRS` to the exact proxy IPs/CIDRs you control. Do not trust arbitrary `X-Forwarded-For` values. Application-level rate limiting is not DDoS protection; public deployments also need suitable proxy/firewall limits and upstream network protection. See [`docs/SECURITY_LAYER_3.md`](docs/SECURITY_LAYER_3.md) for thresholds, cooldown behavior, configuration, and operational limitations.
 
-## 6. Supported versions
+## 6. Mandatory administrator 2FA and sensitive actions
+
+Every global server administrator must enroll authenticator-app TOTP before accessing normal server features. An administrator without a complete encrypted TOTP enrollment is restricted to the enrollment and logout flow; protected HTTP APIs reject the account and WebSocket connections are denied or closed. Global administrators cannot disable TOTP while retaining the global administrator role. A target account must enable TOTP before it can be promoted to global administrator. Group-level administrator roles do not independently trigger this global requirement.
+
+TOTP enrollment requires the current account password and a fresh six-digit code. Enabling TOTP generates ten 128-bit one-time recovery codes. The server stores only their hashes; each code can be used once at login or, where allowed, step-up verification. The plaintext list is returned once and must be stored securely by the account owner. Regeneration requires password and a fresh authenticator code; an existing recovery code cannot authorize regeneration.
+
+High-impact personal account changes and global-administrator mutations require a short-lived, one-use verification grant. The user confirms the current password and, when TOTP is enabled, a fresh authenticator or eligible recovery code. A grant is bound to the user, exact session, exact action/target, and a two-minute expiry. Only the grant hash is stored. Never log or disclose passwords, TOTP values, recovery-code plaintext, authenticator seeds, session cookies, or raw grants.
+
+If a global administrator loses both their authenticator and all unused recovery codes, there is no remote reset endpoint. An operator with direct filesystem/database access must stop XACIONA, back up `data/officechat.db`, `data/totp.key`, and `data/rate_limit.key`, and run the interactive local helper from the project root:
+
+```sh
+python tools/recover_admin_2fa.py --username <username>
+```
+
+The helper requires the exact confirmation phrase, clears only that administrator's TOTP material, recovery codes, sessions, login challenges, and step-up grants, and writes a local audit event. It preserves the administrator role and account content; after restarting, the account is restricted to password login and mandatory TOTP re-enrollment. Do not make this script or its underlying operation available over HTTP. See [`docs/SECURITY_LAYER_4.md`](docs/SECURITY_LAYER_4.md) for the complete lifecycle, action scopes, recovery procedure, backup notes, and limitations.
+
+## 7. Supported versions
 
 Unless the maintainer states otherwise in a release or security advisory, security fixes are developed for the latest version available in the official XACIONA repository. Older copies, personal forks, modified builds, and deployments with local patches may not receive fixes from the project.
 
 Keep the server and its dependencies updated. Restrict network access, use trusted HTTPS certificates for real deployments, protect the server's data directory and secrets, and maintain tested backups.
 
-## 7. Security limitations
+## 8. Security limitations
 
 XACIONA is not currently an end-to-end encrypted messenger. The server can access message contents and ordinary uploaded files. Those contents are not application-encrypted at rest by the current implementation. A vulnerability report should take this architecture into account when describing confidentiality impact.
 
 The project source and documentation describe implemented controls and known limitations, but they are not a guarantee that the software is free of vulnerabilities. Deployers remain responsible for securing the host, network, TLS configuration, backups, operating system, and access to the server.
 
-## 8. Contact
+## 9. Contact
 
 For security reports and coordination:
 

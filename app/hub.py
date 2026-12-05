@@ -71,27 +71,27 @@ class Hub:
     async def send_to_all(self, payload: dict) -> None:
         await self.send_to_users(list(self.conns), payload)
 
-    async def kick_session(self, session_id: str) -> None:
-        targets = list(self.session_conns.get(session_id, ()))
+    async def _disconnect(self, targets: list[WebSocket], reason: str) -> None:
         for ws in targets:
             binding = self.socket_sessions.get(ws)
             if binding:
                 await self.remove(binding[0], binding[1], ws)
             try:
-                await ws.close(code=1008, reason="This session has been signed out")
+                await ws.close(code=1008, reason=reason)
             except Exception:
                 pass
 
+    async def kick_session(self, session_id: str) -> None:
+        await self._disconnect(
+            list(self.session_conns.get(session_id, ())),
+            "This session has been signed out",
+        )
+
     async def kick_user(self, user_id: int) -> None:
-        targets = list(self.conns.get(user_id, ()))
-        for ws in targets:
-            binding = self.socket_sessions.get(ws)
-            if binding:
-                await self.remove(binding[0], binding[1], ws)
-            try:
-                await ws.close(code=1008, reason="This account session is no longer valid")
-            except Exception:
-                pass
+        await self._disconnect(
+            list(self.conns.get(user_id, ())),
+            "This account session is no longer valid",
+        )
 
     # Backwards-compatible alias for existing administrator account actions.
     async def kick(self, user_id: int) -> None:

@@ -1,0 +1,63 @@
+"use strict";
+
+function setNet(ok) {
+  const n = $("#net");
+  if (!n) return;
+  n.classList.toggle("offline", !ok);
+  n.textContent = ok ? "This network only" : "Reconnecting to the server";
+}
+
+function connectSocket() {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  state.ws = ws;
+  let ping = null;
+  ws.onopen = async () => {
+    state.retry = 0; setNet(true);
+    ping = setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 25000);
+    if (state.activeId) {                                   // catch up on anything missed while offline
+      await loadHistory(state.activeId);
+      renderRows(); scrollDown(false);
+    }
+    refreshGroups().catch(() => {});
+  };
+  ws.onmessage = (ev) => {
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type === "message") onIncoming(msg.message);
+    else if (msg.type === "message_refresh") {
+      if (msg.group_id === state.activeId) refreshMessageData(msg.group_id).catch(() => {});
+    }
+    else if (msg.type === "error") toast(msg.message);
+    else if (msg.type === "presence") { state.online = new Set(msg.online.filter((id) => userById(id)?.can_see_activity)); renderRail(); renderSub(); renderMembers(); }
+    else if (msg.type === "groups_changed") refreshGroups().then(() => { if (!activeGroup()) { renderConvo(); } else renderMembers(); });
+    else if (msg.type === "members_changed") { if (msg.group_id === state.activeId) loadMembers(msg.group_id); }
+    else if (msg.type === "join_request" && state.user?.is_admin) {
+      state.seenJoinRequestIds.delete(msg.request.id);
+      queueJoinNotification(msg.request);
+      syncAdminJoinRequests(false).catch(() => {});
+    }
+    else if (msg.type === "join_requests_changed" && state.user?.is_admin) {
+      syncAdminJoinRequests(false).catch(() => {});
+    }
+    else if (msg.type === "users_changed") {
+      clearAvatarImageCache();
+      Promise.all([refreshUsers(), refreshGroups()]).then(() => {
+        if (state.view === "settings") { renderRail(); renderSettingsMain(); }
+        else if (activeGroup()) {
+          const sc = $("#messages")?.scrollTop || 0;
+          renderConvo(); renderRows();
+          if ($("#messages")) $("#messages").scrollTop = sc;
+        }
+        renderMembers();
+      });
+    }
+  };
+  ws.onclose = async () => {
+    clearInterval(ping);
+    if (state.closing || state.ws !== ws || !state.user) return;
+    setNet(false);
+    try { await api("/api/me", { quiet401: true }); }       // still signed in? then it's just the network
+    catch (e) { if (e.status === 401) { signedOut(); return; } }
+    state.retry++;
+    setTimeout(() => { if (!state.closing && state.user) connectSocket(); }, Math.min(1000 * state.retry, 10000));
+  };
+}

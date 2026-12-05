@@ -162,7 +162,7 @@ function toggleAttachmentMenu() {
 
 /* ---------------------------------------------------------------- helpers */
 async function api(path, opts = {}) {
-  const init = { method: opts.method || "GET", headers: {}, credentials: "same-origin", signal: opts.signal };
+  const init = { method: opts.method || "GET", headers: { ...(opts.headers || {}) }, credentials: "same-origin", signal: opts.signal };
   if (opts.json !== undefined) {
     init.body = JSON.stringify(opts.json);
     init.headers["Content-Type"] = "application/json";
@@ -179,6 +179,57 @@ async function api(path, opts = {}) {
     throw Object.assign(new Error(msg), { status: res.status, data });
   }
   return data;
+}
+
+// Request a short-lived, one-use grant. The raw grant exists only in memory and
+// is sent in a header for the one operation it authorizes.
+function requestStepUp(actionScope, description = "Confirm this sensitive action", options = {}) {
+  const allowRecovery = options.allowRecovery !== false;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => { if (settled) return; settled = true; resolve(value); };
+    const dlg = dialog("Confirm your identity", (body, close, dialogEl) => {
+      const password = h("input", { type: "password", required: true, autocomplete: "current-password", maxlength: "256" });
+      const factor = state.user?.two_factor_enabled
+        ? h("input", { type: "text", required: true, autocomplete: "one-time-code", autocapitalize: "characters", spellcheck: "false", placeholder: allowRecovery ? "6-digit authenticator or recovery code" : "6-digit authenticator code" })
+        : null;
+      const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+      const submit = h("button", { class: "btn primary", type: "submit" }, "Verify and continue");
+      const form = h("form", { onsubmit: async (event) => {
+        event.preventDefault(); error.textContent = ""; submit.disabled = true;
+        const payload = { password: password.value, action_scope: actionScope };
+        if (factor) {
+          const entered = factor.value.trim();
+          if (/^\d{6}$/.test(entered)) payload.code = entered;
+          else if (allowRecovery) payload.recovery_code = entered;
+          else { error.textContent = "Enter a current six-digit authenticator code."; submit.disabled = false; factor.focus(); return; }
+        }
+        try {
+          const result = await api("/api/me/security/verify", { method: "POST", json: payload });
+          finish(result.grant);
+          close();
+        } catch (ex) { error.textContent = ex.message; submit.disabled = false; if (factor) factor.select(); }
+      } },
+        h("p", { class: "muted step-up-description" }, description),
+        h("label", { class: "field" }, h("span", {}, "Current password"), password),
+        factor && h("label", { class: "field" }, h("span", {}, "Authenticator or recovery code"), factor),
+        factor && h("p", { class: "muted step-up-note" }, allowRecovery
+          ? "Authenticator codes can only be used once. A saved recovery code is an alternative and is also single-use."
+          : "A current, unused authenticator code is required for this recovery-code operation."),
+        error, h("div", { class: "dlg-actions" },
+          h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit));
+      body.append(form);
+      password.focus();
+      dialogEl.addEventListener("close", () => finish(null), { once: true });
+    });
+    dlg.classList.add("step-up-dialog");
+  });
+}
+
+async function apiWithStepUp(path, opts, actionScope, description, stepUpOptions = {}) {
+  const grant = await requestStepUp(actionScope, description, stepUpOptions);
+  if (!grant) return null;
+  return api(path, { ...(opts || {}), headers: { ...((opts && opts.headers) || {}), "X-Xaciona-Step-Up": grant } });
 }
 
 // App feedback is presented in the same accessible, theme-aware modal style as
@@ -316,49 +367,66 @@ function dialog(title, build) {
   return dlg;
 }
 
+async function showRecoveryCodes(codes, close, body, title = "Save your recovery codes") {
+  const text = codes.join("\n");
+  const codeList = h("pre", { class: "recovery-code-list", tabindex: "0" }, text);
+  const error = h("p", { class: "error", role: "alert" });
+  const copy = h("button", { class: "btn", type: "button" }, "Copy codes");
+  const download = h("button", { class: "btn", type: "button" }, "Download TXT");
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(text); copy.textContent = "Copied"; }
+    catch { error.textContent = "Clipboard access is unavailable. Select and copy the codes manually."; }
+  });
+  download.addEventListener("click", () => {
+    const url = URL.createObjectURL(new Blob([`XACIONA recovery codes\n\n${text}\n\nEach code can be used once. Store this file securely.\n`], { type: "text/plain;charset=utf-8" }));
+    const link = h("a", { href: url, download: "xaciona-recovery-codes.txt" });
+    document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  const saved = h("button", { class: "btn primary", type: "button", onclick: close }, "I have saved my recovery codes");
+  body.replaceChildren(
+    h("p", { class: "recovery-warning" }, "These ten recovery codes are shown only once. Each code can be used one time if you lose access to your authenticator. Save them somewhere secure before closing this window."),
+    codeList,
+    h("div", { class: "dlg-actions recovery-actions" }, copy, download, saved), error);
+}
+
 async function openTwoFactorSetup() {
   if (state.user?.two_factor_enabled) return manageTwoFactor();
-  let setup;
-  try { setup = await api("/api/me/totp/setup", { method: "POST", json: {} }); }
-  catch (error) { toast(error.message); return; }
-  const qrUrl = URL.createObjectURL(new Blob([setup.qr_svg], { type: "image/svg+xml" }));
-  const dlg = dialog("Two-factor authentication", (body, close, dialogEl) => {
-    const enabledSwitch = h("input", { type: "checkbox", role: "switch", "aria-label": "Enable Two-Factor Authentication" });
-    const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", placeholder: "Enter 6-digit code", disabled: true });
+  const dlg = dialog("Set up two-factor authentication", (body, close, dialogEl) => {
+    const password = h("input", { type: "password", required: true, autocomplete: "current-password" });
+    const start = h("button", { class: "btn primary", type: "button" }, "Continue");
     const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
-    const confirm = h("button", { class: "btn primary", type: "button", disabled: true }, "Confirm and Enable");
-    const codeWrap = h("label", { class: "field totp-code-field", hidden: true }, h("span", {}, "Enter the current authenticator code"), code);
-    const switchRow = h("label", { class: "totp-switch-row" },
-      h("span", {}, h("b", {}, "Enable Two-Factor Authentication?"), h("small", {}, "Optional · Off by default")), enabledSwitch);
-    const validate = () => { confirm.disabled = !enabledSwitch.checked || !/^\d{6}$/.test(code.value.trim()); };
-    enabledSwitch.addEventListener("change", () => { code.disabled = !enabledSwitch.checked; codeWrap.hidden = !enabledSwitch.checked; validate(); if (enabledSwitch.checked) code.focus(); });
-    code.addEventListener("input", validate);
-    confirm.addEventListener("click", async () => {
-      confirm.disabled = true; error.textContent = "";
+    let setup = null, qrUrl = null;
+    const setupPanel = h("div", { class: "totp-enrollment-panel", hidden: true });
+    start.addEventListener("click", async () => {
+      start.disabled = true; error.textContent = "";
       try {
-        await api("/api/me/totp/enable", { method: "POST", json: { code: code.value.trim() } });
-        state.user.two_factor_enabled = true;
-        close();
-        toast("Two-factor authentication is now enabled for this account.");
-        if (state.view === "settings") renderSettingsMain();
-      } catch (ex) { error.textContent = ex.message; validate(); code.select(); }
+        setup = await api("/api/me/totp/setup", { method: "POST", json: { password: password.value } });
+        qrUrl = URL.createObjectURL(new Blob([setup.qr_svg], { type: "image/svg+xml" }));
+        const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", placeholder: "Enter 6-digit code", required: true });
+        const enable = h("button", { class: "btn primary", type: "button" }, "Confirm and enable");
+        enable.addEventListener("click", async () => {
+          enable.disabled = true; error.textContent = "";
+          try {
+            const result = await api("/api/me/totp/enable", { method: "POST", json: { code: code.value.trim() } });
+            state.user.two_factor_enabled = true;
+            await showRecoveryCodes(result.recovery_codes, close, body);
+            if (state.view === "settings") renderSettingsMain();
+          } catch (ex) { error.textContent = ex.message; enable.disabled = false; code.select(); }
+        });
+        setupPanel.hidden = false;
+        setupPanel.replaceChildren(
+          h("p", { class: "muted totp-intro" }, "Scan this QR code with an authenticator app. Enter the current six-digit code to finish setup."),
+          h("div", { class: "totp-layout" },
+            h("div", { class: "totp-qr-side" }, h("img", { class: "totp-qr", src: qrUrl, alt: "Authenticator setup QR code" }), h("small", {}, "Scan with your phone")),
+            h("div", { class: "totp-details" }, h("b", {}, "Manual setup"), h("p", { class: "muted" }, "Enter this key in your authenticator app if you cannot scan the QR code."), h("code", { class: "totp-secret" }, setup.secret), h("label", { class: "field totp-uri-field" }, h("span", {}, "Authenticator setup link"), h("textarea", { readonly: true, rows: 3 }, setup.otpauth_uri)))),
+          h("label", { class: "field totp-code-field" }, h("span", {}, "Current authenticator code"), code), enable);
+      } catch (ex) { error.textContent = ex.message; start.disabled = false; }
     });
-    const qr = h("img", { class: "totp-qr", src: qrUrl, alt: "Authenticator setup QR code" });
-    body.append(
-      h("p", { class: "muted totp-intro" }, "Scan this code with an authenticator app. A fresh six-digit code is generated every 30 seconds."),
-      h("div", { class: "totp-layout" },
-        h("div", { class: "totp-qr-side" }, qr, h("small", {}, "Scan with your phone")),
-        h("div", { class: "totp-details" },
-          h("b", {}, "Manual setup"),
-          h("p", { class: "muted" }, "Can't scan the QR? Enter this setup key in your authenticator app."),
-          h("code", { class: "totp-secret" }, setup.secret),
-          h("label", { class: "field totp-uri-field" }, h("span", {}, "Authenticator setup link"),
-            h("textarea", { readonly: true, rows: 3, spellcheck: "false" }, setup.otpauth_uri)),
-          h("p", { class: "totp-app-list" }, "Works with Google Authenticator, Microsoft Authenticator, Authy, 2FAS, 1Password and other TOTP-compatible apps."))),
-      switchRow, codeWrap, error,
-      h("div", { class: "dlg-actions totp-actions" },
-        h("button", { class: "btn", type: "button", onclick: close }, "Not now"), confirm));
-    dialogEl.addEventListener("close", () => URL.revokeObjectURL(qrUrl), { once: true });
+    const form = h("form", { onsubmit: (event) => { event.preventDefault(); start.click(); } },
+      h("p", { class: "muted" }, "Verify your password before adding an authenticator app to this account."),
+      h("label", { class: "field" }, h("span", {}, "Current password"), password), start);
+    body.append(form, setupPanel, error);
+    dialogEl.addEventListener("close", () => { if (qrUrl) URL.revokeObjectURL(qrUrl); }, { once: true });
   });
   dlg.classList.add("totp-dialog");
   return dlg;
@@ -366,35 +434,51 @@ async function openTwoFactorSetup() {
 
 async function manageTwoFactor() {
   if (!state.user?.two_factor_enabled) return openTwoFactorSetup();
+  let security = { recovery_codes_remaining: 0 };
+  try { security = await api("/api/me/security/status"); } catch { /* the panel remains usable */ }
   const dlg = dialog("Two-factor authentication", (body, close) => {
-    const password = h("input", { type: "password", autocomplete: "current-password", required: true });
-    const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", required: true });
-    const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
-    const form = h("form", { onsubmit: async (event) => {
-      event.preventDefault(); error.textContent = "";
+    const remaining = h("strong", {}, String(security.recovery_codes_remaining));
+    const regen = h("button", { class: "btn", type: "button" }, "Generate new recovery codes");
+    const note = state.user?.is_admin
+      ? "Two-factor authentication is mandatory for global administrators. It cannot be disabled while this account has administrator privileges."
+      : "Two-factor authentication is enabled for sign-in and sensitive account changes.";
+    regen.addEventListener("click", async () => {
+      regen.disabled = true;
       try {
-        await api("/api/me/totp/disable", { method: "POST", json: { password: password.value, code: code.value.trim() } });
-        state.user.two_factor_enabled = false; close(); toast("Two-factor authentication has been turned off.");
-        if (state.view === "settings") renderSettingsMain();
-      } catch (ex) { error.textContent = ex.message; }
-    } },
-      h("p", { class: "muted" }, "Two-factor authentication is currently enabled. To turn it off, confirm your password and enter a current authenticator code."),
-      h("label", { class: "field" }, h("span", {}, "Current password"), password),
-      h("label", { class: "field" }, h("span", {}, "Authenticator code"), code), error,
-      h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Keep enabled"), h("button", { class: "btn danger-btn", type: "submit" }, "Disable 2FA")));
-    body.append(form);
+        const result = await apiWithStepUp("/api/me/totp/recovery-codes/regenerate", { method: "POST", json: {} },
+          "account.totp.recovery.regenerate", "Regenerate all recovery codes. Existing unused codes will stop working.", { allowRecovery: false });
+        if (!result) { regen.disabled = false; return; }
+        await showRecoveryCodes(result.recovery_codes, close, body, "New recovery codes");
+      } catch (ex) { toast(ex.message); regen.disabled = false; }
+    });
+    const actions = [regen];
+    if (!state.user?.is_admin) {
+      actions.push(h("button", { class: "btn danger-btn", type: "button", onclick: async () => {
+        try {
+          const result = await apiWithStepUp("/api/me/totp/disable", { method: "POST", json: {} },
+            "account.totp.disable", "Disable two-factor authentication for this account.");
+          if (!result) return;
+          state.user.two_factor_enabled = false; close(); toast("Two-factor authentication has been turned off.");
+          if (state.view === "settings") renderSettingsMain();
+        } catch (ex) { toast(ex.message); }
+      } }, "Disable 2FA"));
+    }
+    body.append(
+      h("p", { class: "muted" }, note),
+      h("div", { class: "recovery-count-row" }, h("span", {}, "Unused recovery codes"), remaining),
+      h("div", { class: "dlg-actions" }, ...actions));
   });
   dlg.classList.add("totp-dialog");
   return dlg;
 }
 
 function maybePromptTwoFactor() {
-  if (!state.user || state.user.two_factor_enabled) return;
+  if (!state.user || state.user.two_factor_enabled || state.user.is_admin) return;
   let alreadyPrompted = false;
   try { alreadyPrompted = localStorage.getItem(`xaciona-2fa-prompted-${state.user.id}`) === "1"; } catch { /* ignore */ }
   if (alreadyPrompted) return;
   try { localStorage.setItem(`xaciona-2fa-prompted-${state.user.id}`, "1"); } catch { /* ignore */ }
-  setTimeout(() => { if (state.user && !state.user.two_factor_enabled) openTwoFactorSetup(); }, 700);
+  setTimeout(() => { if (state.user && !state.user.two_factor_enabled && !state.user.is_admin) openTwoFactorSetup(); }, 700);
 }
 
 function askText(title, label, { password = false, confirmLabel = "Save" } = {}) {
@@ -663,15 +747,29 @@ function renderAuth() {
 
     if (mode === "twofactor") {
       title = "Verify it's you";
+      let recoveryMode = false;
       const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", pattern: "[0-9]{6}", required: true, placeholder: "000000", "aria-label": "6-digit authenticator code" });
+      const factorLabel = h("span", {}, "Authenticator code");
+      const toggleRecovery = h("button", { class: "auth-link auth-recovery-toggle", type: "button" }, "Use a recovery code instead");
       const submit = h("button", { class: "btn primary", type: "submit" }, "Verify and Sign In");
+      toggleRecovery.addEventListener("click", () => {
+        recoveryMode = !recoveryMode;
+        factorLabel.textContent = recoveryMode ? "One-time recovery code" : "Authenticator code";
+        code.type = "text"; code.inputMode = recoveryMode ? "text" : "numeric";
+        code.maxLength = recoveryMode ? 40 : 6; code.minLength = recoveryMode ? 32 : 6;
+        code.pattern = recoveryMode ? "[A-Fa-f0-9-]{32,40}" : "[0-9]{6}";
+        code.placeholder = recoveryMode ? "Enter one saved recovery code" : "000000";
+        code.value = ""; toggleRecovery.textContent = recoveryMode ? "Use an authenticator code instead" : "Use a recovery code instead";
+      });
       form = h("form", { onsubmit: async (event) => {
         event.preventDefault(); err.textContent = ""; submit.disabled = true;
-        try { state.user = await api("/api/login/2fa", { method: "POST", quiet401: true, json: { code: code.value.trim() } }); await startApp(); }
-        catch (ex) { err.textContent = ex.message; submit.disabled = false; code.select(); }
+        try {
+          const payload = recoveryMode ? { recovery_code: code.value.trim() } : { code: code.value.trim() };
+          state.user = await api("/api/login/2fa", { method: "POST", quiet401: true, json: payload }); await startApp();
+        } catch (ex) { err.textContent = ex.message; submit.disabled = false; code.select(); }
       } },
-        h("p", { class: "muted auth-helper" }, "Enter the current 6-digit code from your authenticator app. Codes refresh every 30 seconds."),
-        h("label", { class: "field" }, h("span", {}, "Authenticator code"), code), err, submit,
+        h("p", { class: "muted auth-helper" }, recoveryMode ? "Enter one unused recovery code you saved during authenticator setup." : "Enter the current 6-digit code from your authenticator app. Codes refresh every 30 seconds."),
+        h("label", { class: "field" }, factorLabel, code), toggleRecovery, err, submit,
         h("button", { class: "auth-link auth-back", type: "button", onclick: () => { mode = "login"; render(); } }, "Back to Login"));
     } else if (mode === "login") {
       const username = h("input", { type: "text", autocomplete: "username", required: true, autocapitalize: "off", spellcheck: "false", minlength: "3", maxlength: "32" });
@@ -780,8 +878,107 @@ async function signedOut() {
 }
 
 /* ---------------------------------------------------------------- app shell */
+async function renderMandatoryAdminEnrollment() {
+  state.closing = false;
+  try { state.ws?.close(1000, "Administrator 2FA enrollment required"); } catch { /* no active socket */ }
+  state.ws = null;
+  document.title = "Secure administrator account · XACIONA";
+  const root = $("#root");
+  const card = h("section", { class: "auth-card admin-enrollment-card" });
+  const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+  const step = h("div", { class: "admin-enrollment-step" });
+  let qrUrl = null;
+  let setup = null;
+  const logout = h("button", { class: "btn", type: "button" }, "Log out");
+  logout.addEventListener("click", async () => { try { await api("/api/logout", { method: "POST" }); } catch {} await signedOut(); });
+
+  const renderStart = () => {
+    const password = h("input", { type: "password", required: true, autocomplete: "current-password", maxlength: "256" });
+    const start = h("button", { class: "btn primary", type: "submit" }, "Set up authenticator");
+    step.replaceChildren(
+      h("div", { class: "admin-enrollment-badge" }, "Administrator security requirement"),
+      h("h1", { class: "auth-title" }, "Protect your administrator account"),
+      h("p", { class: "muted" }, "XACIONA now requires every global administrator to use authenticator-app two-factor authentication. Access to chats and server controls remains restricted until setup is complete."),
+      h("p", { class: "muted" }, "Install an authenticator app on your phone, then verify your current password to begin."),
+      h("form", { onsubmit: async (event) => {
+        event.preventDefault(); error.textContent = ""; start.disabled = true;
+        try {
+          setup = await api("/api/me/totp/setup", { method: "POST", json: { password: password.value } });
+          if (qrUrl) URL.revokeObjectURL(qrUrl);
+          qrUrl = URL.createObjectURL(new Blob([setup.qr_svg], { type: "image/svg+xml" }));
+          renderAuthenticator();
+        } catch (ex) { error.textContent = ex.message; start.disabled = false; }
+      } }, h("label", { class: "field" }, h("span", {}, "Current administrator password"), password), start),
+      error, logout);
+    password.focus();
+  };
+
+  const renderAuthenticator = () => {
+    const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", pattern: "[0-9]{6}", required: true, placeholder: "000000" });
+    const confirm = h("button", { class: "btn primary", type: "submit" }, "Enable 2FA and continue");
+    step.replaceChildren(
+      h("div", { class: "admin-enrollment-badge" }, "Step 2 of 2 · Verify authenticator"),
+      h("h1", { class: "auth-title" }, "Scan your authenticator QR code"),
+      h("p", { class: "muted" }, "Scan the QR code in your authenticator app. If you cannot scan it, enter the manual setup key."),
+      h("div", { class: "totp-layout admin-enrollment-totp-layout" },
+        h("div", { class: "totp-qr-side" }, h("img", { class: "totp-qr", src: qrUrl, alt: "Authenticator setup QR code" }), h("small", {}, "Scan with your phone")),
+        h("div", { class: "totp-details" }, h("b", {}, "Manual setup key"), h("code", { class: "totp-secret" }, setup.secret), h("p", { class: "muted" }, "Keep this key private. Anyone with it can generate your sign-in codes."))),
+      h("form", { onsubmit: async (event) => {
+        event.preventDefault(); error.textContent = ""; confirm.disabled = true;
+        try {
+          const result = await api("/api/me/totp/enable", { method: "POST", json: { code: code.value.trim() } });
+          state.user.two_factor_enabled = true;
+          renderRecovery(result.recovery_codes);
+        } catch (ex) { error.textContent = ex.message; confirm.disabled = false; code.select(); }
+      } }, h("label", { class: "field" }, h("span", {}, "Current six-digit authenticator code"), code), confirm),
+      error, logout);
+    code.focus();
+  };
+
+  const renderRecovery = (codes) => {
+    const text = codes.join("\n");
+    const list = h("pre", { class: "recovery-code-list", tabindex: "0" }, text);
+    const copy = h("button", { class: "btn", type: "button" }, "Copy codes");
+    const download = h("button", { class: "btn", type: "button" }, "Download TXT");
+    const continueButton = h("button", { class: "btn primary", type: "button" }, "I have saved my recovery codes");
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(text); copy.textContent = "Copied"; }
+      catch { error.textContent = "Clipboard access is unavailable. Select and copy the codes manually."; }
+    });
+    download.addEventListener("click", () => {
+      const url = URL.createObjectURL(new Blob([`XACIONA administrator recovery codes\n\n${text}\n\nEach code can be used only once. Store securely.\n`], { type: "text/plain;charset=utf-8" }));
+      const link = h("a", { href: url, download: "xaciona-admin-recovery-codes.txt" }); document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    continueButton.addEventListener("click", async () => {
+      continueButton.disabled = true;
+      try {
+        state.user = await api("/api/me", { quiet401: true });
+        await startApp();
+      } catch (ex) { error.textContent = ex.message; continueButton.disabled = false; }
+    });
+    step.replaceChildren(
+      h("div", { class: "admin-enrollment-badge" }, "Two-factor authentication enabled"),
+      h("h1", { class: "auth-title" }, "Save your recovery codes"),
+      h("p", { class: "recovery-warning" }, "These ten codes are displayed once. Each code can be used once if you lose access to your authenticator. Save them in a secure location before continuing."),
+      list, h("div", { class: "dlg-actions recovery-actions" }, copy, download, continueButton), error);
+  };
+
+  card.append(h("div", { class: "auth-brand" }, h("img", { src: "/static/brand-logo.png", alt: "" }), "XACIONA"), step);
+  root.replaceChildren(h("main", { class: "auth admin-enrollment-auth" }, card));
+  renderStart();
+  const oldCleanup = window.__xacionaAdminEnrollmentCleanup;
+  if (oldCleanup) oldCleanup();
+  window.__xacionaAdminEnrollmentCleanup = () => { if (qrUrl) URL.revokeObjectURL(qrUrl); };
+}
+
 async function startApp() {
   state.closing = false;
+  if (state.user?.is_admin && !state.user?.two_factor_enabled) {
+    await renderMandatoryAdminEnrollment();
+    return;
+  }
+  window.__xacionaAdminEnrollmentCleanup?.();
+  window.__xacionaAdminEnrollmentCleanup = null;
   buildShell();
   await Promise.all([refreshGroups(), refreshUsers()]);
   connectSocket();
@@ -1046,7 +1243,10 @@ async function decideJoinRequest(requestId, decision, pill = null) {
   const buttons = pill?.querySelectorAll("button") || [];
   buttons.forEach((button) => { button.disabled = true; });
   try {
-    const result = await api(`/api/admin/join-requests/${requestId}/decision`, { method: "POST", json: { decision } });
+    const result = await apiWithStepUp(`/api/admin/join-requests/${requestId}/decision`,
+      { method: "POST", json: { decision } }, `admin.join_request.decide:${requestId}`,
+      `${decision === "approve" ? "Approve" : "Deny"} this server join request.`);
+    if (!result) { buttons.forEach((button) => { button.disabled = false; }); return; }
     if (pill?._finish) pill._finish();
     toast(decision === "approve" ? `@${result.username} was approved and can now sign in.` :
       (result.data_purged ? `@${result.username} was denied for the third time. Their submitted profile data was removed.` : `@${result.username} was denied. Rejections: ${result.denied_count}/3.`));
@@ -1068,31 +1268,24 @@ function confirmAdminAccountDeletion(account, refreshAccounts) {
       h("p", {}, "Shared group conversations will remain for their other members. Messages authored by this account will be removed, and media uploaded by this account will be removed even when referenced by another member's message."),
       h("p", { class: "admin-delete-warning-final" }, "This operation cannot be undone."));
     const phrase = h("input", { type: "text", required: true, autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: requiredText });
-    const password = h("input", { type: "password", required: true, autocomplete: "current-password" });
-    const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6", placeholder: "6-digit authenticator code" });
     const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
     const submit = h("button", { class: "btn danger-btn", type: "submit", disabled: true }, "Permanently delete account");
-    const validate = () => {
-      const codeValid = !state.user?.two_factor_enabled || /^\d{6}$/.test(code.value.trim());
-      submit.disabled = phrase.value !== requiredText || !password.value || !codeValid;
-    };
+    const validate = () => { submit.disabled = phrase.value !== requiredText; };
     phrase.addEventListener("input", validate);
-    password.addEventListener("input", validate);
-    if (state.user?.two_factor_enabled) code.addEventListener("input", validate);
     const form = h("form", { onsubmit: async (event) => {
       event.preventDefault(); error.textContent = ""; submit.disabled = true;
       try {
-        const payload = { confirmation: phrase.value, password: password.value };
-        if (state.user?.two_factor_enabled) payload.code = code.value.trim();
-        const result = await api(`/api/admin/accounts/${account.id}`, { method: "DELETE", json: payload });
+        const result = await apiWithStepUp(`/api/admin/accounts/${account.id}`,
+          { method: "DELETE", json: { confirmation: phrase.value } }, `admin.account.delete:${account.id}`,
+          `Permanently delete @${account.username} and the server data owned by this account.`);
+        if (!result) { validate(); return; }
         close();
         toast(`@${result.username} was permanently deleted. Removed ${result.files_deleted} files, ${result.messages_deleted} messages and ${result.direct_conversations_deleted} direct conversations.`);
         await refreshAccounts();
       } catch (ex) { error.textContent = ex.message; validate(); }
     } }, warning,
       h("label", { class: "field" }, h("span", {}, `Type ${requiredText} to confirm`), phrase),
-      h("label", { class: "field" }, h("span", {}, "Confirm your administrator password"), password),
-      state.user?.two_factor_enabled && h("label", { class: "field" }, h("span", {}, "Current authenticator code"), code),
+      h("p", { class: "muted" }, "You will be asked to verify your administrator password and authenticator code before deletion."),
       error,
       h("div", { class: "dlg-actions" },
         h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit));
@@ -1417,7 +1610,9 @@ function renderServerSettings(root) {
     }
     saveLimit.disabled = true;
     try {
-      const result = await api("/api/admin/server/settings", { method: "PATCH", json: { max_storage_gb: requestedLimit } });
+      const result = await apiWithStepUp("/api/admin/server/settings", { method: "PATCH", json: { max_storage_gb: requestedLimit } },
+        "admin.server.settings.update", `Change the server's maximum uploaded-file storage limit to ${requestedLimit} GB.`);
+      if (!result) return;
       updateServerStorage(result.storage);
       toast(`Server storage limit set to ${result.max_storage_gb} GB`);
       await refreshServerDashboard(userBody, true);
@@ -1738,42 +1933,25 @@ function confirmRevokeSession(session, refresh) {
   });
 }
 
-function openRevokeOtherSessions(refresh) {
-  dialog("Sign out other devices", (body, close) => {
-    const password = h("input", { type: "password", autocomplete: "current-password", required: true });
-    const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", minlength: "6" });
-    const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
-    const submit = h("button", { class: "btn danger-btn", type: "submit" }, "Sign out other devices");
-    const fields = [h("label", { class: "field" }, h("span", {}, "Confirm your password"), password)];
-    if (state.user?.two_factor_enabled) {
-      code.required = true;
-      fields.push(h("label", { class: "field" }, h("span", {}, "Current authenticator code"), code));
-    }
-    body.append(h("p", {}, "Every other signed-in browser and device will be disconnected. This device will remain signed in."),
-      h("form", { onsubmit: async (event) => {
-        event.preventDefault(); error.textContent = ""; submit.disabled = true;
-        try {
-          const payload = { password: password.value };
-          if (state.user?.two_factor_enabled) payload.code = code.value.trim();
-          const result = await api("/api/me/sessions/revoke-others", { method: "POST", json: payload });
-          close();
-          toast(`${result.revoked_count} other ${result.revoked_count === 1 ? "session was" : "sessions were"} signed out.`);
-          refresh();
-        } catch (ex) { error.textContent = ex.message; submit.disabled = false; }
-      } }, ...fields, error, h("div", { class: "dlg-actions" },
-        h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit)));
-    password.focus();
-  });
+async function openRevokeOtherSessions(refresh) {
+  if (!await confirmDialog("Sign out other devices", "Every other signed-in browser and device will be disconnected. This device will remain signed in.", "Continue", true)) return;
+  try {
+    const result = await apiWithStepUp("/api/me/sessions/revoke-others", { method: "POST", json: {} },
+      "account.sessions.revoke_others", "Sign out every other active device on your account.");
+    if (!result) return;
+    toast(`${result.revoked_count} other ${result.revoked_count === 1 ? "session was" : "sessions were"} signed out.`);
+    refresh();
+  } catch (error) { toast(error.message); }
 }
 
 function renderAccountSettings(root) {
   const sectionTitle = h("div", { class: "settings-section-title" },
     h("h2", {}, "Account"), h("p", {}, "Manage your password and account status."));
   const twoFactorRow = h("div", { class: "account-setting-row" },
-    h("div", {}, h("b", {}, "Two-factor authentication"), h("small", {}, state.user?.two_factor_enabled ? "Authenticator verification is enabled on sign-in." : "Add a rotating 30-second authenticator code to sign-in.")),
+    h("div", {}, h("b", {}, "Two-factor authentication"), h("small", {}, state.user?.is_admin ? "Required for all global administrators." : (state.user?.two_factor_enabled ? "Authenticator verification is enabled on sign-in." : "Add a rotating 30-second authenticator code to sign-in."))),
     h("button", { class: "btn", type: "button", onclick: manageTwoFactor }, state.user?.two_factor_enabled ? "Manage" : "Set up"));
   const passwordRow = h("div", { class: "account-setting-row" },
-    h("div", {}, h("b", {}, "Change password"), h("small", {}, "Update your password after confirming your current one.")),
+    h("div", {}, h("b", {}, "Change password"), h("small", {}, "Confirm your identity before changing your password.")),
     h("button", { class: "btn", type: "button", onclick: openPassword }, "Change"));
   const logoutRow = h("div", { class: "account-setting-row" },
     h("div", {}, h("b", {}, "Log out"), h("small", {}, "Sign out of this device.")),
@@ -1801,7 +1979,6 @@ function renderAccountSettings(root) {
   const maxDate = new Date(); maxDate.setDate(maxDate.getDate() + 366);
   const customDate = h("input", { type: "date", min: localDateValue(minDate), max: localDateValue(maxDate), "aria-label": "Reactivate on" });
   const customField = h("label", { class: "field", hidden: true }, h("span", {}, "Reactivate on"), customDate);
-  const password = h("input", { type: "password", required: true, autocomplete: "current-password", "aria-label": "Confirm your password" });
   const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
   const submit = h("button", { class: "btn primary", type: "submit" }, "Deactivate account");
   const panel = h("div", { class: "account-dropdown" });
@@ -1811,17 +1988,17 @@ function renderAccountSettings(root) {
       error.textContent = "Choose a reactivation date."; submit.disabled = false; return;
     }
     try {
-      await api("/api/me/deactivate", { method: "POST", json: {
+      const result = await apiWithStepUp("/api/me/deactivate", { method: "POST", json: {
         period: period.value,
         custom_until: period.value === "custom" ? Math.floor(new Date(`${customDate.value}T00:00:00`).getTime() / 1000) : null,
-        password: password.value,
-      } });
+      } }, "account.deactivate", "Temporarily deactivate your XACIONA account.");
+      if (!result) { submit.disabled = false; return; }
       await signedOut();
     } catch (ex) { error.textContent = ex.message; submit.disabled = false; }
   } },
     h("p", { class: "muted" }, "Your account will be hidden until the selected reactivation date. You can sign in again after that date."),
     h("label", { class: "field" }, h("span", {}, "Deactivate for"), period), customField,
-    h("label", { class: "field" }, h("span", {}, "Confirm your password"), password),
+    h("p", { class: "muted" }, "You will be asked to verify your identity before this change is applied."),
     error, h("div", { class: "dlg-actions" }, submit));
   panel.append(form);
   const resizePanel = () => { if (panel.classList.contains("open")) panel.style.maxHeight = `${panel.scrollHeight}px`; };
@@ -1832,7 +2009,7 @@ function renderAccountSettings(root) {
     trigger.querySelector(".account-setting-action").textContent = opening ? "Close" : "Choose duration";
     panel.classList.toggle("open", opening);
     panel.style.maxHeight = opening ? `${panel.scrollHeight}px` : "0px";
-    if (opening) password.focus({ preventScroll: true });
+    if (opening) period.focus({ preventScroll: true });
   } },
     h("div", {}, h("b", {}, "Deactivate account"), h("small", {}, "Temporarily disable your account and reactivate it automatically later.")),
     h("span", { class: "account-setting-action" }, "Choose duration"));
@@ -2773,9 +2950,11 @@ function openNewGroup() {
     const form = h("form", { onsubmit: async (e) => {
       e.preventDefault(); err.textContent = "";
       try {
-        const g = await api("/api/groups", { method: "POST", json: {
+        const g = await apiWithStepUp("/api/groups", { method: "POST", json: {
           name: name.value, kind: form.elements.kind.value,
-          members: [...form.querySelectorAll(".checklist input:checked")].map((i) => i.value) } });
+          members: [...form.querySelectorAll(".checklist input:checked")].map((i) => i.value) } },
+          "admin.group.create", `Create the server group "${name.value.trim()}".`);
+        if (!g) return;
         close(); await refreshGroups(); selectGroup(g.id);
       } catch (ex) { err.textContent = ex.message; }
     } },
@@ -2793,20 +2972,24 @@ function openNewGroup() {
 function openPassword() {
   dialog("Change password", (body, close) => {
     const err = h("p", { class: "error", role: "alert" });
-    const old = h("input", { type: "password", autocomplete: "current-password", required: true });
-    const nw = h("input", { type: "password", autocomplete: "new-password", required: true });
-    const again = h("input", { type: "password", autocomplete: "new-password", required: true });
-    body.append(h("form", { onsubmit: async (e) => {
-      e.preventDefault(); err.textContent = "";
+    const nw = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: "8" });
+    const again = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: "8" });
+    body.append(h("form", { onsubmit: async (event) => {
+      event.preventDefault(); err.textContent = "";
       if (nw.value !== again.value) { err.textContent = "The new passwords don't match."; return; }
-      try { await api("/api/me/password", { method: "POST", json: { old_password: old.value, new_password: nw.value } }); close(); state.ws?.close(1000, "Session credentials refreshed"); toast("Password changed. Other devices were signed out."); }
-      catch (ex) { err.textContent = ex.message; }
+      try {
+        const result = await apiWithStepUp("/api/me/password", { method: "POST", json: { new_password: nw.value } },
+          "account.password.change", "Change your password and sign out your other active devices.");
+        if (!result) return;
+        close(); state.ws?.close(1000, "Session credentials refreshed");
+        toast("Password changed. Other devices were signed out.");
+      } catch (ex) { err.textContent = ex.message; }
     } },
-    h("label", { class: "field" }, h("span", {}, "Current password"), old),
-    h("label", { class: "field" }, h("span", {}, "New password (8 characters or more)"), nw),
-    h("label", { class: "field" }, h("span", {}, "New password again"), again),
-    err, h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), h("button", { class: "btn primary", type: "submit" }, "Change password"))));
-    old.focus();
+      h("p", { class: "muted" }, "Changing your password will rotate this session and sign out every other device."),
+      h("label", { class: "field" }, h("span", {}, "New password (8 characters or more)"), nw),
+      h("label", { class: "field" }, h("span", {}, "New password again"), again),
+      err, h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), h("button", { class: "btn primary", type: "submit" }, "Change password"))));
+    nw.focus();
   });
 }
 
@@ -2819,25 +3002,26 @@ function openDeleteAccount() {
   dialog("Delete account", (body, close) => {
     const warning = h("p", { class: "account-warning" },
       "This will sign you out and remove your profile details and account access. Historical chat messages remain in conversations as messages from Deleted User.");
-    const password = h("input", { type: "password", required: true, autocomplete: "current-password" });
     const confirmation = h("input", { type: "text", required: true, autocomplete: "off", autocapitalize: "characters", spellcheck: "false", placeholder: "Type DELETE" });
     const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
     const submit = h("button", { class: "btn danger-btn", type: "submit", disabled: true }, "CONFIRM");
-    const validate = () => { submit.disabled = !(password.value.length > 0 && confirmation.value === "DELETE"); };
-    password.addEventListener("input", validate);
+    const validate = () => { submit.disabled = confirmation.value !== "DELETE"; };
     confirmation.addEventListener("input", validate);
     body.append(h("form", { onsubmit: async (event) => {
       event.preventDefault(); error.textContent = "";
       if (confirmation.value !== "DELETE") { error.textContent = 'Type "DELETE" exactly to continue.'; return; }
+      submit.disabled = true;
       try {
-        await api("/api/me/delete", { method: "POST", json: { password: password.value, confirmation: confirmation.value } });
+        const result = await apiWithStepUp("/api/me/delete", { method: "POST", json: { confirmation: confirmation.value } },
+          "account.delete", "Permanently delete your XACIONA account and sign out.");
+        if (!result) { validate(); return; }
         close(); await signedOut();
-      } catch (ex) { error.textContent = ex.message; }
+      } catch (ex) { error.textContent = ex.message; validate(); }
     } }, warning,
-    h("label", { class: "field" }, h("span", {}, "Current password"), password),
     h("label", { class: "field" }, h("span", {}, 'Type "DELETE" to confirm'), confirmation),
+    h("p", { class: "muted" }, "You will be asked to verify your current password and authenticator code if 2FA is enabled."),
     error, h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit)));
-    password.focus();
+    confirmation.focus();
   });
 }
 
@@ -2849,42 +3033,54 @@ function openAdmin() {
       try { [users, groups] = await Promise.all([api("/api/users"), api("/api/admin/groups")]); } catch (e) { toast(e.message); return; }
       state.users = users;
       const patch = async (u, json, okText) => {
-        try { await api(`/api/admin/users/${u.id}`, { method: "PATCH", json }); if (okText) toast(okText); await render(); }
-        catch (e) { toast(e.message); }
+        try {
+          const result = await apiWithStepUp(`/api/admin/users/${u.id}`, { method: "PATCH", json },
+            `admin.account.update:${u.id}`, `Update the account settings for @${u.username}.`);
+          if (!result) return;
+          if (okText) toast(okText); await render();
+        } catch (e) { toast(e.message); }
       };
       const err = h("p", { class: "error", role: "alert" });
       const un = h("input", { type: "text", required: true, autocapitalize: "off", spellcheck: "false" });
       const dn = h("input", { type: "text" });
       const pw = h("input", { type: "password", required: true, autocomplete: "new-password" });
-      const adm = h("input", { type: "checkbox" });
       const add = h("form", { onsubmit: async (e) => {
         e.preventDefault(); err.textContent = "";
         try {
-          await api("/api/admin/users", { method: "POST", json: { username: un.value, display_name: dn.value, password: pw.value, is_admin: adm.checked } });
-          toast("Person added. Tell them their temporary password."); await render();
+          const result = await apiWithStepUp("/api/admin/users", { method: "POST", json: { username: un.value, display_name: dn.value, password: pw.value, is_admin: false } },
+            "admin.account.create", `Create the member account @${un.value.trim()}.`);
+          if (!result) return;
+          toast("Person added as a member. They must enable 2FA before you can promote them to administrator."); await render();
         } catch (ex) { err.textContent = ex.message; }
       } },
       h("label", { class: "field" }, h("span", {}, "Username"), un),
       h("label", { class: "field" }, h("span", {}, "Name shown in chat"), dn),
       h("label", { class: "field" }, h("span", {}, "Temporary password (8 characters or more)"), pw),
-      h("label", { class: "field" }, h("span", {}, adm, " Make this person an admin")),
+      h("p", { class: "muted" }, "New accounts are created as members. Enable authenticator 2FA on an account before promoting it to global administrator."),
       err, h("button", { class: "btn primary", type: "submit" }, "Add person"));
 
       const people = users.map((u) => h("div", { class: "row" },
         h("span", { class: "grow" }, u.display_name, " ", h("span", { class: "muted" }, "@" + u.username), " ",
-          u.is_admin && h("span", { class: "tag" }, "Admin"), u.is_active === false && h("span", { class: "tag warn" }, "Deactivated")),
+          u.is_admin && h("span", { class: "tag" }, "Admin"),
+          u.two_factor_enabled && h("span", { class: "tag" }, "2FA enabled"),
+          u.is_active === false && h("span", { class: "tag warn" }, "Deactivated")),
         h("button", { class: "btn small", onclick: async () => {
           const pwd = await askText("Reset password for " + u.display_name, "New temporary password", { password: true, confirmLabel: "Reset password" });
           if (pwd) patch(u, { password: pwd }, "Password reset. They've been signed out.");
         } }, "Reset password"),
-        u.id !== state.user.id && h("button", { class: "btn small", onclick: () => patch(u, { is_admin: !u.is_admin }) }, u.is_admin ? "Remove admin" : "Make admin"),
+        u.id !== state.user.id && h("button", { class: "btn small", disabled: !u.is_admin && !u.two_factor_enabled, title: !u.is_admin && !u.two_factor_enabled ? "This member must enable 2FA first" : "Change administrator role", onclick: () => patch(u, { is_admin: !u.is_admin }) }, u.is_admin ? "Remove admin" : (u.two_factor_enabled ? "Make admin" : "Enable 2FA first")),
         u.id !== state.user.id && h("button", { class: "btn small danger", onclick: () => patch(u, { is_active: u.is_active === false }) }, u.is_active === false ? "Reactivate" : "Deactivate")));
 
       const groupRows = groups.map((g) => h("div", { class: "row" },
         h("span", { class: "grow" }, g.name, " ", h("span", { class: "muted" }, `${g.members} members`), " ", g.kind === "announcement" && h("span", { class: "tag warn" }, "Announcements")),
         g.name !== "General" && h("button", { class: "btn small danger", onclick: async () => {
           if (!await confirmDialog("Delete group", `Delete "${g.name}" with all its messages and files? This can't be undone.`, "Delete group", true)) return;
-          try { await api(`/api/groups/${g.id}`, { method: "DELETE" }); await refreshGroups(); renderConvo(); await render(); } catch (e) { toast(e.message); }
+          try {
+            const result = await apiWithStepUp(`/api/groups/${g.id}`, { method: "DELETE" },
+              `admin.group.delete:${g.id}`, `Delete the server group "${g.name}" and its messages and files.`);
+            if (!result) return;
+            await refreshGroups(); renderConvo(); await render();
+          } catch (e) { toast(e.message); }
         } }, "Delete")));
 
       body.replaceChildren(h("h3", {}, "Add a person"), add, h("h3", {}, "People"), ...people, h("h3", {}, "Groups"), ...groupRows);
