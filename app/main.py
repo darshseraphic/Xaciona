@@ -7,6 +7,8 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
+import logging
 import struct
 import secrets
 import zipfile
@@ -24,6 +26,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
+from functools import lru_cache
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
@@ -37,11 +40,16 @@ from .config import (
     MIN_PASSWORD_CHARS, SESSION_SECONDS, TMP_DIR, SERVER_STORAGE_MIN_GB,
     SERVER_STORAGE_MAX_GB, SERVER_STORAGE_STEP_GB, SERVER_STORAGE_RESERVE_GB, SERVER_STORAGE_RESERVE_BYTES,
     MAX_ACTIVE_UPLOADS_PER_USER, MAX_ACTIVE_UPLOADS_SERVER, MAX_CONCURRENT_CHUNK_REQUESTS,
-    MIN_FREE_DISK_BYTES, UPLOAD_CHUNK_BYTES, UPLOAD_STALE_SECONDS,
+    MIN_FREE_DISK_BYTES, UPLOAD_CHUNK_BYTES, UPLOAD_STALE_SECONDS, TRUSTED_PROXY_CIDRS,
 )
 from .db import db, init_db
 from .hub import Hub
 from .security import hash_password, hash_token, new_token, verify_password
+from .rate_limit import (
+    POLICIES as RATE_LIMIT_POLICIES, initialize_key as initialize_rate_limit_key,
+    consume_request_budget, check_failure_rules, record_failures, clear_failure_buckets,
+    cleanup_rate_limit_data, dashboard_summary as rate_limit_dashboard_summary,
+)
 from cryptography.fernet import Fernet
 import qrcode
 try:
@@ -51,6 +59,7 @@ except ImportError:  # keep the server's messaging path importable if monitoring
 from qrcode.image.svg import SvgPathImage
 
 STATIC_DIR = Path(__file__).parent / "static"
+logger = logging.getLogger("xaciona.security")
 COOKIE = "oc_session"
 TOTP_CHALLENGE_COOKIE = "oc_2fa_challenge"
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
@@ -60,6 +69,9 @@ hub = Hub()
 _monitor_lock = threading.Lock()
 _net_previous = None
 _upload_chunk_semaphore: asyncio.Semaphore | None = None
+_signup_body_semaphore: asyncio.Semaphore | None = None
+MAX_SIGNUP_BODY_BYTES = 42 * 1024 * 1024  # 30 MiB avatar after base64 expansion plus JSON overhead
+MAX_CONCURRENT_SIGNUP_BODIES = 3
 _gpu_cache = {"at": 0.0, "value": {"available": False, "name": None,
                                       "utilization_percent": None,
                                       "memory_used_bytes": None,
@@ -86,31 +98,56 @@ def add_calendar_months(timestamp: int, months: int) -> int:
     return int(current.replace(year=year, month=month, day=day).timestamp())
 
 
+async def _run_maintenance_jobs() -> None:
+    """Run housekeeping outside the event loop and never block server startup.
+
+    The upload directory can contain many large files. Walking it, pruning
+    expired messages, and cleaning limiter history are maintenance operations,
+    not prerequisites for accepting HTTP connections.
+    """
+    jobs = (
+        cleanup_expired_messages,
+        cleanup_stale_uploads,
+        cleanup_expired_sessions,
+        cleanup_rate_limit_data,
+    )
+    for job in jobs:
+        try:
+            await run_in_threadpool(job)
+        except Exception:
+            logger.exception("Background maintenance task %s failed", job.__name__)
+
+
 async def _upload_cleanup_loop() -> None:
+    # Give the listener time to become usable before touching potentially large
+    # message and upload stores. Then repeat the same maintenance hourly.
+    await asyncio.sleep(30)
     while True:
+        await _run_maintenance_jobs()
         await asyncio.sleep(60 * 60)
-        await run_in_threadpool(cleanup_stale_uploads)
-        await run_in_threadpool(cleanup_expired_sessions)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global _upload_chunk_semaphore
+    global _upload_chunk_semaphore, _signup_body_semaphore
+    logger.info("XACIONA startup: applying database schema and migrations")
     init_db()
-    cleanup_stale_uploads()
-    cleanup_expired_messages()
-    cleanup_expired_sessions()
+    logger.info("XACIONA startup: verifying persistent rate-limit key")
+    initialize_rate_limit_key()
     _upload_chunk_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHUNK_REQUESTS)
-    cleanup_task = asyncio.create_task(_upload_cleanup_loop())
+    _signup_body_semaphore = asyncio.Semaphore(MAX_CONCURRENT_SIGNUP_BODIES)
+    maintenance_task = asyncio.create_task(_upload_cleanup_loop(), name="xaciona-maintenance")
+    logger.info("XACIONA startup complete; HTTP and WebSocket listeners may accept connections")
     try:
         yield
     finally:
-        cleanup_task.cancel()
+        maintenance_task.cancel()
         try:
-            await cleanup_task
+            await maintenance_task
         except asyncio.CancelledError:
             pass
         _upload_chunk_semaphore = None
+        _signup_body_semaphore = None
 
 
 app = FastAPI(title="XACIONA", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -287,6 +324,88 @@ async def security(request: Request, call_next):
         origin = request.headers.get("origin")
         if origin and urlparse(origin).netloc != request.headers.get("host"):
             return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+
+    # Cheap source-level checks run before FastAPI parses JSON request bodies or
+    # performs Argon2 verification. Auth routes fail closed if limiter storage is
+    # unavailable; rate limiting is never silently bypassed.
+    path = request.url.path
+    method = request.method.upper()
+    ip = _request_ip(request)
+    request_rules: list[tuple[str, str, int, int]] = []
+    if method == "POST" and path == "/api/setup":
+        request_rules = [("setup_source", ip, 5, 900)]
+    elif method == "POST" and path == "/api/login":
+        request_rules = [("login_source", ip, 30, 300)]
+    elif method == "POST" and path == "/api/login/2fa":
+        request_rules = [("totp_source", ip, 30, 300)]
+    elif method == "POST" and path == "/api/signup":
+        request_rules = [("signup_source", ip, 5, 1800), ("signup_daily_source", ip, 20, 86400)]
+    elif method == "POST" and path == "/api/join-request/status":
+        request_rules = [("join_status_source", ip, 30, 60)]
+    elif method == "POST" and path == "/api/join-request/resubmit":
+        request_rules = [("join_resubmit_source", ip, 10, 1800)]
+    elif method in {"POST", "PATCH", "DELETE"} and (
+        path in {
+            "/api/me/password", "/api/me/delete", "/api/me/deactivate",
+            "/api/me/totp/setup", "/api/me/totp/enable", "/api/me/totp/disable",
+            "/api/me/sessions/revoke-others",
+        }
+        or (method == "DELETE" and path.startswith("/api/me/sessions/"))
+    ):
+        request_rules = [("sensitive_source", ip, 20, 900)]
+
+    try:
+        for scope, key, limit, period in request_rules:
+            retry = await run_in_threadpool(
+                consume_request_budget, scope, key, limit, period, source_hint=ip
+            )
+            if retry:
+                return JSONResponse(
+                    {"detail": "Too many requests. Try again in a little while."},
+                    status_code=429, headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
+                )
+
+        # Signup accepts a base64 profile image, so cap the actual streamed body
+        # instead of trusting Content-Length. This also covers chunked requests.
+        if method == "POST" and path == "/api/signup":
+            declared_length = request.headers.get("content-length")
+            if declared_length is not None:
+                try:
+                    declared_length_value = int(declared_length)
+                except ValueError:
+                    return JSONResponse({"detail": "Invalid request length."}, status_code=400)
+                if declared_length_value < 0 or declared_length_value > MAX_SIGNUP_BODY_BYTES:
+                    return JSONResponse({"detail": "The signup request is too large."}, status_code=413)
+
+            async def read_signup_body_bounded() -> JSONResponse | None:
+                body = bytearray()
+                async for part in request.stream():
+                    if len(body) + len(part) > MAX_SIGNUP_BODY_BYTES:
+                        return JSONResponse(
+                            {"detail": "The signup request is too large."}, status_code=413,
+                            headers={"Cache-Control": "no-store"},
+                        )
+                    body.extend(part)
+                # Starlette's BaseHTTPMiddleware uses _CachedRequest; setting
+                # _body tells its downstream receive wrapper to replay the
+                # bounded bytes rather than an already-consumed empty stream.
+                request._body = bytes(body)
+                return None
+
+            if _signup_body_semaphore is not None:
+                async with _signup_body_semaphore:
+                    body_error = await read_signup_body_bounded()
+            else:
+                body_error = await read_signup_body_bounded()
+            if body_error is not None:
+                return body_error
+    except Exception:
+        logger.exception("Persistent rate-limit service failed while processing %s", path)
+        return JSONResponse(
+            {"detail": "Security protection is temporarily unavailable. Please try again shortly."},
+            status_code=503, headers={"Cache-Control": "no-store"},
+        )
+
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
@@ -400,10 +519,46 @@ def _session_device_label(user_agent: str | None) -> str:
     return f"{browser} on {operating_system}"
 
 
+@lru_cache(maxsize=1)
+def _trusted_proxy_networks():
+    networks = []
+    for item in TRUSTED_PROXY_CIDRS.split(","):
+        value = item.strip()
+        if not value:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(value, strict=False))
+        except ValueError:
+            logger.error("Ignoring invalid XACIONA_TRUSTED_PROXY_CIDRS entry: %s", value[:80])
+    return tuple(networks)
+
+
 def _request_ip(request: Request) -> str:
-    # Do not trust X-Forwarded-For unless a deployment explicitly configures a
-    # trusted proxy. The direct peer address is safe to display as metadata.
-    return (request.client.host if request.client else "")[:64]
+    """Resolve the client address, trusting forwarding headers only from configured proxies."""
+    peer_text = (request.client.host if request.client else "")[:64]
+    try:
+        peer = ipaddress.ip_address(peer_text)
+    except ValueError:
+        return peer_text or "unknown"
+    trusted = _trusted_proxy_networks()
+    if not trusted or not any(peer in network for network in trusted):
+        return str(peer)
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if not forwarded:
+        return str(peer)
+    try:
+        chain = [ipaddress.ip_address(part.strip()) for part in forwarded.split(",")]
+    except ValueError:
+        return str(peer)
+    current = peer
+    # Walk from the app-facing proxy toward the client, stopping at the first
+    # untrusted hop. An arbitrary client cannot set this header unless its
+    # immediate network peer is explicitly trusted above.
+    for candidate in reversed(chain):
+        if not any(current in network for network in trusted):
+            break
+        current = candidate
+    return str(current)
 
 
 def _safe_user_agent(request: Request) -> str:
@@ -411,9 +566,26 @@ def _safe_user_agent(request: Request) -> str:
     return "".join(ch for ch in value if ch >= " " and ch != "\x7f")[:500]
 
 
-def admin_user(user: dict = Depends(current_user)) -> dict:
+def admin_user(request: Request, user: dict = Depends(current_user)) -> dict:
     if not user["is_admin"]:
         raise HTTPException(403, "Only admins can do this")
+    # Charge only authenticated administrators for state-changing admin actions.
+    # This prevents an unauthenticated/non-admin client on a shared office IP
+    # from exhausting the real administrator's mutation budget.
+    path = request.url.path
+    method = request.method.upper()
+    is_sensitive_write = method in {"POST", "PATCH", "DELETE"} and (
+        path in {"/api/admin/users", "/api/admin/server/settings"}
+        or path.startswith("/api/admin/accounts/")
+        or path.startswith("/api/admin/users/")
+        or path.startswith("/api/admin/join-requests/")
+        or path.startswith("/api/admin/groups")
+    )
+    if is_sensitive_write:
+        _request_budget_or_429(
+            "admin_sensitive_source", f"{user['id']}|{_request_ip(request)}", 30, 900,
+            _request_ip(request),
+        )
     return user
 
 
@@ -499,20 +671,61 @@ def is_blocked_between(c: sqlite3.Connection, user_a: int, user_b: int) -> bool:
 hub.presence_filter = visible_online_ids
 
 
-_fails: dict[tuple[str, str], list[float]] = {}   # (ip, username) -> [count, locked_until]
+def _rate_limit_reject(retry_after: int, detail: str = "Too many attempts. Try again in a little while.") -> None:
+    retry = max(1, int(retry_after))
+    raise HTTPException(429, detail, headers={"Retry-After": str(retry), "Cache-Control": "no-store"})
 
 
-def _check_lock(key) -> None:
-    entry = _fails.get(key)
-    if entry and entry[1] > time.time():
-        raise HTTPException(429, f"Too many attempts. Try again in {int(entry[1] - time.time()) + 1} seconds.")
+def _request_budget_or_429(scope: str, key: str, limit: int, period: int,
+                           source_hint: str | None = None,
+                           detail: str = "Too many requests. Try again in a little while.") -> None:
+    retry = consume_request_budget(scope, key, limit, period, source_hint=source_hint)
+    if retry:
+        _rate_limit_reject(retry, detail)
 
 
-def _register_fail(key) -> None:
-    entry = _fails.setdefault(key, [0, 0.0])
-    entry[0] += 1
-    if entry[0] >= 5:
-        entry[0], entry[1] = 0, time.time() + 60
+def _login_failure_rules(ip: str, username: str) -> list[tuple[str, str, int, int]]:
+    normalized = username.strip().casefold()[:64]
+    return [
+        ("login_pair_failures", f"{ip}|{normalized}", 5, 600),
+        ("login_account_failures", normalized, 10, 900),
+    ]
+
+
+def _totp_failure_rules(ip: str, user_id: int) -> list[tuple[str, str, int, int]]:
+    return [
+        ("totp_pair_failures", f"{ip}|{user_id}", 5, 600),
+        ("totp_account_failures", str(user_id), 10, 900),
+    ]
+
+
+def _reauth_failure_rules(ip: str, user_id: int) -> list[tuple[str, str, int, int]]:
+    return [
+        ("reauth_pair_failures", f"{ip}|{user_id}", 5, 900),
+        ("reauth_account_failures", str(user_id), 10, 900),
+    ]
+
+
+def _check_failure_limit(rules: list[tuple[str, str, int, int]],
+                          detail: str = "Too many attempts. Try again in a little while.") -> None:
+    retry = check_failure_rules([(scope, key) for scope, key, _, _ in rules])
+    if retry:
+        _rate_limit_reject(retry, detail)
+
+
+def _record_failed_verification(rules: list[tuple[str, str, int, int]],
+                                request: Request, actor_user_id: int | None = None) -> int:
+    return record_failures(rules, source_hint=_request_ip(request), actor_user_id=actor_user_id)
+
+
+def _clear_failed_verification(rules: list[tuple[str, str, int, int]]) -> None:
+    clear_failure_buckets((scope, key) for scope, key, _, _ in rules)
+
+
+def _check_reauth_allowed(request: Request, user_id: int) -> list[tuple[str, str, int, int]]:
+    rules = _reauth_failure_rules(_request_ip(request), user_id)
+    _check_failure_limit(rules, "Too many security verification attempts. Try again later.")
+    return rules
 
 
 def _start_session(c: sqlite3.Connection, user_id: int, request: Request, response: Response) -> str:
@@ -877,7 +1090,8 @@ class JoinRequestTokenIn(BaseModel):
 
 
 @app.post("/api/join-request/status")
-def join_request_status(body: JoinRequestTokenIn):
+def join_request_status(body: JoinRequestTokenIn, request: Request):
+    _request_budget_or_429("join_token_status", body.request_token, 60, 60, _request_ip(request))
     with db() as c:
         row = c.execute("SELECT status,denied_count,data_purged,updated_at FROM join_requests WHERE request_token_hash=?",
                         (hash_token(body.request_token),)).fetchone()
@@ -888,7 +1102,8 @@ def join_request_status(body: JoinRequestTokenIn):
 
 
 @app.post("/api/join-request/resubmit")
-async def resubmit_join_request(body: JoinRequestTokenIn):
+async def resubmit_join_request(body: JoinRequestTokenIn, request: Request):
+    _request_budget_or_429("join_token_resubmit", body.request_token, 3, 86400, _request_ip(request))
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT * FROM join_requests WHERE request_token_hash=?",
@@ -922,10 +1137,20 @@ def get_user_avatar(uid: int, requester: dict = Depends(current_user)):
 
 @app.post("/api/login")
 def login(body: LoginIn, request: Request, response: Response):
-    key = (request.client.host if request.client else "?", body.username.strip().lower())
-    _check_lock(key)
+    ip = _request_ip(request)
+    normalized_username = body.username.strip().casefold()
+    failure_rules = _login_failure_rules(ip, normalized_username)
+    # The source/account-pair cooldown blocks repeated guessing from this peer.
+    # The account-wide bucket is checked only after an incorrect password so a
+    # distributed attack cannot lock a legitimate user out of a valid login.
+    _check_failure_limit(failure_rules[:1])
+    invalid_credentials = False
+    requires_2fa = False
+    user = None
     with db() as c:
         row = c.execute("SELECT * FROM users WHERE username = ?", (body.username.strip(),)).fetchone()
+        # verify_password uses a dummy Argon2 hash for unknown users so invalid
+        # username and invalid password responses retain similar timing.
         ok = verify_password(row["password_hash"] if row else None, body.password)
         if ok and row and not row["is_active"] and row["deactivated_until"] and row["deactivated_until"] <= now():
             c.execute("UPDATE users SET is_active=1, deactivated_until=NULL WHERE id=?", (row["id"],))
@@ -933,21 +1158,33 @@ def login(body: LoginIn, request: Request, response: Response):
         if ok and row and not row["is_active"] and row["deactivated_until"]:
             raise HTTPException(403, f"Your account is deactivated until {datetime.fromtimestamp(row['deactivated_until'], timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
         if not (ok and row and row["is_active"]):
-            _register_fail(key)
-            raise HTTPException(401, "Wrong username or password")
-        _fails.pop(key, None)
-        c.execute("DELETE FROM sessions WHERE expires_at < ?", (now(),))
-        if row["totp_enabled"]:
-            challenge = new_token()
-            c.execute("INSERT OR REPLACE INTO login_challenges (token_hash,user_id,created_at,expires_at,attempts) VALUES (?,?,?,?,0)",
-                      (hash_token(challenge), row["id"], now(), now() + 300))
-            response.delete_cookie(COOKIE, path="/")
-            response.set_cookie(TOTP_CHALLENGE_COOKIE, challenge, max_age=300, httponly=True,
-                                 samesite="strict", secure=request.url.scheme == "https", path="/")
-            return {"requires_2fa": True}
-        _start_session(c, row["id"], request, response)
+            invalid_credentials = True
+        else:
+            c.execute("DELETE FROM sessions WHERE expires_at < ?", (now(),))
+            if row["totp_enabled"]:
+                challenge = new_token()
+                c.execute("INSERT OR REPLACE INTO login_challenges (token_hash,user_id,created_at,expires_at,attempts) VALUES (?,?,?,?,0)",
+                          (hash_token(challenge), row["id"], now(), now() + 300))
+                response.delete_cookie(COOKIE, path="/")
+                response.set_cookie(TOTP_CHALLENGE_COOKIE, challenge, max_age=300, httponly=True,
+                                    samesite="strict", secure=request.url.scheme == "https", path="/")
+                requires_2fa = True
+                user = row
+            else:
+                _start_session(c, row["id"], request, response)
+                user = row
+    if invalid_credentials:
+        _record_failed_verification(failure_rules, request)
+        account_scope, account_key, _, _ = failure_rules[1]
+        account_retry = check_failure_rules([(account_scope, account_key)])
+        if account_retry:
+            _rate_limit_reject(account_retry)
+        raise HTTPException(401, "Wrong username or password")
+    _clear_failed_verification(failure_rules)
+    if requires_2fa:
+        return {"requires_2fa": True}
     response.delete_cookie(TOTP_CHALLENGE_COOKIE, path="/")
-    return public_user(row)
+    return public_user(user)
 
 
 class TOTPVerifyIn(BaseModel):
@@ -960,8 +1197,26 @@ def login_two_factor(body: TOTPVerifyIn, request: Request, response: Response):
     if not challenge:
         raise HTTPException(401, "Your sign-in verification expired. Please log in again.")
     token_hash_value = hash_token(challenge)
+    with db() as c:
+        challenge_row = c.execute(
+            "SELECT lc.user_id,u.is_active,u.totp_enabled FROM login_challenges lc JOIN users u ON u.id=lc.user_id "
+            "WHERE lc.token_hash=? AND lc.expires_at>?", (token_hash_value, now())
+        ).fetchone()
+    if not challenge_row or not challenge_row["is_active"] or not challenge_row["totp_enabled"]:
+        with db() as c:
+            c.execute("DELETE FROM login_challenges WHERE token_hash=?", (token_hash_value,))
+        response.delete_cookie(TOTP_CHALLENGE_COOKIE, path="/")
+        raise HTTPException(401, "Your sign-in verification expired. Please log in again.")
+
+    failure_rules = _totp_failure_rules(_request_ip(request), int(challenge_row["user_id"]))
+    # Keep source/account throttling before TOTP verification, but treat the
+    # cross-source account bucket as a failure signal rather than a hard lock:
+    # a valid fresh code can still recover access from another network.
+    _check_failure_limit(failure_rules[:1], "Too many verification attempts. Please try signing in again later.")
     error_status = None
     error_message = None
+    challenge_exhausted = False
+    invalid_code = False
     user = None
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -978,21 +1233,31 @@ def login_two_factor(body: TOTPVerifyIn, request: Request, response: Response):
             counter = _verify_totp(secret, body.code, last_counter=row["totp_last_counter"])
             if counter is None:
                 attempts = int(row["attempts"]) + 1
-                if attempts >= 5:
+                invalid_code = True
+                challenge_exhausted = attempts >= 5
+                if challenge_exhausted:
                     c.execute("DELETE FROM login_challenges WHERE token_hash=?", (token_hash_value,))
-                    error_status, error_message = 429, "Too many verification attempts. Please log in again."
                 else:
                     c.execute("UPDATE login_challenges SET attempts=? WHERE token_hash=?", (attempts, token_hash_value))
-                    error_status, error_message = 401, "That authenticator code is incorrect or has already been used."
             else:
                 c.execute("UPDATE users SET totp_last_counter=? WHERE id=?", (counter, row["id"]))
                 c.execute("DELETE FROM login_challenges WHERE token_hash=?", (token_hash_value,))
                 c.execute("DELETE FROM sessions WHERE expires_at < ?", (now(),))
                 _start_session(c, row["id"], request, response)
                 user = c.execute("SELECT * FROM users WHERE id=?", (row["id"],)).fetchone()
+    if invalid_code:
+        cooldown = _record_failed_verification(failure_rules, request, int(challenge_row["user_id"]))
+        if challenge_exhausted or cooldown:
+            error_status, error_message = 429, "Too many verification attempts. Please log in again later."
+        else:
+            error_status, error_message = 401, "That authenticator code is incorrect or has already been used."
     if error_status:
-        response.delete_cookie(TOTP_CHALLENGE_COOKIE, path="/") if error_status == 429 or "expired" in error_message else None
-        raise HTTPException(error_status, error_message)
+        if error_status == 429 or "expired" in (error_message or ""):
+            response.delete_cookie(TOTP_CHALLENGE_COOKIE, path="/")
+        retry = max(1, cooldown) if error_status == 429 and invalid_code else (60 if error_status == 429 else 0)
+        headers = {"Retry-After": str(retry)} if retry else None
+        raise HTTPException(error_status, error_message, headers=headers)
+    _clear_failed_verification(failure_rules)
     response.delete_cookie(TOTP_CHALLENGE_COOKIE, path="/")
     return public_user(user)
 
@@ -1063,21 +1328,35 @@ class RevokeOtherSessionsIn(BaseModel):
 
 
 @app.post("/api/me/sessions/revoke-others")
-async def revoke_other_sessions(body: RevokeOtherSessionsIn, response: Response,
+async def revoke_other_sessions(body: RevokeOtherSessionsIn, request: Request, response: Response,
                                 context: dict = Depends(current_session_context)):
     current = context["session"]
     user_id = context["user"]["id"]
+    reauth_rules = _check_reauth_allowed(request, int(user_id))
+    with db() as c:
+        fresh_user = c.execute("SELECT * FROM users WHERE id=? AND is_active=1", (user_id,)).fetchone()
+    if not fresh_user or not verify_password(fresh_user["password_hash"], body.password):
+        _record_failed_verification(reauth_rules, request, int(user_id))
+        raise HTTPException(403, "Your password is incorrect")
+    if fresh_user["totp_enabled"]:
+        if not body.code:
+            raise HTTPException(403, "Enter a current authenticator code to continue")
+        secret = _totp_fernet().decrypt(bytes(fresh_user["totp_secret_enc"])).decode("ascii")
+        if _verify_totp(secret, body.code, last_counter=fresh_user["totp_last_counter"]) is None:
+            _record_failed_verification(reauth_rules, request, int(user_id))
+            raise HTTPException(403, "The authenticator code is invalid or has already been used")
+
     revoked_ids: list[str] = []
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
-        fresh_user = c.execute("SELECT * FROM users WHERE id=? AND is_active=1", (user_id,)).fetchone()
-        if not fresh_user or not verify_password(fresh_user["password_hash"], body.password):
-            raise HTTPException(403, "Your password is incorrect")
-        if fresh_user["totp_enabled"]:
+        latest_user = c.execute("SELECT * FROM users WHERE id=? AND is_active=1", (user_id,)).fetchone()
+        if not latest_user or latest_user["password_hash"] != fresh_user["password_hash"]:
+            raise HTTPException(403, "Your account credentials changed. Sign in again and retry.")
+        if latest_user["totp_enabled"]:
             if not body.code:
                 raise HTTPException(403, "Enter a current authenticator code to continue")
-            secret = _totp_fernet().decrypt(bytes(fresh_user["totp_secret_enc"])).decode("ascii")
-            counter = _verify_totp(secret, body.code, last_counter=fresh_user["totp_last_counter"])
+            secret = _totp_fernet().decrypt(bytes(latest_user["totp_secret_enc"])).decode("ascii")
+            counter = _verify_totp(secret, body.code, last_counter=latest_user["totp_last_counter"])
             if counter is None:
                 raise HTTPException(403, "The authenticator code is invalid or has already been used")
             c.execute("UPDATE users SET totp_last_counter=? WHERE id=?", (counter, user_id))
@@ -1093,6 +1372,7 @@ async def revoke_other_sessions(body: RevokeOtherSessionsIn, response: Response,
         ).fetchall()]
         c.execute("DELETE FROM sessions WHERE user_id=? AND session_id<>?",
                   (user_id, current["session_id"]))
+    _clear_failed_verification(reauth_rules)
     for revoked_id in revoked_ids:
         await hub.kick_session(revoked_id)
     response.headers["Cache-Control"] = "no-store"
@@ -1116,18 +1396,34 @@ def setup_totp(user: dict = Depends(current_user)):
 
 
 @app.post("/api/me/totp/enable")
-def enable_totp(body: TOTPVerifyIn, user: dict = Depends(current_user)):
+def enable_totp(body: TOTPVerifyIn, request: Request, user: dict = Depends(current_user)):
+    reauth_rules = _check_reauth_allowed(request, int(user["id"]))
+    with db() as c:
+        row = c.execute("SELECT totp_pending_secret_enc,totp_last_counter FROM users WHERE id=?", (user["id"],)).fetchone()
+    if not row or not row["totp_pending_secret_enc"]:
+        raise HTTPException(400, "Start authenticator setup again to get a fresh QR code.")
+    secret = _totp_fernet().decrypt(bytes(row["totp_pending_secret_enc"])).decode("ascii")
+    counter = _verify_totp(secret, body.code, last_counter=row["totp_last_counter"])
+    if counter is None:
+        _record_failed_verification(reauth_rules, request, int(user["id"]))
+        raise HTTPException(400, "The code is incorrect or expired. Check your authenticator app and try again.")
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
-        row = c.execute("SELECT totp_pending_secret_enc,totp_last_counter FROM users WHERE id=?", (user["id"],)).fetchone()
-        if not row or not row["totp_pending_secret_enc"]:
-            raise HTTPException(400, "Start authenticator setup again to get a fresh QR code.")
-        secret = _totp_fernet().decrypt(bytes(row["totp_pending_secret_enc"])).decode("ascii")
-        counter = _verify_totp(secret, body.code, last_counter=row["totp_last_counter"])
-        if counter is None:
-            raise HTTPException(400, "The code is incorrect or expired. Check your authenticator app and try again.")
-        c.execute("UPDATE users SET totp_enabled=1,totp_secret_enc=totp_pending_secret_enc,"
-                  "totp_pending_secret_enc=NULL,totp_last_counter=? WHERE id=?", (counter, user["id"]))
+        fresh = c.execute("SELECT totp_pending_secret_enc,totp_last_counter FROM users WHERE id=?", (user["id"],)).fetchone()
+        if not fresh or not fresh["totp_pending_secret_enc"]:
+            raise HTTPException(400, "Authenticator setup expired. Start setup again.")
+        fresh_secret = _totp_fernet().decrypt(bytes(fresh["totp_pending_secret_enc"])).decode("ascii")
+        fresh_counter = _verify_totp(fresh_secret, body.code, last_counter=fresh["totp_last_counter"])
+        if fresh_counter is None:
+            # This can only happen if another request already consumed the code.
+            fresh_counter = None
+        else:
+            c.execute("UPDATE users SET totp_enabled=1,totp_secret_enc=totp_pending_secret_enc,"
+                      "totp_pending_secret_enc=NULL,totp_last_counter=? WHERE id=?", (fresh_counter, user["id"]))
+    if fresh_counter is None:
+        _record_failed_verification(reauth_rules, request, int(user["id"]))
+        raise HTTPException(400, "The code is incorrect or has already been used. Try the current code.")
+    _clear_failed_verification(reauth_rules)
     return {"enabled": True}
 
 
@@ -1137,21 +1433,38 @@ class TOTPDisableIn(BaseModel):
 
 
 @app.post("/api/me/totp/disable")
-def disable_totp(body: TOTPDisableIn, user: dict = Depends(current_user)):
+def disable_totp(body: TOTPDisableIn, request: Request, user: dict = Depends(current_user)):
+    reauth_rules = _check_reauth_allowed(request, int(user["id"]))
     if not verify_password(user["password_hash"], body.password):
+        _record_failed_verification(reauth_rules, request, int(user["id"]))
         raise HTTPException(403, "Your password is incorrect")
     with db() as c:
-        c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT totp_secret_enc,totp_last_counter,totp_enabled FROM users WHERE id=?", (user["id"],)).fetchone()
-        if not row or not row["totp_enabled"] or not row["totp_secret_enc"]:
-            return {"enabled": False}
-        secret = _totp_fernet().decrypt(bytes(row["totp_secret_enc"])).decode("ascii")
-        counter = _verify_totp(secret, body.code, last_counter=row["totp_last_counter"])
-        if counter is None:
-            raise HTTPException(403, "The authenticator code is incorrect or already used")
-        c.execute("UPDATE users SET totp_enabled=0,totp_secret_enc=NULL,totp_pending_secret_enc=NULL,totp_last_counter=-1 WHERE id=?",
-                  (user["id"],))
-        c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
+    if not row or not row["totp_enabled"] or not row["totp_secret_enc"]:
+        _clear_failed_verification(reauth_rules)
+        return {"enabled": False}
+    secret = _totp_fernet().decrypt(bytes(row["totp_secret_enc"])).decode("ascii")
+    counter = _verify_totp(secret, body.code, last_counter=row["totp_last_counter"])
+    if counter is None:
+        _record_failed_verification(reauth_rules, request, int(user["id"]))
+        raise HTTPException(403, "The authenticator code is incorrect or already used")
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        fresh = c.execute("SELECT totp_secret_enc,totp_last_counter,totp_enabled FROM users WHERE id=?", (user["id"],)).fetchone()
+        if fresh and fresh["totp_enabled"] and fresh["totp_secret_enc"]:
+            fresh_secret = _totp_fernet().decrypt(bytes(fresh["totp_secret_enc"])).decode("ascii")
+            fresh_counter = _verify_totp(fresh_secret, body.code, last_counter=fresh["totp_last_counter"])
+            if fresh_counter is not None:
+                c.execute("UPDATE users SET totp_enabled=0,totp_secret_enc=NULL,totp_pending_secret_enc=NULL,totp_last_counter=-1 WHERE id=?",
+                          (user["id"],))
+                c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
+                counter = fresh_counter
+            else:
+                counter = None
+    if counter is None:
+        _record_failed_verification(reauth_rules, request, int(user["id"]))
+        raise HTTPException(403, "The authenticator code is incorrect or already used")
+    _clear_failed_verification(reauth_rules)
     return {"enabled": False}
 
 
@@ -1326,8 +1639,11 @@ async def change_password(body: PasswordIn, request: Request, response: Response
                           context: dict = Depends(current_session_context)):
     user = context["user"]
     current_session = context["session"]
+    reauth_rules = _check_reauth_allowed(request, int(user["id"]))
     if not verify_password(user["password_hash"], body.old_password):
+        _record_failed_verification(reauth_rules, request, int(user["id"]))
         raise HTTPException(403, "Current password is wrong")
+    _clear_failed_verification(reauth_rules)
     check_password(body.new_password)
     rotated_token = new_token()
     rotated_hash = hash_token(rotated_token)
@@ -1372,8 +1688,11 @@ async def delete_my_account(body: DeleteAccountIn, response: Response,
                             request: Request, user: dict = Depends(current_user)):
     if body.confirmation != "DELETE":
         raise HTTPException(422, 'Type "DELETE" to confirm account deletion')
+    reauth_rules = _check_reauth_allowed(request, int(user["id"]))
     if not verify_password(user["password_hash"], body.password):
+        _record_failed_verification(reauth_rules, request, int(user["id"]))
         raise HTTPException(403, "Your password is incorrect")
+    _clear_failed_verification(reauth_rules)
     with db() as c:
         if user["is_admin"] and c.execute("SELECT COUNT(*) FROM users WHERE is_admin=1 AND is_active=1").fetchone()[0] <= 1:
             raise HTTPException(409, "Add another administrator before deleting the only admin account")
@@ -1404,10 +1723,13 @@ class DeactivateAccountIn(BaseModel):
 
 
 @app.post("/api/me/deactivate")
-async def deactivate_my_account(body: DeactivateAccountIn, response: Response,
+async def deactivate_my_account(body: DeactivateAccountIn, request: Request, response: Response,
                                 user: dict = Depends(current_user)):
+    reauth_rules = _check_reauth_allowed(request, int(user["id"]))
     if not verify_password(user["password_hash"], body.password):
+        _record_failed_verification(reauth_rules, request, int(user["id"]))
         raise HTTPException(403, "Your password is incorrect")
+    _clear_failed_verification(reauth_rules)
     current = now()
     if body.period == "7_days":
         until = current + 7 * 86400
@@ -1461,13 +1783,26 @@ class AdminDeleteAccountIn(BaseModel):
 
 
 @app.delete("/api/admin/accounts/{uid}")
-async def admin_delete_account(uid: int, body: AdminDeleteAccountIn, response: Response,
+async def admin_delete_account(uid: int, body: AdminDeleteAccountIn, request: Request, response: Response,
                                admin: dict = Depends(admin_user)):
     """Permanently erase one account and its account-owned server data."""
     if uid == admin["id"]:
         raise HTTPException(400, "You cannot delete the account you are currently using")
+    reauth_rules = _check_reauth_allowed(request, int(admin["id"]))
     if not verify_password(admin.get("password_hash"), body.password):
+        _record_failed_verification(reauth_rules, request, int(admin["id"]))
         raise HTTPException(403, "Your administrator password is incorrect")
+    if admin.get("totp_enabled"):
+        if not body.code:
+            raise HTTPException(403, "Enter your current authenticator code to permanently delete an account")
+        try:
+            secret = _totp_fernet().decrypt(bytes(admin["totp_secret_enc"])).decode("ascii")
+        except Exception:
+            raise HTTPException(503, "The administrator authenticator key is unavailable")
+        if _verify_totp(secret, body.code, last_counter=admin.get("totp_last_counter", -1)) is None:
+            _record_failed_verification(reauth_rules, request, int(admin["id"]))
+            raise HTTPException(403, "The authenticator code is incorrect or has already been used")
+    _clear_failed_verification(reauth_rules)
 
     file_ids_to_remove: set[str] = set()
     temp_upload_ids: set[str] = set()
@@ -1787,6 +2122,14 @@ def admin_server_metrics(admin: dict = Depends(admin_user)):
     with db() as c:
         storage = _storage_snapshot(c)
     return {"storage": storage, "monitor": _server_monitor_snapshot()}
+
+
+@app.get("/api/admin/server/security")
+def admin_server_security(response: Response, admin: dict = Depends(admin_user)):
+    """Read-only, global-admin-only view of persistent rate-limit activity."""
+    summary = rate_limit_dashboard_summary()
+    response.headers["Cache-Control"] = "no-store"
+    return summary
 
 
 @app.patch("/api/admin/server/settings")
@@ -2446,7 +2789,8 @@ def own_upload(c, upload_id: str, user: dict):
 
 
 @app.post("/api/uploads")
-def start_upload(body: UploadIn, user: dict = Depends(current_user)):
+def start_upload(body: UploadIn, request: Request, user: dict = Depends(current_user)):
+    _request_budget_or_429("upload_start_user", str(user["id"]), 10, 60, _request_ip(request))
     if body.size > MAX_FILE_BYTES:
         raise HTTPException(413, f"A single file cannot exceed {MAX_FILE_BYTES // 1024**3} GB")
     with db() as c:
@@ -2722,6 +3066,12 @@ def download(file_id: str, inline: int = 0, user: dict = Depends(current_user)):
 
 
 # ---------------------------------------------------------------- web app
+@app.get("/healthz", include_in_schema=False)
+def healthz():
+    """Minimal readiness probe: deliberately exposes no host or database details."""
+    return {"status": "ok"}
+
+
 @app.get("/")
 def index():
     return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})

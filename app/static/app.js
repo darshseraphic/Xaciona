@@ -76,7 +76,7 @@ const state = {
   blockDrawerOpen: false,
   adminRequests: [], joinNotificationQueue: [], joinNoticeTimer: null, joinNoticeActive: false,
   seenJoinRequestIds: new Set(),
-  serverMonitorTimer: null, serverUsersTimer: null, adminAccountsTimer: null,
+  serverMonitorTimer: null, serverUsersTimer: null, serverSecurityTimer: null, adminAccountsTimer: null,
   serverHistory: { cpu: [], ram: [], gpu: [], network: [] },
   replyTo: null, replyPreviewElement: null, contextMenu: null, contextMenuDismissListener: null, touchMenuTimer: null,
 };
@@ -980,9 +980,11 @@ async function savePrivacy(patch) {
 function stopServerMonitor() {
   if (state.serverMonitorTimer) clearInterval(state.serverMonitorTimer);
   if (state.serverUsersTimer) clearInterval(state.serverUsersTimer);
+  if (state.serverSecurityTimer) clearInterval(state.serverSecurityTimer);
   if (state.adminAccountsTimer) clearInterval(state.adminAccountsTimer);
   state.serverMonitorTimer = null;
   state.serverUsersTimer = null;
+  state.serverSecurityTimer = null;
   state.adminAccountsTimer = null;
 }
 function renderSettingsMain() {
@@ -1334,6 +1336,67 @@ async function refreshServerDashboard(tbody, includeUsers = false) {
     setServerMetric("server-monitor-status", error.message || "Unable to read server metrics");
   }
 }
+function countSecurityEvents(groups) {
+  return Object.values(groups || {}).reduce((total, value) => total + Number(value || 0), 0);
+}
+function rateLimitWindowLabel(value) {
+  const seconds = Math.max(1, Number(value || 60));
+  if (seconds % 86400 === 0) return `${seconds / 86400} day${seconds === 86400 ? "" : "s"}`;
+  if (seconds % 3600 === 0) return `${seconds / 3600} hr`;
+  if (seconds % 60 === 0) return `${seconds / 60} min`;
+  return `${seconds} sec`;
+}
+function renderRateLimitRows(tableBody, policies) {
+  const entries = Object.entries(policies || {});
+  if (!entries.length) {
+    tableBody.replaceChildren(h("tr", {}, h("td", { colspan: "3", class: "server-empty" }, "No policy information is available.")));
+    return;
+  }
+  tableBody.replaceChildren(
+    ...entries.map(([key, policy]) => h("tr", {},
+      h("td", {}, h("b", {}, policy.label || key), h("small", {}, policy.description || "")),
+      h("td", {}, policy.kind === "failure" ? `${policy.limit} failures` : `${policy.limit} requests`),
+      h("td", {}, rateLimitWindowLabel(policy.period))
+    ))
+  );
+}
+
+function renderSecurityEventRows(tableBody, events) {
+  if (!events?.length) {
+    tableBody.replaceChildren(h("tr", {}, h("td", { colspan: "5", class: "server-empty" }, "No rate-limit events recorded.")));
+    return;
+  }
+  tableBody.replaceChildren(...events.map((event) => h("tr", {},
+    h("td", {}, new Date(Number(event.created_at) * 1000).toLocaleString()),
+    h("td", {}, event.event_type === "cooldown_started" ? "Cooldown started" : "Request throttled"),
+    h("td", {}, event.scope),
+    h("td", {}, event.source || "unknown"),
+    h("td", {}, event.retry_after ? `${event.retry_after}s` : "—"))));
+}
+async function refreshRateLimitDashboard(nodes) {
+  try {
+    const data = await api("/api/admin/server/security");
+    nodes.status.textContent = data.protection_active ? `Active · ${data.storage}` : "Unavailable";
+    nodes.status.classList.toggle("server-security-status-off", !data.protection_active);
+    nodes.cooldowns.textContent = String(data.active_cooldowns ?? 0);
+    nodes.hour.textContent = String(countSecurityEvents(data.events_1h));
+    nodes.day.textContent = String(countSecurityEvents(data.events_24h));
+    nodes.storage.textContent = data.storage || "SQLite";
+    nodes.cleanup.textContent = data.last_cleanup_at ? new Date(data.last_cleanup_at * 1000).toLocaleString() : "Startup / scheduled";
+    renderRateLimitRows(nodes.policies, data.policies);
+    renderSecurityEventRows(nodes.events, data.recent_events);
+    if (nodes.cooldownRows) {
+      const rows = data.active_cooldown_details || [];
+      nodes.cooldownRows.replaceChildren(...(rows.length ? rows.map((entry) => h("tr", {},
+        h("td", {}, entry.scope), h("td", {}, String(entry.fingerprint || "").slice(0, 10)),
+        h("td", {}, `${entry.retry_after}s`), h("td", {}, `Level ${Number(entry.penalty_level || 0) + 1}`))) :
+        [h("tr", {}, h("td", { colspan: "4", class: "server-empty" }, "No active cooldowns."))]));
+    }
+  } catch (error) {
+    nodes.status.textContent = "Monitoring unavailable";
+    nodes.status.classList.add("server-security-status-off");
+  }
+}
 function renderServerSettings(root) {
   const intro = h("div", { class: "settings-section-title server-section-title" },
     h("h2", {}, "Server"),
@@ -1414,11 +1477,54 @@ function renderServerSettings(root) {
     h("div", { class: "server-table-wrap" }, h("table", { class: "server-users-table" },
       h("thead", {}, h("tr", {}, h("th", {}, "Username"), h("th", {}, "Files uploaded"), h("th", {}, "Groups"), h("th", {}, "Activity"))), userBody)));
 
-  root.append(intro, quotaCard, monitorCard, usersCard);
+  const policyBody = h("tbody", {}, h("tr", {}, h("td", { colspan: "3", class: "server-empty" }, "Loading policies…")));
+  const eventBody = h("tbody", {}, h("tr", {}, h("td", { colspan: "5", class: "server-empty" }, "Loading events…")));
+  const cooldownBody = h("tbody", {}, h("tr", {}, h("td", { colspan: "4", class: "server-empty" }, "Loading cooldowns…")));
+  const securityNodes = {
+    status: h("span", { id: "server-security-status", class: "server-live-tag" }, "Connecting…"),
+    cooldowns: h("strong", { id: "server-security-cooldowns" }, "—"),
+    hour: h("strong", { id: "server-security-hour" }, "—"),
+    day: h("strong", { id: "server-security-day" }, "—"),
+    storage: h("span", { id: "server-security-storage" }, "—"),
+    cleanup: h("span", { id: "server-security-cleanup" }, "—"),
+    policies: policyBody, events: eventBody, cooldownRows: cooldownBody,
+  };
+  const securityCard = h("section", { class: "server-card server-security-card" },
+    h("div", { class: "server-card-heading" },
+      h("div", {}, h("h3", {}, "Security & Rate Limits"),
+        h("p", {}, "Persistent protection against password guessing, verification abuse and excessive requests.")),
+      securityNodes.status),
+    h("div", { class: "server-security-stats" },
+      h("article", {}, h("span", {}, "Active cooldowns"), securityNodes.cooldowns),
+      h("article", {}, h("span", {}, "Events · last hour"), securityNodes.hour),
+      h("article", {}, h("span", {}, "Events · last 24 hours"), securityNodes.day)),
+    h("div", { class: "server-security-runtime" },
+      h("span", {}, "State store: ", securityNodes.storage),
+      h("span", {}, "Last cleanup: ", securityNodes.cleanup)),
+    h("div", { class: "server-security-section" },
+      h("div", { class: "server-security-subheading" }, h("b", {}, "Enforced protection policies"),
+        h("small", {}, "Read-only defaults · enforced by the backend")),
+      h("div", { class: "server-table-wrap" }, h("table", { class: "server-security-table" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Policy"), h("th", {}, "Threshold"), h("th", {}, "Window"))), policyBody))),
+    h("div", { class: "server-security-section" },
+      h("div", { class: "server-security-subheading" }, h("b", {}, "Active cooldowns"),
+        h("small", {}, "Identifiers are pseudonymous fingerprints; no usernames or raw IP addresses are shown.")),
+      h("div", { class: "server-table-wrap" }, h("table", { class: "server-security-table" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Policy"), h("th", {}, "Fingerprint"), h("th", {}, "Retry in"), h("th", {}, "Level"))), cooldownBody))),
+    h("div", { class: "server-security-section" },
+      h("div", { class: "server-security-subheading" }, h("b", {}, "Recent security events"),
+        h("small", {}, "Only throttling and cooldown events are recorded. Event retention: 30 days.")),
+      h("div", { class: "server-table-wrap" }, h("table", { class: "server-security-table server-security-events" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Time"), h("th", {}, "Event"), h("th", {}, "Policy"), h("th", {}, "Source"), h("th", {}, "Retry"))), eventBody))),
+    h("p", { class: "server-security-note" }, "Core login and 2FA protections cannot be disabled. Default thresholds are fixed in this release; policy editing and manual cooldown clearing will be added only after operational validation. Keep data/rate_limit.key in the same protected backup set as the XACIONA database."));
+
+  root.append(intro, quotaCard, monitorCard, usersCard, securityCard);
   state.serverHistory = { cpu: [], ram: [], gpu: [], network: [], processMemory: [] };
   refreshServerDashboard(userBody, true);
+  refreshRateLimitDashboard(securityNodes);
   state.serverMonitorTimer = setInterval(() => refreshServerDashboard(userBody, false), 2000);
   state.serverUsersTimer = setInterval(() => refreshServerDashboard(userBody, true), 12000);
+  state.serverSecurityTimer = setInterval(() => refreshRateLimitDashboard(securityNodes), 15000);
 }
 
 function renderProfileSettings(root, data) {

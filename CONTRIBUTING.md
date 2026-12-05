@@ -74,7 +74,7 @@ Do not submit code copied from a project whose license or terms are incompatible
 
 Before a first contribution is merged, the contributor must include the following statement in the pull request description or a pull request comment:
 
-> I have read `LICENSE.md` and `CONTRIBUTION.md`. I agree to the contributor rights grant and representations in Sections 4 and 5 of `CONTRIBUTION.md`, and I confirm that I am authorized to submit this contribution.
+> I have read `LICENSE.md` and `CONTRIBUTING.md`. I agree to the contributor rights grant and representations in Sections 4 and 5 of `CONTRIBUTING.md`, and I confirm that I am authorized to submit this contribution.
 
 Do not post private identity documents or sensitive personal information in a public pull request. The Licensor may request reasonable private confirmation of identity or authority where needed to resolve ownership or licensing questions.
 

@@ -1751,3 +1751,35 @@ input[type=date] { min-height: 42px; width: 100%; padding: 10px 12px; border: 1p
   .rail-head > .searchbar { margin-inline: 13px; }
   .rail-head > .filter-tabs { margin-inline: 13px; }
 }
+
+/* Security Layer 3: persistent rate-limit dashboard */
+.server-security-card { display: grid; gap: 18px; }
+.server-security-status-off { border-color: #b87979; color: #a34c4c; }
+.server-security-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.server-security-stats > article {
+  min-width: 0; display: grid; gap: 7px; padding: 14px 15px;
+  border: 1px solid var(--rule); border-radius: 18px; background: var(--surface);
+}
+.server-security-stats > article > span { color: var(--muted); font-size: 10px; font-weight: 650; }
+.server-security-stats > article > strong { font-size: 25px; line-height: 1.1; letter-spacing: -.04em; }
+.server-security-runtime { display: flex; flex-wrap: wrap; gap: 7px 20px; color: var(--muted); font-size: 10px; }
+.server-security-runtime span { min-width: 0; overflow-wrap: anywhere; }
+.server-security-section { display: grid; gap: 9px; min-width: 0; }
+.server-security-subheading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 12px; }
+.server-security-subheading b { font-size: 11px; }
+.server-security-subheading small { color: var(--muted); font-size: 9px; }
+.server-security-table { width: 100%; min-width: 570px; border-collapse: collapse; text-align: left; }
+.server-security-table th { padding: 11px 12px; background: var(--surface); color: var(--muted); font-size: 9px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.server-security-table td { padding: 11px 12px; border-top: 1px solid var(--rule); vertical-align: top; font-size: 10px; }
+.server-security-table td:first-child { min-width: 190px; }
+.server-security-table td b { display: block; font-size: 10px; }
+.server-security-table td small { display: block; margin-top: 4px; color: var(--muted); font-size: 9px; line-height: 1.45; white-space: normal; }
+.server-security-events { min-width: 690px; }
+.server-security-note { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.6; }
+@media (max-width: 600px) {
+  .server-security-stats { grid-template-columns: 1fr; }
+  .server-security-stats > article { display: flex; justify-content: space-between; align-items: center; }
+  .server-security-stats > article > strong { font-size: 21px; }
+  .server-security-runtime { display: grid; gap: 7px; }
+  .server-security-subheading { display: grid; gap: 4px; }
+}

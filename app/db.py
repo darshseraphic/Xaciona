@@ -154,6 +154,33 @@ CREATE TABLE IF NOT EXISTS server_settings (
   updated_at INTEGER NOT NULL,
   updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
 );
+CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+  scope TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  tokens REAL NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  window_started_at INTEGER NOT NULL DEFAULT 0,
+  counter INTEGER NOT NULL DEFAULT 0,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  blocked_until INTEGER NOT NULL DEFAULT 0,
+  penalty_level INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope, key_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_updated ON rate_limit_buckets(updated_at);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_blocked ON rate_limit_buckets(blocked_until);
+CREATE TABLE IF NOT EXISTS security_events (
+  id INTEGER PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  scope TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  key_fingerprint TEXT NOT NULL,
+  source_hint TEXT NOT NULL DEFAULT 'unknown',
+  retry_after INTEGER NOT NULL DEFAULT 0,
+  actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_security_events_scope_created ON security_events(scope, created_at DESC);
 """
 
 

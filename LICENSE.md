@@ -29,7 +29,7 @@ If You do not agree to this License, do not exercise the permissions described b
 
 The Licensor and the relevant third-party rightsholders retain all ownership and intellectual-property rights in the portions of the Software and Protected Material that they own or control. Except for the limited permissions expressly granted in this License, no right, title, or interest is transferred to You.
 
-All rights not expressly granted are reserved. This License does not claim ownership of Third-Party Components or override their separate license terms. Contributions accepted under `CONTRIBUTION.md` are licensed to the Licensor as described there; contributor ownership is not transferred merely by submitting a contribution.
+All rights not expressly granted are reserved. This License does not claim ownership of Third-Party Components or override their separate license terms. Contributions accepted under `CONTRIBUTING.md` are licensed to the Licensor as described there; contributor ownership is not transferred merely by submitting a contribution.
 
 ## 4. Limited permissions
 
@@ -41,7 +41,7 @@ Subject to this License, You are granted a limited, revocable, non-exclusive, no
 4. Deploy and use the Software for internal communication and file sharing among Internal Users. This includes deployment by a commercial organization on its own internal systems for its own employees and contractors. No fee may be charged to external users for access to the Software, and this permission does not include operating a service for customers or the public.
 5. Make and distribute the copies strictly necessary to install, maintain, and use the Software among Internal Users within the same Private Environment, provided those copies remain subject to this License and are not made publicly available.
 6. Modify the Software locally for bug fixing, security testing, accessibility, configuration, or other internal purposes within a Private Environment.
-7. Submit bug reports, security disclosures, patches, or pull requests to the Licensor's official XACIONA repository, subject to `CONTRIBUTION.md`.
+7. Submit bug reports, security disclosures, patches, or pull requests to the Licensor's official XACIONA repository, subject to `CONTRIBUTING.md`.
 
 These permissions do not include the right to publicly distribute the Software or modified versions, except for the limited GitHub-hosted fork permission in item 2.
 
@@ -66,7 +66,7 @@ This License does not grant any trademark or branding rights. If You run a local
 
 ## 7. Contributions
 
-Contributions are governed by `CONTRIBUTION.md`. Unless a separate written agreement expressly transfers ownership, a contributor retains ownership of their contribution and grants the Licensor the licenses described in that document. The Licensor may decide whether to accept, modify, incorporate, or distribute a contribution.
+Contributions are governed by `CONTRIBUTING.md`. Unless a separate written agreement expressly transfers ownership, a contributor retains ownership of their contribution and grants the Licensor the licenses described in that document. The Licensor may decide whether to accept, modify, incorporate, or distribute a contribution.
 
 ## 8. Third-Party Components
 

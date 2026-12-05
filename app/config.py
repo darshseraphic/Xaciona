@@ -26,3 +26,7 @@ UPLOAD_STALE_SECONDS = 24 * 60 * 60
 SESSION_SECONDS = 14 * 24 * 3600      # stay signed in for 14 days
 MAX_MESSAGE_CHARS = 4000
 MIN_PASSWORD_CHARS = 8
+
+# Only trust forwarded client-address headers from explicitly configured proxy networks.
+# Keep empty by default so direct peer addresses remain authoritative.
+TRUSTED_PROXY_CIDRS = os.environ.get("XACIONA_TRUSTED_PROXY_CIDRS", "").strip()

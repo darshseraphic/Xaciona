@@ -184,7 +184,7 @@ There are two supported account-creation paths.
 1. Open the XACIONA sign-in page.
 2. Select **New Here?**.
 3. Enter a username, password, password confirmation, display name, and optional bio.
-4. Optionally select a profile picture. The supported picture formats are PNG, JPEG, GIF, and WebP, with a maximum upload size of 30 MiB.
+4. Optionally select a profile picture. The supported picture formats are PNG, JPEG, GIF, and WebP, with a maximum upload size of 30 MiB. The full signup JSON request is capped at 42 MiB; the server enforces this against the actual streamed body even if `Content-Length` is omitted.
 5. Submit the request.
 6. Wait for a server administrator to review it in **Settings → Admin Management**.
 
@@ -447,11 +447,18 @@ Use full-disk encryption such as BitLocker, FileVault, or LUKS on the server com
 ### Deployment and availability
 
 - XACIONA runs as one application server process and uses SQLite for persistent storage.
-- Login lockout counters are in memory and are reset by a server restart.
+- First-run administrator setup, password login, 2FA, signup, join-request, sensitive-account (including individual session revocation), selected administrator operations, and upload initiation use persistent SQLite-backed rate limits. Failed-verification cooldowns survive restarts and progressively increase from 60 seconds up to a maximum of 60 minutes. Account-wide risk cooldowns throttle incorrect credentials while allowing valid credentials to complete sign-in from another source.
+- Signup requests are capped at 42 MiB based on bytes actually streamed, even when `Content-Length` is omitted. Up to three signup bodies are buffered concurrently to bound memory use before profile-image validation.
+- Rate-limit events are privacy-preserving: limiter keys use HMAC-SHA-256 fingerprints and event source hints are masked. The administrator-only **Settings → Server → Security & Rate Limits** panel displays fixed policies, aggregate event counts, recent trigger events, and active cooldowns. The first release is read-only.
+- `data/rate_limit.key` is a dedicated 32-byte HMAC key. Back it up together with `data/officechat.db`; XACIONA refuses to start if the key is missing or replaced while its database integrity marker exists. Do not commit or share this key.
 - Uploads have an 8 MiB enforced request-chunk cap, up to three unfinished uploads per user, a global unfinished-upload cap, a 24-hour stale-upload cleanup period, a disk free-space safety margin, and a quota reservation check. These limits reduce accidental or abusive resource exhaustion but are not a substitute for operating-system quotas, a reverse-proxy request limit, firewall controls, backups, and monitoring.
 - The live monitor uses `psutil` for host and process metrics. GPU telemetry currently supports NVIDIA systems exposing `nvidia-smi`; GPU metrics are unavailable on unsupported hardware or when the NVIDIA utility is not installed.
 - Large-file performance depends on the server's disk, memory, browser, and network resources. Test the intended file sizes and user load before relying on the service for production workloads.
 - The server process must remain running for users to connect and exchange live messages.
+- Startup now defers disk-directory scans and expired-record cleanup to a background maintenance task. The HTTP listener can become ready before housekeeping walks a large upload directory or prunes old messages. Maintenance begins shortly after startup and repeats hourly.
+- A minimal readiness endpoint is available at `GET /healthz` and returns only `{"status":"ok"}`. It is intended to distinguish an app/listener problem from `.local` name resolution or a firewall/port problem.
+- `run.py` verifies `data/rate_limit.key` before launching Uvicorn and prints a direct recovery error if the key is missing, invalid, or does not match the database. Uvicorn startup/bind messages are shown in the console.
+- When using the default HTTPS launcher, open the exact URL shown in the terminal, normally `https://xaciona.local:8484` or `https://localhost:8484`. Do not omit `:8484`: `.local` name discovery resolves the server address but does not make a browser automatically use XACIONA's non-default port. Check `https://localhost:8484/healthz` on the server computer to separate application readiness from mDNS or LAN firewall problems.
 
 ## Configuration and persistent data
 
@@ -459,7 +466,8 @@ Configuration is read from environment variables in `app/config.py`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `XACIONA_DATA` | `./data` | Root directory for the SQLite database, uploaded files, temporary uploads, certificates, and TOTP key. The legacy `OFFICECHAT_DATA` variable is accepted when `XACIONA_DATA` is not set. |
+| `XACIONA_DATA` | `./data` | Root directory for the SQLite database, uploaded files, temporary uploads, certificates, TOTP key, and rate-limit key. The legacy `OFFICECHAT_DATA` variable is accepted when `XACIONA_DATA` is not set. |
+| `XACIONA_TRUSTED_PROXY_CIDRS` | Empty | Comma-separated proxy IPs/CIDRs allowed to supply the client address through forwarded headers. Leave empty for direct deployments. Configure only narrowly scoped proxies you control. |
 | `XACIONA_MAX_FILE_GB` | Not used | The old environment-based single-file limit has been replaced by the administrator-managed Server storage quota. The absolute application ceiling for one file is 16 GiB, subject to the current managed quota and remaining emergency reserve. |
 
 The default data directory contains:
@@ -470,6 +478,7 @@ The default data directory contains:
 | `data/files/` | Uploaded file contents. File metadata is stored in the database. |
 | `data/uploads_tmp/` | In-progress and temporary upload content. Abandoned upload records and temporary content are cleaned up after 24 hours by hourly maintenance or during startup. |
 | `data/totp.key` | Server-local Fernet key used to encrypt authenticator secrets. Keep this file private and include it in protected backups. |
+| `data/rate_limit.key` | Dedicated 32-byte HMAC key for pseudonymous rate-limit identifiers. Back it up with the database; a missing or replaced key causes startup to fail rather than silently resetting persistent protection state. |
 | `data/cert.pem` and `data/key.pem` | Default self-signed HTTPS certificate and private key, generated when starting with `--https` and no custom certificate. |
 
 The data folder is excluded from source-control commits by `.gitignore`. Do not delete it when updating the application if existing accounts, messages, files, certificates, or TOTP setup must be preserved.
@@ -495,7 +504,7 @@ Before performing an update, stop the server and make a backup of the entire dat
 
 XACIONA is distributed under the **XACIONA Proprietary Software License, Version 1.1**, available in [`LICENSE.md`](LICENSE.md). The license permits personal and educational use, local evaluation and modification, and internal deployment in a Private Environment. It also permits a commercial organization to run XACIONA for its own internal employee and contractor communication. It does not authorize public redistribution, resale, external paid hosting, or public SaaS use without prior written permission. XACIONA is source-available proprietary software and is not licensed as Open Source software.
 
-Contributions are governed by [`CONTRIBUTION.md`](CONTRIBUTION.md). Contributors retain ownership of their original contributions while granting the Licensor the rights described in that document. A first contribution must include the explicit acceptance statement required there before it can be merged. Third-party libraries and assets remain subject to their own licenses; review those terms before adding or redistributing them.
+Contributions are governed by [`CONTRIBUTING.md`](CONTRIBUTING.md). Contributors retain ownership of their original contributions while granting the Licensor the rights described in that document. A first contribution must include the explicit acceptance statement required there before it can be merged. Third-party libraries and assets remain subject to their own licenses; review those terms before adding or redistributing them.
 
 To report a suspected security vulnerability, use the private reporting instructions in [`SECURITY.md`](SECURITY.md). Do not publish exploitable details in a public issue or pull request. Security reports should be sent to **Darsh.seraphic@gmail.com**.
 
@@ -509,7 +518,7 @@ The repository is organized as follows:
 Xaciona/
 ├── README.md
 ├── LICENSE.md
-├── CONTRIBUTION.md
+├── CONTRIBUTING.md
 ├── SECURITY.md
 ├── .gitignore
 ├── requirements.txt
@@ -546,11 +555,13 @@ Xaciona/
 |---|---|
 | `README.md` | Project overview, feature guide, installation, account workflows, security notes, configuration, and maintenance documentation. |
 | `LICENSE.md` | XACIONA Proprietary Software License, Version 1.1, including permitted personal and internal organizational use, restrictions, third-party notices, disclaimers, and licensing contact. |
-| `CONTRIBUTION.md` | Contribution workflow, pull-request expectations, contributor representations, and the ownership-preserving license grant required for submitted contributions. |
+| `CONTRIBUTING.md` | Contribution workflow, pull-request expectations, contributor representations, and the ownership-preserving license grant required for submitted contributions. |
 | `SECURITY.md` | Private vulnerability-reporting instructions, coordinated-disclosure expectations, authorized-testing guidance, scope, and security limitations. |
 | `docs/ADMIN_ACCOUNT_MANAGEMENT.md` | Administrator account directory, permanent deletion safeguards, data-erasure scope, notifications, and operational notes. |
 | `docs/SECURITY_LAYER_2.md` | Implemented Security Layer 2 reference for session metadata, owner-scoped session APIs, WebSocket revocation, lifecycle rules, privacy, deployment assumptions, and automated verification. |
-| `docs/SECURITY_LAYER_2_ARCHITECTURE_PLAN.md` | Original design plan retained as the architecture baseline for this implementation. |
+| `docs/SECURITY_LAYER_2_ARCHITECTURE_PLAN.md` | Original Security Layer 2 architecture baseline. |
+| `docs/SECURITY_LAYER_3.md` | Implemented persistent request/failure budgets, progressive cooldowns, HMAC key protection, trusted-proxy configuration, dashboard behavior, retention, operational limits, and verification. |
+| `docs/SECURITY_LAYER_3_ARCHITECTURE_PLAN.md` | Security Layer 3 design baseline, updated to reference the completed implementation. |
 | `.gitignore` | Excludes the runtime `data/` directory, Python virtual environments, bytecode caches, and pytest caches from source control. |
 | `requirements.txt` | Runtime Python dependencies: FastAPI, Uvicorn, WebSocket support, Argon2, cryptography, optional local network discovery, QR-code generation, and `psutil` for live server monitoring. |
 | `requirements-dev.txt` | Includes runtime requirements plus HTTPX and pytest for development and automated tests. |
@@ -562,6 +573,7 @@ Xaciona/
 | `app/config.py` | Reads environment variables and defines data paths, 8 MiB upload chunk limits, 16 GiB absolute per-file ceiling, configurable storage quota range, 1 GiB emergency reserve, active upload limits, free-disk safety margin, stale-upload retention, session duration, message length, and minimum password length. |
 | `app/db.py` | Defines the SQLite schema, connection context manager, data-directory initialization, and forward-only migrations, including session IDs and device/activity metadata, persisted server storage settings, and message attachment/deletion metadata. |
 | `app/security.py` | Password hashing and verification with Argon2, cryptographically secure session-token generation, and token hashing before storage. |
+| `app/rate_limit.py` | Persistent SQLite-backed request and failed-verification rate limits, HMAC pseudonymous identifiers, progressive cooldowns, key-integrity checking, event retention, and administrator-safe summaries. |
 | `app/hub.py` | Tracks authenticated WebSocket connections by user and exact session, broadcasts live messages and user-state events, filters online presence per recipient, and supports per-session or per-user connection revocation. |
 | `app/main.py` | FastAPI application. Implements authentication, sessions, TOTP, signup and approval, profile and privacy settings, blocking, account management and permanent administrator account-data purging, user and group administration, roles, direct messages, message history, reactions, pins, stars, reports, sender and administrator message deletion, attachment deletion, quota-reserved and bounded chunked uploads, downloads, expiry cleanup, administrator server storage and metrics APIs, WebSocket messaging, security middleware, and static-file delivery. |
 | `app/static/index.html` | HTML shell for the single-page application. Loads the theme initializer, web-app manifest, stylesheet, emoji data, and main JavaScript bundle. Also defines asset cache-version query strings. |
@@ -586,6 +598,7 @@ The API is implemented in `app/main.py`. It requires a valid session for protect
 | `/api/me/sessions`, `/api/me/sessions/{session_id}`, `/api/me/sessions/revoke-others` | List the current user's sessions, revoke one owned session, or sign out all other devices with password and optional TOTP reauthentication. |
 | `/api/me/profile`, `/api/me/privacy`, `/api/me/blocked*`, `/api/me/password`, `/api/me/delete`, `/api/me/deactivate`, `/api/me/totp/*` | User profile, privacy, block list, password/session rotation, account lifecycle, and TOTP management. |
 | `/api/admin/*` | Join-request decisions, account directory and permanent account-data purge, group administration, server storage dashboard, live metrics, user activity overview, and storage quota changes. |
+| `/api/admin/server/security` | Global-administrator-only, read-only summary of persistent rate-limit policies, cooldowns, and recent security events. |
 | `/api/admin/accounts`, `/api/admin/accounts/{id}` | Administrator-only account inventory and irreversible account/data deletion with password and optional TOTP reauthentication. |
 | `/api/users`, `/api/groups`, `/api/dm`, `/api/groups/{id}/members/*` | User directory, group and direct-message discovery, and group membership. |
 | `/api/groups/{id}/messages` | Authorized conversation history with pagination. |
@@ -619,3 +632,7 @@ The current test module contains coverage for the major authentication, authoriz
 - SQLite and a single server process are suitable for modest deployments, but capacity should be tested with the expected user count, file sizes, and message volume.
 
 For security-sensitive or public-facing use, review the source, harden the host and network, install a trusted TLS certificate, and perform an independent security assessment before deployment.
+
+## Startup troubleshooting
+
+See [`docs/STARTUP_TROUBLESHOOTING.md`](docs/STARTUP_TROUBLESHOOTING.md) for URL, health-check, port, firewall, and startup-key diagnostics.

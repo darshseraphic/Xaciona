@@ -115,6 +115,21 @@ def main() -> None:
             conn.execute("INSERT INTO members VALUES (?,?,?)", (gid, uid, "admin"))
         print("Administrator account created. You can now sign in to XACIONA.\n", flush=True)
 
+    # Validate the persistent rate-limit key before starting Uvicorn. This makes
+    # a missing, damaged, or database-mismatched key an actionable console error
+    # instead of a browser connection timeout with an easily missed traceback.
+    try:
+        from app.rate_limit import initialize_key as initialize_rate_limit_key
+        initialize_rate_limit_key()
+        print("  Security storage: persistent rate-limit key verified.", flush=True)
+    except Exception as exc:
+        raise SystemExit(
+            "XACIONA could not initialize its security storage. "
+            "Check data/rate_limit.key and restore it together with data/officechat.db "
+            "from the same backup if either was replaced.\n"
+            f"Details: {exc}"
+        ) from exc
+
     cert, key = args.cert, args.key
     if args.https and not cert:
         cert, key = str(DATA_DIR / "cert.pem"), str(DATA_DIR / "key.pem")
@@ -132,6 +147,8 @@ def main() -> None:
     print(f"  On this computer:  {scheme}://localhost:{port}")
     if args.host != "127.0.0.1":
         print(f"  On the network:    {scheme}://{lan_ip()}:{port}")
+        print(f"  Local hostname:    {scheme}://xaciona.local:{port} (include the port)")
+    print(f"  Readiness check:   {scheme}://localhost:{port}/healthz")
     if https and not args.cert:
         print("  Your browser will warn about the certificate the first time. That's expected: choose Advanced, then continue.")
     if not https:
@@ -140,7 +157,7 @@ def main() -> None:
     print("\n  XACIONA is running. Leave this window open. Close it or press Ctrl+C to stop.\n", flush=True)
     mdns = {} if args.no_mdns or args.host == "127.0.0.1" else start_mdns(port, scheme)
     try:
-        uvicorn.run("app.main:app", host=args.host, port=port, ssl_certfile=cert, ssl_keyfile=key, log_level="warning")
+        uvicorn.run("app.main:app", host=args.host, port=port, ssl_certfile=cert, ssl_keyfile=key, log_level="info")
     finally:
         if mdns.get("zc"):
             mdns["zc"].close()
