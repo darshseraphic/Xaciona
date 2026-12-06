@@ -36,33 +36,74 @@ function openNewChat() {
 function openNewGroup() {
   dialog("New group", (body, close) => {
     const err = h("p", { class: "error", role: "alert" });
-    const name = h("input", { type: "text", required: true, maxlength: "60" });
+    const name = h("input", { type: "text", required: true, maxlength: "60", placeholder: "Group name" });
+    const bio = h("textarea", { rows: "4", maxlength: "30000", placeholder: "What is this group about? (Optional)" });
+    const bioCount = h("small", { class: "group-bio-count muted" }, "0 / 500 words");
+    const avatarPreview = h("span", { class: "group-image-preview" }, "G");
+    const avatarData = { value: null };
+    const imageInput = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp", hidden: true, "aria-label": "Choose group image" });
+    const chooseImage = h("button", { class: "btn small", type: "button", onclick: () => imageInput.click() }, "Choose group image");
+    const removeImage = h("button", { class: "btn small", type: "button", hidden: true }, "Remove image");
+    imageInput.addEventListener("change", async () => {
+      const file = imageInput.files?.[0];
+      if (!file) return;
+      if (file.size > 5 * 1024 * 1024) { err.textContent = "Group images must be 5 MB or smaller."; imageInput.value = ""; return; }
+      try {
+        const cropped = await cropProfilePicture(file);
+        if (!cropped) { imageInput.value = ""; return; }
+        avatarData.value = cropped;
+        avatarPreview.replaceChildren(h("img", { src: cropped, alt: "Group image preview" }));
+        removeImage.hidden = false; err.textContent = "";
+      } catch (error) { err.textContent = error.message; }
+      finally { imageInput.value = ""; }
+    });
+    removeImage.addEventListener("click", () => {
+      avatarData.value = null; avatarPreview.textContent = "G"; removeImage.hidden = true;
+    });
+    const updateBioCount = () => {
+      const count = bio.value.trim() ? bio.value.trim().split(/\s+/).length : 0;
+      bioCount.textContent = `${count} / 500 words`;
+      bioCount.classList.toggle("over-limit", count > 500);
+      return count;
+    };
+    bio.addEventListener("input", updateBioCount);
     const kind = (value, title, text, checked) => h("label", {}, h("input", { type: "radio", name: "kind", value, checked }), h("span", {}, h("b", {}, title), h("br"), h("span", { class: "muted" }, text)));
     const picks = state.users.filter((u) => u.id !== state.user.id && u.is_active !== false).map((u) =>
       h("label", {}, h("input", { type: "checkbox", value: u.username }), `${u.display_name} (@${u.username})`));
+    const submit = h("button", { class: "btn primary", type: "submit" }, "Create group");
     const form = h("form", { onsubmit: async (e) => {
       e.preventDefault(); err.textContent = "";
+      if (updateBioCount() > 500) { err.textContent = "Group bio must be 500 words or fewer."; bio.focus(); return; }
+      submit.disabled = true;
       try {
         const g = await apiWithStepUp("/api/groups", { method: "POST", json: {
           name: name.value, kind: form.elements.kind.value,
-          members: [...form.querySelectorAll(".checklist input:checked")].map((i) => i.value) } },
-          "admin.group.create", `Create the server group "${name.value.trim()}".`);
-        if (!g) return;
+          members: [...form.querySelectorAll(".checklist input:checked")].map((i) => i.value),
+          bio: bio.value.trim(), avatar_data: avatarData.value,
+        } }, "admin.group.create", `Create the server group "${name.value.trim()}".`);
+        if (!g) { submit.disabled = false; return; }
         close(); await refreshGroups(); selectGroup(g.id);
-      } catch (ex) { err.textContent = ex.message; }
+      } catch (ex) { err.textContent = ex.message; submit.disabled = false; }
     } },
     h("label", { class: "field" }, h("span", {}, "Group name"), name),
+    h("div", { class: "group-image-field" }, h("span", {}, "Group image"), h("div", { class: "group-image-controls" }, avatarPreview, chooseImage, removeImage, imageInput)),
+    h("label", { class: "field" }, h("span", {}, "Group bio (optional, up to 500 words)"), bio, bioCount),
     h("div", { class: "choices" },
       kind("chat", "Chat group", "Everyone in the group can post.", true),
       kind("announcement", "Announcement channel", "Only group admins can post. Everyone else reads.", false)),
     h("div", { class: "field" }, h("span", {}, "Who's in it? (You can add people later.)"),
       h("div", { class: "checklist" }, picks.length ? picks : h("p", { class: "muted" }, "Add people first, then add them here."))),
-    err, h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), h("button", { class: "btn primary", type: "submit" }, "Create group")));
+    err, h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit));
     body.append(form); setTimeout(() => name.focus(), 0);
   });
 }
 
 function openPassword() {
+  if (!state.user?.two_factor_enabled) {
+    toast("Enable authenticator-app two-factor authentication before changing your password.");
+    openTwoFactorSetup();
+    return;
+  }
   dialog("Change password", (body, close) => {
     const err = h("p", { class: "error", role: "alert" });
     const nw = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: "8" });
@@ -72,7 +113,7 @@ function openPassword() {
       if (nw.value !== again.value) { err.textContent = "The new passwords don't match."; return; }
       try {
         const result = await apiWithStepUp("/api/me/password", { method: "POST", json: { new_password: nw.value } },
-          "account.password.change", "Change your password and sign out your other active devices.");
+          "account.password.change.v2", "Change your password and sign out your other active devices.", { allowRecovery: false });
         if (!result) return;
         close(); state.ws?.close(1000, "Session credentials refreshed");
         toast("Password changed. Other devices were signed out.");
@@ -92,6 +133,11 @@ async function logoutCurrentUser() {
 }
 
 function openDeleteAccount() {
+  if (!state.user?.two_factor_enabled) {
+    toast("Enable authenticator-app two-factor authentication before deleting your account.");
+    openTwoFactorSetup();
+    return;
+  }
   dialog("Delete account", (body, close) => {
     const warning = h("p", { class: "account-warning" },
       "This will sign you out and remove your profile details and account access. Historical chat messages remain in conversations as messages from Deleted User.");
@@ -106,13 +152,13 @@ function openDeleteAccount() {
       submit.disabled = true;
       try {
         const result = await apiWithStepUp("/api/me/delete", { method: "POST", json: { confirmation: confirmation.value } },
-          "account.delete", "Permanently delete your XACIONA account and sign out.");
+          "account.delete.v2", "Permanently delete your XACIONA account. Verification requires your password, current authenticator code and one unused recovery code.", { requireRecoveryAndCode: true, allowRecovery: false });
         if (!result) { validate(); return; }
         close(); await signedOut();
       } catch (ex) { error.textContent = ex.message; validate(); }
     } }, warning,
     h("label", { class: "field" }, h("span", {}, 'Type "DELETE" to confirm'), confirmation),
-    h("p", { class: "muted" }, "You will be asked to verify your current password and authenticator code if 2FA is enabled."),
+    h("p", { class: "muted" }, "Deletion requires your current password, a fresh authenticator code and one unused recovery code. One recovery code will be consumed."),
     error, h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit)));
     confirmation.focus();
   });
@@ -157,10 +203,7 @@ function openAdmin() {
           u.is_admin && h("span", { class: "tag" }, "Admin"),
           u.two_factor_enabled && h("span", { class: "tag" }, "2FA enabled"),
           u.is_active === false && h("span", { class: "tag warn" }, "Deactivated")),
-        h("button", { class: "btn small", onclick: async () => {
-          const pwd = await askText("Reset password for " + u.display_name, "New temporary password", { password: true, confirmLabel: "Reset password" });
-          if (pwd) patch(u, { password: pwd }, "Password reset. They've been signed out.");
-        } }, "Reset password"),
+        h("button", { class: "btn small", type: "button", onclick: () => openAdminResetPassword(u, render) }, "Change password"),
         u.id !== state.user.id && h("button", { class: "btn small", disabled: !u.is_admin && !u.two_factor_enabled, title: !u.is_admin && !u.two_factor_enabled ? "This member must enable 2FA first" : "Change administrator role", onclick: () => patch(u, { is_admin: !u.is_admin }) }, u.is_admin ? "Remove admin" : (u.two_factor_enabled ? "Make admin" : "Enable 2FA first")),
         u.id !== state.user.id && h("button", { class: "btn small danger", onclick: () => patch(u, { is_active: u.is_active === false }) }, u.is_active === false ? "Reactivate" : "Deactivate")));
 

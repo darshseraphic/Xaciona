@@ -3,6 +3,11 @@
 async function loadMembers(gid) {
   try {
     state.members.set(gid, await api(`/api/groups/${gid}/members`));
+    const group = state.groups.find((item) => item.id === gid);
+    if (group?.can_manage) {
+      try { state.memberEvents.set(gid, await api(`/api/groups/${gid}/member-events`)); }
+      catch { state.memberEvents.set(gid, []); }
+    } else state.memberEvents.set(gid, []);
     if (gid === state.activeId) { renderSub(); renderMembers(); }
   } catch { /* group may have just been removed */ }
 }
@@ -33,6 +38,14 @@ function renderMembers() {
   });
   const parts = [h("h3", {}, `Members (${members.length})`, h("button", { class: "btn small", onclick: toggleMembers }, "Close")), ...rows];
   if (g.can_manage) {
+    const events = state.memberEvents.get(g.id) || [];
+    if (events.length) {
+      parts.push(h("section", { class: "group-member-events" },
+        h("h4", {}, "Recent membership activity"),
+        ...events.slice(0, 10).map((event) => h("div", { class: "group-member-event" },
+          h("span", {}, `@${event.username_snapshot} ${event.event_type === "member_left" ? "left the group" : "was removed"}`),
+          h("time", {}, new Date(event.created_at * 1000).toLocaleString())))));
+    }
     const inGroup = new Set(members.map((m) => m.id));
     const candidates = state.users.filter((u) => !inGroup.has(u.id) && u.is_active !== false);
     if (candidates.length) {
@@ -55,6 +68,15 @@ async function removeMember(gid, uid, name, self = false) {
     self ? "Leave this group? You'll need an admin to add you back." : `Remove ${name} from this group?`,
     self ? "Leave group" : "Remove", true);
   if (!accepted) return;
-  try { await api(`/api/groups/${gid}/members/${uid}`, { method: "DELETE" }); if (!self) await loadMembers(gid); }
+  try {
+    if (self) {
+      await api(`/api/groups/${gid}/exit`, { method: "POST", json: {} });
+      state.activeId = null; state.msgs.delete(gid); $("#app")?.classList.remove("chat-open"); renderConvo();
+      await refreshGroups();
+    } else {
+      await api(`/api/groups/${gid}/members/${uid}`, { method: "DELETE" });
+      await loadMembers(gid);
+    }
+  }
   catch (e) { toast(e.message); }
 }

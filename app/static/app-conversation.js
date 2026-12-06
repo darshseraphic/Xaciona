@@ -1,11 +1,20 @@
 "use strict";
 
 function renderConvo() {
+  if (state.workspaceSection === "media" && state.view !== "settings") {
+    renderMediaLibrary();
+    return;
+  }
   dismissMessageMenu();
   const g = activeGroup();
   const convo = $("#convo");
   if (!g) {
-    convo.replaceChildren(h("div", { class: "empty" }, "Pick a conversation on the left, or start a new chat."));
+    const empty = h("div", { class: "empty empty-conversation-state" },
+      h("div", { class: "empty-conversation-icon" }, icon("messages")),
+      h("h2", {}, "Your conversations belong here"),
+      h("p", {}, "Pick a conversation on the left, or start a new chat."),
+      h("button", { class: "btn primary empty-start-chat", type: "button", onclick: openNewChat }, icon("edit"), "Send a message"));
+    convo.replaceChildren(empty);
     return;
   }
   const isNotice = g.kind === "announcement";
@@ -61,7 +70,9 @@ function renderConvo() {
       if (!state.replyTo) { replyPreview.hidden = true; replyPreview.replaceChildren(); return; }
       replyPreview.hidden = false;
       replyPreview.replaceChildren(
-        h("span", {}, h("b", {}, `Replying to @${state.replyTo.username || "user"}`),
+        h("span", { class: "reply-composer-details" },
+          h("b", {}, `Replying to @${state.replyTo.username || "user"}`),
+          renderReplyMediaThumbnail(state.replyTo, "reply-composer-thumb"),
           h("small", {}, (state.replyTo.body || state.replyTo.file?.name || "Attachment").slice(0, 100))),
         h("button", { class: "icon-btn", type: "button", title: "Cancel reply", onclick: () => { state.replyTo = null; updateReplyPreview(); } }, icon("close")));
     };
@@ -90,7 +101,8 @@ function renderConvo() {
       h("button", { class: "attachment-option", type: "button", role: "menuitem", onclick: () => { closeAttachmentMenu(); pictures.click(); } }, icon("picture"), h("span", {}, "Picture")),
       h("button", { class: "attachment-option", type: "button", role: "menuitem", onclick: () => { closeAttachmentMenu(); documents.click(); } }, icon("document"), h("span", {}, "Document")),
       h("button", { class: "attachment-option", type: "button", role: "menuitem", onclick: () => { closeAttachmentMenu(); music.click(); } }, icon("music"), h("span", {}, "Music")),
-      h("button", { class: "attachment-option", type: "button", role: "menuitem", title: "Choose a folder from this device", onclick: () => { closeAttachmentMenu(); driveFolder.click(); } }, icon("drive"), h("span", {}, "Drive")));
+      h("button", { class: "attachment-option", type: "button", role: "menuitem", title: "Choose a folder from this device", onclick: () => { closeAttachmentMenu(); driveFolder.click(); } }, icon("drive"), h("span", {}, "Drive")),
+      h("button", { class: "attachment-option", type: "button", role: "menuitem", title: "Create a poll in this conversation", onclick: () => { closeAttachmentMenu(); openPollDialog(g.id); } }, icon("poll"), h("span", {}, "Poll")));
     const attachWrap = h("div", { class: "attach-wrap" }, attachButton, attachmentMenu, allFiles, pictures, documents, music, driveFolder);
     state.attachmentMenu = attachmentMenu;
     state.attachmentButton = attachButton;
@@ -99,6 +111,11 @@ function renderConvo() {
       const text = ta.value.trim();
       if (!text) return;
       if (!state.ws || state.ws.readyState !== WebSocket.OPEN) { toast("Not connected yet. Your message wasn't sent."); return; }
+      if (state.replyTo && Number(state.replyTo.group_id) !== Number(g.id)) {
+        toast("The image reply belongs to a different conversation. Reopen it from that conversation to reply.");
+        state.replyTo = null; updateReplyPreview();
+        return;
+      }
       state.ws.send(JSON.stringify({ type: "send", group_id: g.id, body: text, reply_to_id: state.replyTo?.id || null }));
       ta.value = ""; ta.style.height = "auto";
       state.replyTo = null; updateReplyPreview();

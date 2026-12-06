@@ -1,5 +1,74 @@
 "use strict";
 
+
+function renderFileApprovalRequests() {
+  const count = h("span", { class: "server-live-tag" }, "Loading…");
+  const list = h("div", { class: "admin-request-list" }, h("p", { class: "muted" }, "Loading restricted-file requests…"));
+  const refresh = h("button", { class: "btn small", type: "button" }, "Refresh");
+  const card = h("section", { class: "server-card server-file-approval-card" },
+    h("div", { class: "server-card-heading" },
+      h("div", {}, h("h3", {}, "Restricted file upload approvals"),
+        h("p", {}, "Review file types that require approval before their contents can be transferred to this server.")),
+      count),
+    h("div", { class: "admin-request-toolbar" }, h("span", {}, "Pending requests"), refresh),
+    h("p", { class: "server-storage-note" }, "This review contains metadata only. No file contents are uploaded before approval. Approval authorizes transfer only; it does not verify file contents or replace the upcoming malware-scanning checks."),
+    list);
+
+  const refreshRequests = async () => {
+    if (refresh.disabled) return;
+    refresh.disabled = true;
+    try {
+      const requests = await api("/api/admin/file-approvals");
+      count.textContent = `${requests.length} pending`;
+      list.replaceChildren(...(requests.length ? requests.map((request) => {
+        const ownRequest = Number(request.user_id) === Number(state.user?.id);
+        const actions = h("div", { class: "admin-request-actions" },
+          h("button", { class: "btn small", type: "button",
+            title: "Reject this request",
+            onclick: () => decideFileUploadApproval(request, "reject", refreshRequests) }, "Reject"),
+          h("button", { class: "btn small primary", type: "button",
+            title: "Approve transfer of this file type",
+            onclick: () => decideFileUploadApproval(request, "approve", refreshRequests) }, "Approve"));
+        return h("article", { class: "admin-request-card file-approval-request-card" },
+          avatar(request.display_name, request.user_id),
+          h("div", { class: "admin-request-copy" },
+            h("b", {}, request.name),
+            h("span", {}, `@${request.username} → ${request.group_name}`),
+            h("p", {}, request.reason),
+            h("small", {}, `${request.extension} · ${fmtSize(request.size)} · Browser MIME: ${request.declared_mime || "not provided"} · ${new Date(request.created_at * 1000).toLocaleString()}`),
+            ownRequest ? h("small", {}, "Your request · your administrator action will be recorded in Security Audit Logs.") : null),
+          actions);
+      }) : [h("div", { class: "admin-request-empty" }, "No restricted-file approval requests are pending.")]));
+    } catch (error) {
+      count.textContent = "Unavailable";
+      list.replaceChildren(h("p", { class: "error" }, error.message));
+    } finally { refresh.disabled = false; }
+  };
+  refresh.addEventListener("click", refreshRequests);
+  refreshRequests();
+  return card;
+}
+
+async function decideFileUploadApproval(request, decision, refreshRequests) {
+  const action = decision === "approve" ? "Approve" : "Reject";
+  const description = decision === "approve"
+    ? `Approve transfer of ${request.name} (${request.extension}) to ${request.group_name}. This approval does not scan or certify the file contents.`
+    : `Reject the pre-upload request for ${request.name} (${request.extension}). No file contents have been transferred.`;
+  try {
+    const result = await apiWithStepUp(
+      `/api/admin/file-approvals/${request.id}/decision`,
+      { method: "POST", json: { decision } },
+      `admin.file_upload_approval:${request.id}`,
+      description,
+    );
+    if (!result) return;
+    toast(decision === "approve"
+      ? "File transfer approved. The requester has 15 minutes to begin the upload."
+      : "Restricted-file upload request rejected.");
+    await refreshRequests();
+  } catch (error) { toast(error.message); }
+}
+
 function renderServerSettings(root) {
   const intro = h("div", { class: "settings-section-title server-section-title" },
     h("h2", {}, "Server"),
@@ -123,7 +192,9 @@ function renderServerSettings(root) {
         h("thead", {}, h("tr", {}, h("th", {}, "Time"), h("th", {}, "Event"), h("th", {}, "Policy"), h("th", {}, "Source"), h("th", {}, "Retry"))), eventBody))),
     h("p", { class: "server-security-note" }, "Core login and 2FA protections cannot be disabled. Default thresholds are fixed in this release; policy editing and manual cooldown clearing will be added only after operational validation. Keep data/rate_limit.key in the same protected backup set as the XACIONA database."));
 
-  root.append(intro, quotaCard, monitorCard, usersCard, securityCard);
+  const auditCard = renderSecurityAuditCard();
+  const fileApprovalCard = renderFileApprovalRequests();
+  root.append(intro, quotaCard, fileApprovalCard, monitorCard, usersCard, securityCard, auditCard);
   state.serverHistory = { cpu: [], ram: [], gpu: [], network: [], processMemory: [] };
   refreshServerDashboard(userBody, true);
   refreshRateLimitDashboard(securityNodes);
@@ -335,7 +406,7 @@ function confirmRevokeSession(session, refresh) {
         const result = await api(`/api/me/sessions/${encodeURIComponent(session.session_id)}`, { method: "DELETE" });
         close();
         if (result.is_current) await signedOut();
-        else { toast("That device has been signed out."); refresh(); }
+        else refresh();
       } catch (ex) { error.textContent = ex.message; submit.disabled = false; }
     } }, "Sign out");
     body.append(h("p", {}, `Sign out ${session.device || "this device"}? It will lose access to XACIONA and will need to sign in again.`),
@@ -379,47 +450,34 @@ function renderAccountSettings(root) {
     h("div", { class: "sessions-panel-actions" }, revokeOthersButton),
     h("p", { class: "session-security-note" }, "Session identifiers and authentication tokens are never displayed. IP addresses are informational and may show your server's network address when using a proxy."));
 
-  const period = h("select", { "aria-label": "Deactivation period" },
-    h("option", { value: "7_days" }, "7 days"),
-    h("option", { value: "1_month" }, "1 month"),
-    h("option", { value: "6_months" }, "6 months"),
-    h("option", { value: "custom" }, "Choose a date"));
-  const localDateValue = (value) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
-  const minDate = new Date(); minDate.setDate(minDate.getDate() + 1);
-  const maxDate = new Date(); maxDate.setDate(maxDate.getDate() + 366);
-  const customDate = h("input", { type: "date", min: localDateValue(minDate), max: localDateValue(maxDate), "aria-label": "Reactivate on" });
-  const customField = h("label", { class: "field", hidden: true }, h("span", {}, "Reactivate on"), customDate);
+  const panel = h("div", { class: "account-dropdown" });
+  const resizePanel = () => { if (panel.classList.contains("open")) panel.style.maxHeight = `${panel.scrollHeight}px`; };
+  const schedule = createDeactivationSchedulePicker(resizePanel);
   const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
   const submit = h("button", { class: "btn primary", type: "submit" }, "Deactivate account");
-  const panel = h("div", { class: "account-dropdown" });
   const form = h("form", { class: "account-deactivate-form", onsubmit: async (event) => {
     event.preventDefault(); error.textContent = ""; submit.disabled = true;
-    if (period.value === "custom" && !customDate.value) {
+    if (!schedule.isValid()) {
       error.textContent = "Choose a reactivation date."; submit.disabled = false; return;
     }
     try {
-      const result = await apiWithStepUp("/api/me/deactivate", { method: "POST", json: {
-        period: period.value,
-        custom_until: period.value === "custom" ? Math.floor(new Date(`${customDate.value}T00:00:00`).getTime() / 1000) : null,
-      } }, "account.deactivate", "Temporarily deactivate your XACIONA account.");
+      const result = await apiWithStepUp("/api/me/deactivate", { method: "POST", json: schedule.value() },
+        "account.deactivate", "Temporarily deactivate your XACIONA account.");
       if (!result) { submit.disabled = false; return; }
       await signedOut();
     } catch (ex) { error.textContent = ex.message; submit.disabled = false; }
   } },
     h("p", { class: "muted" }, "Your account will be hidden until the selected reactivation date. You can sign in again after that date."),
-    h("label", { class: "field" }, h("span", {}, "Deactivate for"), period), customField,
+    h("label", { class: "field" }, h("span", {}, "Deactivate for")), schedule.element,
     h("p", { class: "muted" }, "You will be asked to verify your identity before this change is applied."),
     error, h("div", { class: "dlg-actions" }, submit));
   panel.append(form);
-  const resizePanel = () => { if (panel.classList.contains("open")) panel.style.maxHeight = `${panel.scrollHeight}px`; };
-  period.addEventListener("change", () => { customField.hidden = period.value !== "custom"; resizePanel(); });
   const trigger = h("button", { class: "account-setting-row account-setting-trigger", type: "button", "aria-expanded": "false", onclick: () => {
     const opening = trigger.getAttribute("aria-expanded") !== "true";
     trigger.setAttribute("aria-expanded", opening ? "true" : "false");
     trigger.querySelector(".account-setting-action").textContent = opening ? "Close" : "Choose duration";
     panel.classList.toggle("open", opening);
     panel.style.maxHeight = opening ? `${panel.scrollHeight}px` : "0px";
-    if (opening) period.focus({ preventScroll: true });
   } },
     h("div", {}, h("b", {}, "Deactivate account"), h("small", {}, "Temporarily disable your account and reactivate it automatically later.")),
     h("span", { class: "account-setting-action" }, "Choose duration"));
@@ -434,8 +492,15 @@ function renderAccountSettings(root) {
 
 async function selectGroup(id, { openPane = true } = {}) {
   dismissMessageMenu();
+  if (state.archivedGroups.some((group) => group.id === id)) {
+    await api(`/api/groups/${id}/archive`, { method: "DELETE" });
+    await refreshGroups();
+  }
   state.view = "chat";
-  $("#app")?.classList.remove("settings-open");
+  state.workspaceSection = "chats";
+  state.archiveView = false;
+  renderAppNavigation();
+  $("#app")?.classList.remove("settings-open", "media-workspace-open");
   state.activeId = id;
   state.chatSearch = "";
   state.replyTo = null;
@@ -444,6 +509,8 @@ async function selectGroup(id, { openPane = true } = {}) {
   renderRail();
   renderConvo();
   if (!state.msgs.has(id)) await loadHistory(id);
+  await api(`/api/groups/${id}/read`, { method: "POST", json: {} }).catch(() => {});
+  await refreshGroups().catch(() => {});
   loadMembers(id);
   if (state.activeId === id) { renderRows(); scrollDown(true); }
 }

@@ -5,28 +5,43 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>XACIONA</title>
   <meta name="theme-color" content="#272727">
-  <script src="/static/theme-init.js"></script>
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="512x512" href="/static/brand-logo.png">
   <link rel="apple-touch-icon" href="/static/brand-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=settings-navigation-chat-state-1">
+  <!--
+    Request the split stylesheets directly. Browsers can fetch these in parallel;
+    a CSS @import entry point would add an extra discovery round-trip on every cold load.
+    Keep this order because later files intentionally override earlier rules.
+  -->
+  <link rel="stylesheet" href="/static/style-base.css?v=poll-feature-2026-12-06-r8">
+  <link rel="stylesheet" href="/static/style-theme.css?v=poll-feature-2026-12-06-r8">
+  <link rel="stylesheet" href="/static/style-settings.css?v=poll-feature-2026-12-06-r8">
+  <link rel="stylesheet" href="/static/style-account-controls.css?v=poll-feature-2026-12-06-r8">
+  <link rel="stylesheet" href="/static/style-security.css?v=login-twofactor-centered-2026-12-06-r1">
+  <link rel="stylesheet" href="/static/style-panels.css?v=identity-dialog-centered-2026-12-06-r1">
+  <link rel="stylesheet" href="/static/style-workspace-nav.css?v=media-capsule-filters-2026-12-06-r1">
+  <link rel="stylesheet" href="/static/style-workspace-responsive.css?v=media-capsule-filters-2026-12-06-r1">
+  <!-- Apply the saved theme after CSS requests have started, but before first paint. -->
+  <script src="/static/theme-init.js"></script>
 </head>
 <body>
   <div id="root"></div>
   <noscript>XACIONA needs JavaScript turned on.</noscript>
-  <script src="/static/emoji-data.js?v=emoji-data-1"></script>
-  <script src="/static/app-foundation.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-dialogs.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-auth.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-shell.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-server-settings.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-user-settings.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-conversation.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-message-rendering.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-message-actions.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-members.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-uploads.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-live.js?v=settings-navigation-chat-state-1"></script>
-  <script src="/static/app-admin-dialogs.js?v=settings-navigation-chat-state-1"></script>
+  <script defer src="/static/app-foundation.js?v=identity-dialog-centered-2026-12-06-r1"></script>
+  <script defer src="/static/app-dialogs.js?v=poll-feature-2026-12-06-r8"></script>
+  <script defer src="/static/app-auth.js?v=chat-actions-regression-fix-2026-12-06-r1"></script>
+  <script defer src="/static/app-shell.js?v=identity-dialog-centered-2026-12-06-r1"></script>
+  <script defer src="/static/app-media-library.js?v=media-capsule-filters-2026-12-06-r1"></script>
+  <script defer src="/static/app-server-settings.js?v=poll-feature-2026-12-06-r8"></script>
+  <script defer src="/static/app-deactivation-calendar.js?v=poll-feature-2026-12-06-r8"></script>
+  <script defer src="/static/app-server-audit.js?v=security-layer-6-2026-12-06-r2"></script>
+  <script defer src="/static/app-user-settings.js?v=security-layer-7-2-2026-12-06-r1"></script>
+  <script defer src="/static/app-conversation.js?v=chat-actions-regression-fix-2026-12-06-r1"></script>
+  <script defer src="/static/app-message-rendering.js?v=chat-actions-regression-fix-2026-12-06-r1"></script>
+  <script defer src="/static/app-message-actions.js?v=poll-feature-2026-12-06-r8"></script>
+  <script defer src="/static/app-members.js?v=poll-feature-2026-12-06-r8"></script>
+  <script defer src="/static/app-uploads.js?v=security-layer-7-2-2026-12-06-r1"></script>
+  <script defer src="/static/app-live.js?v=poll-feature-2026-12-06-r8"></script>
+  <script defer src="/static/app-admin-dialogs.js?v=poll-feature-2026-12-06-r8"></script>
 </body>
 </html>

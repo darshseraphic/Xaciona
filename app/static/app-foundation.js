@@ -13,10 +13,15 @@ function h(tag, props = {}, ...kids) {
     else if (v === true) el.setAttribute(k, "");
     else el.setAttribute(k, v);
   }
-  for (const kid of kids.flat()) {
-    if (kid == null || typeof kid === "boolean") continue;
+  const appendChild = (kid) => {
+    if (kid == null || typeof kid === "boolean") return;
+    if (Array.isArray(kid)) {
+      kid.forEach(appendChild);
+      return;
+    }
     el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
-  }
+  };
+  kids.forEach(appendChild);
   return el;
 }
 
@@ -44,9 +49,16 @@ function icon(name) {
     document: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h6",
     music: "M9 18V5l12-2v13M9 18a3 3 0 1 1-3-3c1.66 0 3 1.34 3 3ZM21 16a3 3 0 1 1-3-3c1.66 0 3 1.34 3 3Z",
     drive: "M3 7h6l2 2h10v10H3zM3 7V5a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v2",
+    poll: "M4 20V4M4 20h17M8 16v-4M12 16V7M16 16V10M20 16V5",
     download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
     star: "m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z",
     eye: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
+    messages: "M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.2A2.5 2.5 0 0 1 4 13.5zM8 8h8M8 11.5h5",
+    phone: "M7 3h3l1.2 4-2 1.4a15 15 0 0 0 6.4 6.4l1.4-2 4 1.2v3a2 2 0 0 1-2.2 2A16.8 16.8 0 0 1 5 5.2 2 2 0 0 1 7 3Z",
+    community: "M16 21v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 19.5V21M10 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM17 8a3 3 0 1 1 0 6M18 16h1a3 3 0 0 1 3 3v2",
+    archive: "M3 5h18v4H3zM5 9v11h14V9M10 13h4",
+    media: "M3 4h18v16H3zM7.5 9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM21 15l-5-5L5 20",
+    link: "M10 13a5 5 0 0 0 7.1 0l3-3A5 5 0 0 0 13 2.9l-1.7 1.7M14 11a5 5 0 0 0-7.1 0l-3 3A5 5 0 0 0 11 21.1l1.7-1.7",
   };
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
@@ -64,21 +76,23 @@ function icon(name) {
 }
 
 const state = {
-  user: null, groups: [], activeId: null, users: [],
-  msgs: new Map(), hasMore: new Map(), members: new Map(),
+  user: null, groups: [], archivedGroups: [], archiveView: false, activeId: null, users: [],
+  msgs: new Map(), hasMore: new Map(), members: new Map(), memberEvents: new Map(),
   online: new Set(), unread: new Map(), ws: null, membersOpen: false,
   railFilter: "all", railSearch: "",
   chatSearch: "",
   retry: 0, closing: false,
   themeMode: document.documentElement.dataset.theme || "system",
   attachmentMenu: null, attachmentButton: null,
-  view: "chat", settingsSection: "profile", settingsData: null, settingsAccordion: null,
+  view: "chat", workspaceSection: "chats", mediaTab: "media", mediaRequestId: 0, mediaPages: {},
+  settingsSection: "profile", settingsData: null, settingsAccordion: null,
   blockDrawerOpen: false,
   adminRequests: [], joinNotificationQueue: [], joinNoticeTimer: null, joinNoticeActive: false,
   seenJoinRequestIds: new Set(),
   serverMonitorTimer: null, serverUsersTimer: null, serverSecurityTimer: null, adminAccountsTimer: null,
   serverHistory: { cpu: [], ram: [], gpu: [], network: [] },
   replyTo: null, replyPreviewElement: null, contextMenu: null, contextMenuDismissListener: null, touchMenuTimer: null,
+  chatLongPressTriggered: false, touchMenuOrigin: null,
 };
 
 const THEME_MODES = ["system", "dark", "light"];
@@ -160,19 +174,59 @@ function toggleAttachmentMenu() {
   } else closeAttachmentMenu();
 }
 
+function readCookie(name) {
+  const prefix = `${name}=`;
+  const item = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith(prefix));
+  if (!item) return "";
+  const raw = item.slice(prefix.length);
+  try { return decodeURIComponent(raw); } catch { return raw; }
+}
+
+let csrfBootstrapPromise = null;
+async function ensureCsrfSession() {
+  if (csrfBootstrapPromise) return csrfBootstrapPromise;
+  csrfBootstrapPromise = (async () => {
+    const response = await fetch("/api/me/security/csrf", {
+      method: "GET", credentials: "same-origin", cache: "no-store",
+      headers: { "Accept": "application/json" },
+    });
+    let data = null;
+    try { data = await response.json(); } catch { /* no body */ }
+    if (!response.ok || !readCookie("oc_csrf")) {
+      const message = data?.detail || "Could not initialize this session's security token. Sign in again.";
+      throw Object.assign(new Error(message), { status: response.status, data });
+    }
+    return true;
+  })().finally(() => { csrfBootstrapPromise = null; });
+  return csrfBootstrapPromise;
+}
+
 async function api(path, opts = {}) {
-  const init = { method: opts.method || "GET", headers: { ...(opts.headers || {}) }, credentials: "same-origin", signal: opts.signal };
+  const method = String(opts.method || "GET").toUpperCase();
+  const init = { method, headers: { ...(opts.headers || {}) }, credentials: "same-origin", signal: opts.signal };
   if (opts.json !== undefined) {
     init.body = JSON.stringify(opts.json);
     init.headers["Content-Type"] = "application/json";
   } else if (opts.body !== undefined) {
     init.body = opts.body;
   }
+  const sameOriginApi = typeof path === "string" && path.startsWith("/api/");
+  if (sameOriginApi && !["GET", "HEAD", "OPTIONS"].includes(method)) {
+    let csrf = readCookie("oc_csrf");
+    if (!csrf && state.user && path !== "/api/setup") {
+      await ensureCsrfSession();
+      csrf = readCookie("oc_csrf");
+    }
+    if (csrf && !Object.keys(init.headers).some((key) => key.toLowerCase() === "x-xaciona-csrf")) {
+      init.headers["X-Xaciona-CSRF"] = csrf;
+    }
+  }
   const res = await fetch(path, init);
   let data = null;
   try { data = await res.json(); } catch { /* empty body */ }
   if (!res.ok) {
     if (res.status === 401 && state.user && !opts.quiet401) signedOut();
+    if (res.status === 403 && data?.code === "CSRF_TOKEN_INVALID" && state.user) signedOut();
     let msg = data && data.detail ? data.detail : res.statusText;
     if (Array.isArray(msg)) msg = "Please check what you entered.";
     throw Object.assign(new Error(msg), { status: res.status, data });
@@ -184,20 +238,37 @@ async function api(path, opts = {}) {
 // is sent in a header for the one operation it authorizes.
 function requestStepUp(actionScope, description = "Confirm this sensitive action", options = {}) {
   const allowRecovery = options.allowRecovery !== false;
+  const requireRecoveryAndCode = options.requireRecoveryAndCode === true;
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => { if (settled) return; settled = true; resolve(value); };
     const dlg = dialog("Confirm your identity", (body, close, dialogEl) => {
       const password = h("input", { type: "password", required: true, autocomplete: "current-password", maxlength: "256" });
       const factor = state.user?.two_factor_enabled
-        ? h("input", { type: "text", required: true, autocomplete: "one-time-code", autocapitalize: "characters", spellcheck: "false", placeholder: allowRecovery ? "6-digit authenticator or recovery code" : "6-digit authenticator code" })
+        ? h("input", { type: "text", required: true, inputmode: "numeric", maxlength: "6", minlength: "6", autocomplete: "one-time-code", autocapitalize: "characters", spellcheck: "false", placeholder: "6-digit authenticator code" })
+        : null;
+      const recoveryFactor = requireRecoveryAndCode
+        ? h("input", { type: "text", required: true, maxlength: "64", autocomplete: "off", autocapitalize: "characters", spellcheck: "false", placeholder: "XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX" })
         : null;
       const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
       const submit = h("button", { class: "btn primary", type: "submit" }, "Verify and continue");
       const form = h("form", { onsubmit: async (event) => {
         event.preventDefault(); error.textContent = ""; submit.disabled = true;
         const payload = { password: password.value, action_scope: actionScope };
-        if (factor) {
+        if (requireRecoveryAndCode) {
+          const enteredCode = factor?.value.trim() || "";
+          const enteredRecovery = recoveryFactor.value.trim();
+          if (!/^\d{6}$/.test(enteredCode)) {
+            error.textContent = "Enter a current six-digit authenticator code.";
+            submit.disabled = false; factor?.focus(); return;
+          }
+          if (!/^(?:[A-Fa-f0-9]{32}|[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{8}){3})$/.test(enteredRecovery)) {
+            error.textContent = "Enter one unused 32-character recovery code.";
+            submit.disabled = false; recoveryFactor.focus(); return;
+          }
+          payload.code = enteredCode;
+          payload.recovery_code = enteredRecovery;
+        } else if (factor) {
           const entered = factor.value.trim();
           if (/^\d{6}$/.test(entered)) payload.code = entered;
           else if (allowRecovery) payload.recovery_code = entered;
@@ -207,14 +278,13 @@ function requestStepUp(actionScope, description = "Confirm this sensitive action
           const result = await api("/api/me/security/verify", { method: "POST", json: payload });
           finish(result.grant);
           close();
-        } catch (ex) { error.textContent = ex.message; submit.disabled = false; if (factor) factor.select(); }
+        } catch (ex) { error.textContent = ex.message; submit.disabled = false; if (requireRecoveryAndCode) recoveryFactor.focus(); else if (factor) factor.select(); }
       } },
         h("p", { class: "muted step-up-description" }, description),
         h("label", { class: "field" }, h("span", {}, "Current password"), password),
-        factor && h("label", { class: "field" }, h("span", {}, "Authenticator or recovery code"), factor),
-        factor && h("p", { class: "muted step-up-note" }, allowRecovery
-          ? "Authenticator codes can only be used once. A saved recovery code is an alternative and is also single-use."
-          : "A current, unused authenticator code is required for this recovery-code operation."),
+        factor && h("label", { class: "field" }, h("span", {}, "Current authenticator code"), factor),
+        recoveryFactor && h("label", { class: "field" }, h("span", {}, "One unused recovery code"), recoveryFactor),
+        requireRecoveryAndCode && h("p", { class: "muted step-up-note" }, "Account deletion requires your current authenticator code and consumes one of your unused recovery codes."),
         error, h("div", { class: "dlg-actions" },
           h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit));
       body.append(form);

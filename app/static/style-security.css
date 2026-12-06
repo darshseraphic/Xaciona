@@ -356,6 +356,7 @@
 .session-current-badge { flex: none; padding: 6px 9px; border: 1px solid var(--rule); border-radius: 999px; color: var(--ink); background: var(--panel); font-size: 9px; font-weight: 700; }
 .session-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; padding-top: 9px; border-top: 1px solid var(--rule); }
 .session-details span { min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-size: 9px; line-height: 1.45; }
+.session-details span:nth-child(2n) { text-align: right; }
 .session-empty { margin: 0; padding: 12px 4px; font-size: 11px; }
 .sessions-panel-actions { display: flex; justify-content: flex-end; padding-top: 2px; }
 .session-security-note { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.55; }
@@ -412,3 +413,58 @@
 }
 
 
+
+
+/* ---------- centered login authenticator verification ---------- */
+.auth-card .auth-twofactor-title {
+  text-align: center;
+}
+.auth-twofactor-form {
+  display: grid;
+  justify-items: stretch;
+  gap: 11px;
+  text-align: center;
+}
+.auth-twofactor-form .auth-helper {
+  width: 100%;
+  margin: 0 0 2px;
+  text-align: center;
+  line-height: 1.55;
+}
+.auth-twofactor-form .auth-twofactor-field {
+  width: 100%;
+  justify-items: center;
+  gap: 7px;
+  margin: 0;
+}
+.auth-twofactor-form .auth-twofactor-field > span {
+  width: 100%;
+  text-align: center;
+}
+.auth-twofactor-form .auth-twofactor-field input {
+  width: 100%;
+  text-align: center;
+  letter-spacing: .12em;
+}
+.auth-twofactor-form .auth-recovery-toggle {
+  display: block;
+  justify-self: center;
+  text-align: center;
+  margin: -3px auto 0;
+}
+.auth-twofactor-form .error {
+  width: 100%;
+  margin: 0;
+  text-align: center;
+}
+.auth-twofactor-form > .btn.primary {
+  width: 100%;
+  justify-self: stretch;
+  margin-top: 1px;
+}
+.auth-twofactor-form .auth-back {
+  display: block;
+  justify-self: center;
+  text-align: center;
+  margin: 0 auto;
+}

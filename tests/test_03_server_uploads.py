@@ -74,7 +74,7 @@ def test_admin_server_dashboard_and_storage_quota(admin):
         snapshot = admin.get("/api/admin/server/dashboard").json()["storage"]
         assert snapshot["warning_active"] is True
         assert snapshot["reserve_used_bytes"] >= 10 * 1024**2
-        rejected = admin.post("/api/uploads", json={"group_id": general_id, "name": "too-large.bin", "size": 1024**3})
+        rejected = admin.post("/api/uploads", json={"group_id": general_id, "name": "too-large.pdf", "size": 1024**3})
         assert rejected.status_code == 507
     finally:
         with db() as conn:
@@ -86,7 +86,7 @@ def test_upload_chunk_has_hard_actual_size_limit(admin):
 
     general_id = next(g["id"] for g in admin.get("/api/groups").json() if g["name"] == "General")
     started = admin.post("/api/uploads", json={
-        "group_id": general_id, "name": "chunk-limit.bin", "size": UPLOAD_CHUNK_BYTES + 1,
+        "group_id": general_id, "name": "chunk-limit.pdf", "size": UPLOAD_CHUNK_BYTES + 1,
     })
     assert started.status_code == 200
     upload_id = started.json()["id"]

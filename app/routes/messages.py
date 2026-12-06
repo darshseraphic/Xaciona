@@ -11,47 +11,24 @@ def history(gid: int, before: int | None = None, limit: int = 50, user: dict = c
     core.cleanup_expired_messages()
     with core.db() as c:
         group, _role = core.require_member(c, gid, user)
+        hidden = c.execute("SELECT hidden_at FROM conversation_user_state WHERE user_id=? AND group_id=?",
+                           (user["id"], gid)).fetchone()
+        if hidden and hidden["hidden_at"] is not None:
+            raise core.HTTPException(404, "Conversation not found")
         if group["kind"] == "dm" and any(core.is_blocked_between(c, user["id"], peer_id)
                                           for peer_id in core.member_ids(c, gid) if peer_id != user["id"]):
             raise core.HTTPException(404, "Conversation not found")
         rows = c.execute(
             core.MESSAGE_SQL + "WHERE m.group_id = ? AND m.id < ? "
             "AND (m.expires_at IS NULL OR m.expires_at > ?) "
+            "AND NOT EXISTS (SELECT 1 FROM message_user_hidden mud WHERE mud.message_id=m.id AND mud.user_id=?) "
             "ORDER BY m.id DESC LIMIT ?",
-            (gid, before or 2**62, core.now(), limit)
+            (gid, before or 2**62, core.now(), user["id"], limit)
         ).fetchall()
     return {"messages": [core.viewer_message_dict(r, user["id"]) for r in reversed(rows)], "has_more": len(rows) == limit}
 
-class ReactionIn(core.BaseModel):
-    emoji: str = core.Field(min_length=1, max_length=16)
-
 class ForwardIn(core.BaseModel):
     message_id: int
-
-@router.post("/api/messages/{message_id}/reactions")
-async def add_message_reaction(message_id: int, body: ReactionIn, user: dict = core.Depends(core.current_user)):
-    emoji = body.emoji.strip()
-    if not emoji or any(ch.isspace() for ch in emoji):
-        raise core.HTTPException(422, "Choose a single emoji")
-    with core.db() as c:
-        row, group, _role = core._message_for_member(c, message_id, user)
-        if row["moderation_label"] or row["message_deleted_at"]:
-            raise core.HTTPException(409, "This message is no longer available for reactions")
-        c.execute("INSERT OR IGNORE INTO message_reactions (message_id,user_id,emoji,created_at) VALUES (?,?,?,?)",
-                  (message_id, user["id"], emoji, core.now()))
-        ids = core.member_ids(c, group["id"])
-    await core.hub.send_to_users(ids, {"type": "message_refresh", "group_id": group["id"]})
-    return {"ok": True}
-
-@router.delete("/api/messages/{message_id}/reactions")
-async def remove_message_reaction(message_id: int, emoji: str, user: dict = core.Depends(core.current_user)):
-    with core.db() as c:
-        row, group, _role = core._message_for_member(c, message_id, user)
-        c.execute("DELETE FROM message_reactions WHERE message_id=? AND user_id=? AND emoji=?",
-                  (message_id, user["id"], emoji))
-        ids = core.member_ids(c, group["id"])
-    await core.hub.send_to_users(ids, {"type": "message_refresh", "group_id": group["id"]})
-    return {"ok": True}
 
 @router.post("/api/messages/{message_id}/pin")
 async def pin_message(message_id: int, user: dict = core.Depends(core.current_user)):
@@ -97,8 +74,9 @@ def starred_messages(user: dict = core.Depends(core.current_user)):
             core.MESSAGE_SQL + "JOIN message_stars ms ON ms.message_id=m.id "
             "JOIN groups g ON g.id=m.group_id WHERE ms.user_id=? "
             "AND (m.expires_at IS NULL OR m.expires_at>?) "
+            "AND NOT EXISTS (SELECT 1 FROM message_user_hidden mud WHERE mud.message_id=m.id AND mud.user_id=?) "
             "ORDER BY ms.created_at DESC LIMIT 200",
-            (user["id"], core.now())).fetchall()
+            (user["id"], core.now(), user["id"])).fetchall()
         result = []
         for row in rows:
             role = core.role_of(c, row["group_id"], user["id"])
@@ -180,6 +158,7 @@ async def delete_message(message_id: int, user: dict = core.Depends(core.current
         )
         c.execute("DELETE FROM message_reactions WHERE message_id=?", (message_id,))
         c.execute("DELETE FROM message_user_deletions WHERE message_id=?", (message_id,))
+        c.execute("DELETE FROM message_user_hidden WHERE message_id=?", (message_id,))
         core._discard_file_if_unused(c, file_id)
         notify_ids = core.member_ids(c, group["id"])
     await core.hub.send_to_users(notify_ids, {"type": "message_refresh", "group_id": group["id"]})

@@ -71,15 +71,15 @@ Limiter identifiers use HMAC-SHA-256 with the separate server-local `data/rate_l
 
 Back up `data/rate_limit.key` together with `data/officechat.db`. XACIONA checks a keyed integrity marker and fails startup if the key is missing or replaced; restore the key and database from the same backup generation. On POSIX systems the application attempts to set mode `0600`. On Windows, protect the data directory with restrictive NTFS permissions. Never commit the key to source control or include it in a public support report.
 
-By default, XACIONA trusts the direct network peer and ignores forwarded client-address headers. When operating behind a reverse proxy, set `XACIONA_TRUSTED_PROXY_CIDRS` to the exact proxy IPs/CIDRs you control. Do not trust arbitrary `X-Forwarded-For` values. Application-level rate limiting is not DDoS protection; public deployments also need suitable proxy/firewall limits and upstream network protection. See [`docs/SECURITY_LAYER_3.md`](docs/SECURITY_LAYER_3.md) for thresholds, cooldown behavior, configuration, and operational limitations.
+By default, XACIONA trusts the direct network peer and ignores forwarded client-address headers. When operating behind a reverse proxy, set `XACIONA_TRUSTED_PROXY_CIDRS` to the exact proxy IPs/CIDRs you control. Do not trust arbitrary `X-Forwarded-For` values. Application-level rate limiting is not DDoS protection; public deployments also need suitable proxy/firewall limits and upstream network protection. See [`docs/security/security-layer-3.md`](docs/security/security-layer-3.md) for thresholds, cooldown behavior, configuration, and operational limitations.
 
 ## 6. Mandatory administrator 2FA and sensitive actions
 
 Every global server administrator must enroll authenticator-app TOTP before accessing normal server features. An administrator without a complete encrypted TOTP enrollment is restricted to the enrollment and logout flow; protected HTTP APIs reject the account and WebSocket connections are denied or closed. Global administrators cannot disable TOTP while retaining the global administrator role. A target account must enable TOTP before it can be promoted to global administrator. Group-level administrator roles do not independently trigger this global requirement.
 
-TOTP enrollment requires the current account password and a fresh six-digit code. Enabling TOTP generates ten 128-bit one-time recovery codes. The server stores only their hashes; each code can be used once at login or, where allowed, step-up verification. The plaintext list is returned once and must be stored securely by the account owner. Regeneration requires password and a fresh authenticator code; an existing recovery code cannot authorize regeneration.
+TOTP enrollment requires the current account password and a fresh six-digit code. Enabling TOTP generates twelve 128-bit one-time recovery codes. The server stores only their hashes; each code can be used once at login or, where allowed, step-up verification. Personal password changes require a fresh TOTP code (not a recovery-code substitute); account deletion requires both a fresh TOTP code and one unused recovery code. The plaintext list is returned once and must be stored securely by the account owner. Regeneration requires password and a fresh authenticator code; an existing recovery code cannot authorize regeneration.
 
-High-impact personal account changes and global-administrator mutations require a short-lived, one-use verification grant. The user confirms the current password and, when TOTP is enabled, a fresh authenticator or eligible recovery code. A grant is bound to the user, exact session, exact action/target, and a two-minute expiry. Only the grant hash is stored. Never log or disclose passwords, TOTP values, recovery-code plaintext, authenticator seeds, session cookies, or raw grants.
+High-impact personal account changes and global-administrator mutations require a short-lived, one-use verification grant. The user confirms the current password and the factors required by the specific operation. Password changes require TOTP (not a recovery-code substitute); account deletion requires both TOTP and one unused recovery code. Other eligible step-up actions may accept a TOTP or recovery code according to their policy. A grant is bound to the user, exact session, exact action/target, and a two-minute expiry. Only the grant hash is stored. Never log or disclose passwords, TOTP values, recovery-code plaintext, authenticator seeds, session cookies, or raw grants.
 
 If a global administrator loses both their authenticator and all unused recovery codes, there is no remote reset endpoint. An operator with direct filesystem/database access must stop XACIONA, back up `data/officechat.db`, `data/totp.key`, and `data/rate_limit.key`, and run the interactive local helper from the project root:
 
@@ -87,21 +87,34 @@ If a global administrator loses both their authenticator and all unused recovery
 python tools/recover_admin_2fa.py --username <username>
 ```
 
-The helper requires the exact confirmation phrase, clears only that administrator's TOTP material, recovery codes, sessions, login challenges, and step-up grants, and writes a local audit event. It preserves the administrator role and account content; after restarting, the account is restricted to password login and mandatory TOTP re-enrollment. Do not make this script or its underlying operation available over HTTP. See [`docs/SECURITY_LAYER_4.md`](docs/SECURITY_LAYER_4.md) for the complete lifecycle, action scopes, recovery procedure, backup notes, and limitations.
+The helper requires the exact confirmation phrase, clears only that administrator's TOTP material, recovery codes, sessions, login challenges, and step-up grants, and writes a local audit event. It preserves the administrator role and account content; after restarting, the account is restricted to password login and mandatory TOTP re-enrollment. Do not make this script or its underlying operation available over HTTP. See [`docs/security/security-layer-4.md`](docs/security/security-layer-4.md) for the complete lifecycle, action scopes, recovery procedure, backup notes, and limitations.
 
-## 7. Supported versions
+## 7. Host, origin, CSRF, and first-run protections
+
+XACIONA validates the HTTP `Host` header against `XACIONA_ALLOWED_HOSTS` before routing. The default list covers `localhost`, loopback addresses, and `xaciona.local`; the standard launcher adds its detected LAN IP before importing the application. Direct ASGI/container deployments must configure their public hostnames explicitly. Unknown or duplicate Host headers are rejected. XACIONA does not use `X-Forwarded-Host` to expand the allowlist.
+
+Unsafe HTTP methods (`POST`, `PUT`, `PATCH`, and `DELETE`) require a same-origin `Origin` or, when Origin is absent, a same-origin `Referer`. Authenticated state-changing requests also require the session-bound `oc_csrf` cookie and a matching `X-Xaciona-CSRF` header. The database stores only the CSRF token hash in the session row. The authentication cookie remains HttpOnly; the CSRF cookie is readable by same-origin JavaScript and uses SameSite Strict, with Secure enabled for HTTPS. Password changes and session rotations rotate the CSRF value. Logout and session/account revocation invalidate the associated session row. WebSocket handshakes require an approved Host, a same-origin Origin header, a valid session, and the matching CSRF cookie.
+
+The normal first administrator is created from the server terminal by `python run.py`. The optional API bootstrap endpoint is disabled unless an operator sets `XACIONA_SETUP_TOKEN` to at least 32 bytes of high-entropy secret material. It is loopback-only by default; remote API setup additionally requires `XACIONA_SETUP_ALLOW_REMOTE=true`. Remove the setup secret and disable remote setup immediately after successful bootstrap. The database stores a one-way `bootstrap_completed` marker so the endpoint does not reopen if users are later deleted.
+
+Configure exact hostnames and proxy peers before deployment. `XACIONA_ALLOWED_HOSTS` accepts comma-separated hostnames/IP addresses without schemes or ports. `XACIONA_TRUSTED_PROXY_CIDRS` must contain only proxy addresses/CIDRs under your control; the proxy must overwrite forwarded scheme/client headers and preserve the original Host. See [`docs/security/security-layer-5.md`](docs/security/security-layer-5.md) for the CSRF lifecycle, legacy-session migration, setup-token operation, request-validation order, and reverse-proxy guidance.
+
+
+Security Layer 6 records sensitive security activity in a central audit trail and provides HMAC-SHA-256 integrity chaining for new records. Keep `data/audit.key` protected and back it up together with the exact database snapshot it authenticates. Do not regenerate the key if it is missing or an integrity check fails; restore the matching key/database backup and investigate. Audit records are privacy-filtered and do not store passwords, authenticator codes, recovery-code plaintext, session tokens, CSRF tokens, private message contents, or uploaded file contents. The local hash chain is tamper-evident but does not independently protect against an attacker who controls both the host and the audit key. See [`docs/security/security-layer-6.md`](docs/security/security-layer-6.md).
+
+## 8. Supported versions
 
 Unless the maintainer states otherwise in a release or security advisory, security fixes are developed for the latest version available in the official XACIONA repository. Older copies, personal forks, modified builds, and deployments with local patches may not receive fixes from the project.
 
 Keep the server and its dependencies updated. Restrict network access, use trusted HTTPS certificates for real deployments, protect the server's data directory and secrets, and maintain tested backups.
 
-## 8. Security limitations
+## 9. Security limitations
 
 XACIONA is not currently an end-to-end encrypted messenger. The server can access message contents and ordinary uploaded files. Those contents are not application-encrypted at rest by the current implementation. A vulnerability report should take this architecture into account when describing confidentiality impact.
 
 The project source and documentation describe implemented controls and known limitations, but they are not a guarantee that the software is free of vulnerabilities. Deployers remain responsible for securing the host, network, TLS configuration, backups, operating system, and access to the server.
 
-## 9. Contact
+## 10. Contact
 
 For security reports and coordination:
 

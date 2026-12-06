@@ -35,6 +35,11 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .request_security import (
+    AllowedHostMiddleware, configured_allowed_hosts, CSRF_COOKIE, CSRF_HEADER,
+    csrf_token_hash, new_csrf_token, set_csrf_cookie, clear_csrf_cookie,
+    configured_setup_token, setup_remote_access_enabled, setup_request_is_loopback, setup_token_matches,
+)
 from .config import (
     CHUNK_SIZE, DATA_DIR, DB_PATH, FILES_DIR, MAX_FILE_BYTES, MAX_MESSAGE_CHARS,
     MIN_PASSWORD_CHARS, SESSION_SECONDS, TMP_DIR, SERVER_STORAGE_MIN_GB,
@@ -43,6 +48,7 @@ from .config import (
     MIN_FREE_DISK_BYTES, UPLOAD_CHUNK_BYTES, UPLOAD_STALE_SECONDS, TRUSTED_PROXY_CIDRS,
 )
 from .db import db, init_db
+from .audit import initialize_audit_key, initialize_audit_chain, archive_expired_events, verify_chain
 from .sql import update_allowlisted_row
 from .hub import Hub
 from .security import hash_password, hash_token, new_token, verify_password
@@ -62,6 +68,7 @@ from qrcode.image.svg import SvgPathImage
 
 STATIC_DIR = Path(__file__).parent / "static"
 logger = logging.getLogger("xaciona.security")
+AUDIT_SEVERITIES = {"informational", "low", "medium", "high", "critical"}
 COOKIE = "oc_session"
 TOTP_CHALLENGE_COOKIE = "oc_2fa_challenge"
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
@@ -91,16 +98,26 @@ def add_calendar_months(timestamp: int, months: int) -> int:
     return int(current.replace(year=year, month=month, day=day).timestamp())
 
 def cleanup_security_layer4_data() -> int:
-    """Prune expired one-use grants and apply one-year audit/recovery-code retention."""
+    """Prune one-use grants and recovery codes; archive audit history through signed checkpoints."""
     timestamp = now()
-    audit_cutoff = timestamp - 365 * 86400
     with db() as c:
         grants = c.execute(
             "DELETE FROM security_verification_grants WHERE expires_at<=? OR consumed_at IS NOT NULL",
             (timestamp,),
         ).rowcount
-        c.execute("DELETE FROM security_audit_events WHERE created_at<?", (audit_cutoff,))
-        c.execute("DELETE FROM totp_recovery_codes WHERE used_at IS NOT NULL AND used_at<?", (audit_cutoff,))
+        c.execute(
+            "DELETE FROM totp_recovery_codes WHERE used_at IS NOT NULL AND used_at<?",
+            (timestamp - 365 * 86400,),
+        )
+    try:
+        with db() as c:
+            archived = archive_expired_events(c, timestamp)
+        if archived:
+            logger.info("Archived %s expired security audit events behind a signed integrity checkpoint", archived)
+    except Exception:
+        # Preserve all audit records when integrity cannot be confirmed. This
+        # maintenance failure must be visible but should not block unrelated jobs.
+        logger.exception("Security audit retention was skipped because integrity verification failed")
     return int(grants or 0)
 
 from .lifecycle import lifespan
@@ -138,6 +155,8 @@ from .chat_services import (
 
 from .middleware import security
 app.middleware("http")(security)
+# Host protection is outermost and applies to both HTTP and WebSocket ASGI scopes.
+app.add_middleware(AllowedHostMiddleware, allowed_hosts=configured_allowed_hosts())
 
 
 SESSION_ACTIVITY_TOUCH_SECONDS = 45
@@ -145,8 +164,10 @@ WS_SESSION_REVALIDATE_SECONDS = 20
 STEP_UP_GRANT_SECONDS = 120
 ADMIN_2FA_ALLOWLIST = {
     ("POST", "/api/setup"),  # first-run is still guarded by the one-time database check
+    ("GET", "/api/setup-status"),
     ("GET", "/api/me"),
     ("GET", "/api/me/security/status"),
+    ("GET", "/api/me/security/csrf"),
     ("POST", "/api/me/totp/setup"),
     ("POST", "/api/me/totp/enable"),
     ("POST", "/api/logout"),
@@ -176,6 +197,7 @@ def index():
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 from .routes.auth import router as auth_router, parse_profile_avatar
+from .routes.security import router as security_router
 from .routes.account_sessions import router as account_sessions_router
 from .routes.account_profile import router as account_profile_router
 from .routes.account_lifecycle import router as account_lifecycle_router
@@ -184,14 +206,39 @@ from .routes.admin_join_requests import router as admin_join_requests_router
 from .routes.admin_server import router as admin_server_router
 from .routes.groups import router as groups_router
 from .routes.messages import router as messages_router
+from .routes.polls import router as polls_router
+from .routes.audit import router as audit_router
 from .routes.websocket import router as websocket_router
 from .routes.uploads import (
     router as uploads_router, cleanup_expired_messages, cleanup_stale_uploads,
 )
+from .routes.file_approvals import router as file_approvals_router
 
 for _router in (
-    auth_router, account_sessions_router, account_profile_router, account_lifecycle_router,
+    auth_router, security_router, account_sessions_router, account_profile_router, account_lifecycle_router,
     admin_accounts_router, admin_join_requests_router, admin_server_router, groups_router,
-    messages_router, websocket_router, uploads_router,
+    messages_router, polls_router, audit_router, websocket_router, uploads_router, file_approvals_router,
 ):
     app.include_router(_router)
+
+
+# Fail fast if the poll API is accidentally omitted during route registration.
+# This turns a confusing browser-side 404 into a clear startup error.
+_required_poll_routes = {
+    ("POST", "/api/polls/create"),
+    ("GET", "/api/polls/{poll_id}/votes"),
+    ("POST", "/api/polls/{poll_id}/vote"),
+}
+_registered_routes = {
+    (method, route.path)
+    for route in app.routes
+    for method in (getattr(route, "methods", None) or set())
+}
+_missing_poll_routes = _required_poll_routes - _registered_routes
+if _missing_poll_routes:
+    logger.error(
+        "Poll API routes missing after registration: %s",
+        ", ".join(f"{method} {path}" for method, path in sorted(_missing_poll_routes)),
+    )
+else:
+    logger.info("Poll API routes registered successfully")

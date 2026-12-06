@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from tests.helpers import TestClient, _FastAPITestClient, app, PW, login, _next, _test_totp_code
 
-def test_message_reactions_stars_pins_forward_and_admin_reports(admin):
+def test_message_stars_pins_forward_and_admin_reports(admin):
     assert admin.post("/api/admin/users", json={"username": "featureuser", "password": PW}).status_code == 200
     member, login_response = login("featureuser")
     assert login_response.status_code == 200
@@ -20,7 +20,6 @@ def test_message_reactions_stars_pins_forward_and_admin_reports(admin):
     message_id = msg["id"]
     assert reply["reply_to_id"] == message_id
 
-    assert member.post(f"/api/messages/{message_id}/reactions", json={"emoji": "👍"}).status_code == 200
     member.post(f"/api/messages/{message_id}/star", json={})
     starred = member.get("/api/me/starred").json()["messages"]
     assert any(x["id"] == message_id and x["is_starred"] for x in starred)
@@ -28,7 +27,7 @@ def test_message_reactions_stars_pins_forward_and_admin_reports(admin):
     assert admin.post(f"/api/messages/{message_id}/pin", json={}).status_code == 200
     history = member.get(f"/api/groups/{general['id']}/messages").json()["messages"]
     found = next(x for x in history if x["id"] == message_id)
-    assert found["pinned_at"] and found["reactions"][0]["emoji"] == "👍"
+    assert found["pinned_at"] and found["reactions"] == []
 
     # A moderator's report replaces the content immediately with the specified attribution.
     # Admin report is tested against a non-admin sender to ensure the immediate path.
@@ -69,12 +68,13 @@ def test_community_report_threshold_is_sixty_percent(admin):
     assert changed["body"] == ""
 
 
-def test_grouped_image_download_zip_and_deleted_attachment_attribution(admin):
+def test_grouped_media_download_zip_and_deleted_attachment_attribution(admin):
     group_id = next(g["id"] for g in admin.get("/api/groups").json() if g["name"] == "General")
     png_a = b"\x89PNG\r\n\x1a\n" + b"x" * 40
     png_b = b"\x89PNG\r\n\x1a\n" + b"y" * 40
+    video = b"\x00\x00\x00\x18ftypmp42" + b"z" * 40
     created = []
-    for name, payload in (("one.png", png_a), ("two.png", png_b)):
+    for name, payload in (("one.png", png_a), ("two.png", png_b), ("three.mp4", video)):
         upload = admin.post("/api/uploads", json={"group_id": group_id, "name": name, "size": len(payload)}).json()
         assert admin.put(f"/api/uploads/{upload['id']}?offset=0", content=payload).status_code == 200
         created.append(admin.post(f"/api/uploads/{upload['id']}/complete").json())
@@ -83,7 +83,7 @@ def test_grouped_image_download_zip_and_deleted_attachment_attribution(admin):
     import zipfile
     from io import BytesIO
     with zipfile.ZipFile(BytesIO(archive.content)) as zf:
-        assert set(zf.namelist()) == {"one.png", "two.png"}
+        assert set(zf.namelist()) == {"one.png", "two.png", "three.mp4"}
 
     assert admin.post("/api/admin/users", json={"username": "media_owner", "password": PW}).status_code == 200
     owner, owner_login = login("media_owner")

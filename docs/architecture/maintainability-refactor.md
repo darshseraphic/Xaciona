@@ -63,7 +63,7 @@ The former monolithic `app/static/app.js` is split into ordered classic scripts:
 
 They remain classic scripts (not ES modules) because the existing client is intentionally built around shared global lexical state. Keep the order in `app/static/index.html`; do not add `async` or reorder the scripts without converting the application to an explicit module system.
 
-The monolithic CSS was split into base, theme, settings, security and panel stylesheets. `style.css` is the ordered `@import` entry point, preserving the original cascade.
+The monolithic CSS was split into base, theme, settings, security and panel stylesheets. `index.html` links them directly in cascade order so the browser fetches them in parallel; `style.css` remains a compatibility entry point for older references.
 
 ## Test organization
 
@@ -102,3 +102,8 @@ PYTHONPATH=. pytest -q
 ```
 
 At the time of this refactor, the full suite passes with 68 tests. A passing suite validates the covered regression cases. It does not imply that every possible duplicated code block identified by a third-party similarity scanner is eliminated, nor does it replace manual review, dependency scanning, or penetration testing.
+
+
+## Frontend loading optimization
+
+The active HTML shell now references the five split CSS files as direct stylesheet links in their original cascade order. This removes the nested `@import` discovery round-trip and allows concurrent stylesheet downloads. The theme initializer runs after the stylesheet requests have started. Application scripts use `defer`, so the browser fetches them in parallel and executes them in document order, preserving the global dependency chain. Versioned static assets receive an immutable one-year cache policy; update the `v=` query string whenever a shipped asset changes.

@@ -22,18 +22,18 @@ The first administrator created through first-run setup is enrolled through the 
 3. Enter the current account password to start or rebind authenticator setup.
 4. Scan the QR code or enter the manual secret in a TOTP-compatible authenticator.
 5. Enter the current six-digit code.
-6. XACIONA enables TOTP, generates ten recovery codes, rotates the current session token, revokes other sessions, and closes old WebSocket connections.
+6. XACIONA enables TOTP, generates twelve recovery codes, rotates the current session token, revokes other sessions, and closes old WebSocket connections.
 7. Save or download the recovery codes before continuing. They are shown only once.
 
 The setup secret, QR payload, login responses, and one-time recovery-code response use `Cache-Control: no-store` and `Pragma: no-cache` where returned. Do not share screenshots of the QR code or manual secret.
 
 ## 2. Login and recovery codes
 
-Accounts with TOTP enabled must complete password login followed by either a current authenticator code or a recovery code. Recovery codes contain 128 bits of cryptographically random entropy. Ten are generated when TOTP is enabled.
+Accounts with TOTP enabled must complete password login followed by either a current authenticator code or a recovery code. Recovery codes contain 128 bits of cryptographically random entropy. Twelve are generated when TOTP is enabled.
 
 Only SHA-256 hashes of normalized recovery codes are stored in SQLite. A code is consumed using a conditional update inside a write transaction, so a code can succeed only once even if two requests race. Recovery-code login attempts use the persistent failed-verification budgets from Security Layer 3.
 
-The Account security panel shows the number of unused recovery codes but never retrieves their values. Regeneration replaces all outstanding recovery codes, and requires current password plus a fresh authenticator code. A recovery code cannot authorize recovery-code regeneration.
+The Account security panel shows the number of unused recovery codes but never retrieves their values. Personal password changes require a current TOTP code (a recovery code is not an alternative). Personal account deletion and administrator-initiated account deletion require both a fresh TOTP code and one unused recovery code; the recovery code is consumed when the target-scoped grant is issued. Regeneration replaces all outstanding recovery codes, and requires current password plus a fresh authenticator code. A recovery code cannot authorize recovery-code regeneration.
 
 ## 3. Promotion and disabling rules
 
@@ -46,7 +46,7 @@ The Account security panel shows the number of unused recovery codes but never r
 
 ## 4. Sensitive-action verification grants
 
-The shared `POST /api/me/security/verify` endpoint validates the current password and, when TOTP is enabled, either a fresh non-replayed authenticator code or one unused recovery code. For ordinary members without TOTP, password reauthentication remains available.
+The shared `POST /api/me/security/verify` endpoint validates the current password and applies an operation-specific factor policy. For eligible ordinary-member actions, a fresh authenticator code or one unused recovery code may be accepted; ordinary members without TOTP can still use password-only verification for actions whose policy permits it. The password-change scope explicitly requires TOTP, and both personal and administrator-initiated account deletion require TOTP plus one unused recovery code.
 
 A successful verification returns a cryptographically random grant. Only its token hash is stored. Each grant is bound to:
 

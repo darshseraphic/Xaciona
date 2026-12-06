@@ -1,27 +1,5 @@
 "use strict";
 
-const EMOJI_DATA = window.XACIONA_EMOJI_DATA || ["👍","❤️","😂","😮","🙏"].map((emoji) => ({ emoji, name: emoji }));
-
-const RECENT_EMOJI_KEY = "xaciona-recent-emojis";
-function recentEmojis() {
-  try {
-    const stored = JSON.parse(localStorage.getItem(RECENT_EMOJI_KEY) || "[]");
-    return [...new Set([...stored, "👍","❤️","😂","😮","🙏"])].slice(0, 5);
-  } catch { return ["👍","❤️","😂","😮","🙏"]; }
-}
-function rememberEmoji(emoji) {
-  const next = [emoji, ...recentEmojis().filter((x) => x !== emoji)].slice(0, 5);
-  try { localStorage.setItem(RECENT_EMOJI_KEY, JSON.stringify(next)); } catch { /* storage can be disabled */ }
-}
-
-async function reactToMessage(m, emoji) {
-  try {
-    await api(`/api/messages/${m.id}/reactions`, { method: "POST", json: { emoji } });
-    rememberEmoji(emoji);
-    await refreshMessageData(m.group_id);
-  } catch (error) { toast(error.message); }
-}
-
 function dismissMessageMenu() {
   if (state.contextMenuDismissListener) {
     document.removeEventListener("pointerdown", state.contextMenuDismissListener);
@@ -31,25 +9,136 @@ function dismissMessageMenu() {
   state.contextMenu = null;
 }
 
-function showEmojiPicker(m) {
-  dismissMessageMenu();
-  dialog("Choose a reaction", (body, close, dlg) => {
-    const search = h("input", { type: "search", class: "emoji-search", placeholder: "Search emojis", "aria-label": "Search emojis" });
-    const grid = h("div", { class: "emoji-picker-grid" });
-    const draw = () => {
-      const query = search.value.trim().toLocaleLowerCase();
-      const matching = query ? EMOJI_DATA.filter((item) => item.name.includes(query) || item.emoji.includes(query)) : EMOJI_DATA;
-      grid.replaceChildren(...matching.map((item) => h("button", {
-        type: "button", class: "emoji-choice", title: item.name, "aria-label": item.name,
-        onclick: async () => { close(); await reactToMessage(m, item.emoji); },
-      }, item.emoji)));
-      if (!matching.length) grid.replaceChildren(h("p", { class: "muted emoji-no-results" }, "No matching emojis."));
+function openPollDialog(groupId) {
+  dialog("Create a poll", (body, close, dialogElement) => {
+    dialogElement.classList.add("poll-dialog");
+    const question = h("input", {
+      type: "text", maxlength: "300", required: true,
+      placeholder: "Ask a question", "aria-label": "Poll question",
+    });
+    const optionList = h("div", { class: "poll-option-inputs" });
+    const optionInputs = [];
+    const addOptionButton = h("button", { class: "btn small poll-add-option", type: "button" }, "Add more +");
+    const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+    const allowMultiple = h("input", { type: "checkbox", class: "poll-switch-input", "aria-label": "Allow multiple votes" });
+    const switchTrack = h("span", { class: "poll-switch-track", "aria-hidden": "true" });
+    const allowMultipleRow = h("label", { class: "poll-toggle-row" },
+      h("span", {}, "Allow multiple vote"),
+      h("span", { class: "poll-switch" }, allowMultiple, switchTrack));
+    const anonymousVote = h("input", { type: "checkbox", class: "poll-switch-input", "aria-label": "Anonymous vote" });
+    const anonymousTrack = h("span", { class: "poll-switch-track", "aria-hidden": "true" });
+    const anonymousVoteRow = h("label", { class: "poll-toggle-row" },
+      h("span", {}, "Anonymous vote"),
+      h("span", { class: "poll-switch" }, anonymousVote, anonymousTrack));
+    const actions = h("div", { class: "dlg-actions" },
+      h("button", { class: "btn", type: "button", onclick: close }, "Cancel"),
+      h("button", { class: "btn primary", type: "submit" }, "Create poll"));
+
+    const refreshOptionLabels = () => {
+      [...optionList.children].forEach((row, index) => {
+        const input = row.querySelector("input");
+        const remove = row.querySelector("button");
+        input.placeholder = `Option ${index + 1}`;
+        input.setAttribute("aria-label", `Poll option ${index + 1}`);
+        remove.disabled = optionInputs.length <= 3;
+      });
+      addOptionButton.disabled = optionInputs.length >= 20;
+      addOptionButton.textContent = optionInputs.length >= 20 ? "Maximum 20 options" : "Add more +";
     };
-    search.addEventListener("input", draw);
-    body.append(search, grid);
-    draw();
-    dlg.classList.add("emoji-picker-dialog");
-    search.focus();
+    const addOption = (focus = false) => {
+      if (optionInputs.length >= 20) return;
+      const input = h("input", {
+        type: "text", maxlength: "120", required: true,
+        class: "poll-input", placeholder: `Option ${optionInputs.length + 1}`,
+        "aria-label": `Poll option ${optionInputs.length + 1}`,
+      });
+      const row = h("div", { class: "poll-option-input-row" });
+      const remove = h("button", {
+        class: "poll-remove-option", type: "button", title: "Remove option",
+        "aria-label": `Remove option ${optionInputs.length + 1}`,
+        onclick: () => {
+          if (optionInputs.length <= 3) return;
+          const at = optionInputs.indexOf(input);
+          if (at >= 0) optionInputs.splice(at, 1);
+          row.remove();
+          refreshOptionLabels();
+        },
+      }, icon("close"));
+      row.append(input, remove);
+      optionInputs.push(input);
+      optionList.append(row);
+      refreshOptionLabels();
+      if (focus) input.focus();
+    };
+    addOptionButton.addEventListener("click", () => addOption(true));
+    addOption(); addOption(); addOption();
+
+    const form = h("form", { class: "poll-create-form", onsubmit: async (event) => {
+      event.preventDefault();
+      error.textContent = "";
+      const cleanQuestion = question.value.trim();
+      const options = optionInputs.map((input) => input.value.trim());
+      if (!cleanQuestion) { error.textContent = "Enter a question for your poll."; question.focus(); return; }
+      if (options.length < 3 || options.some((option) => !option)) {
+        error.textContent = "Enter at least three non-empty options."; return;
+      }
+      if (new Set(options.map((option) => option.toLocaleLowerCase())).size !== options.length) {
+        error.textContent = "Each poll option must be different."; return;
+      }
+      const targetGroupId = Number(groupId);
+      if (!Number.isSafeInteger(targetGroupId) || targetGroupId <= 0) {
+        error.textContent = "This conversation could not be identified. Close the dialog and reopen it from the correct chat.";
+        return;
+      }
+      if (!state.groups.some((group) => Number(group.id) === targetGroupId)) {
+        error.textContent = "This conversation is no longer available. Refresh the chat list and try again.";
+        return;
+      }
+      const submit = actions.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      try {
+        const pollPayload = {
+          group_id: targetGroupId, question: cleanQuestion,
+          options, allow_multiple: allowMultiple.checked,
+          anonymous_vote: anonymousVote.checked,
+        };
+        let result;
+        try {
+          result = await api("/api/polls/create", { method: "POST", json: pollPayload });
+        } catch (routeError) {
+          // Compatibility path for servers upgraded only partially: previous
+          // builds exposed the group-scoped endpoint, so try it before failing.
+          if (routeError.status !== 404) throw routeError;
+          result = await api(`/api/groups/${targetGroupId}/polls`, {
+            method: "POST", json: {
+              question: cleanQuestion, options, allow_multiple: allowMultiple.checked,
+              anonymous_vote: anonymousVote.checked,
+            },
+          });
+        }
+        close();
+        toast("Poll created.");
+        await refreshMessageData(targetGroupId);
+        if (Number(state.activeId) === targetGroupId) {
+          scrollDown(true);
+          if (result.message_id) jumpToMessage(result.message_id);
+        }
+      } catch (ex) {
+        const statusHint = ex.status === 404
+          ? " The server did not find the poll-creation API. Stop the old XACIONA server process, install this version's backend files, and restart it."
+          : "";
+        error.textContent = (ex.message || "Couldn't create the poll.") + statusHint;
+        submit.disabled = false;
+      }
+    } },
+      h("label", { class: "field poll-question-field" }, h("span", {}, "Question"), question),
+      h("div", { class: "field poll-options-field" }, h("span", {}, "Options"), optionList, addOptionButton),
+      allowMultipleRow,
+      anonymousVoteRow,
+      error,
+      actions);
+    body.append(form);
+    question.focus();
   });
 }
 
@@ -164,12 +253,6 @@ function showMessageMenu(m, x, y) {
   const unavailable = Boolean(m.message_deleted || m.moderation_label);
   const menu = h("div", { class: "msg-context-menu", role: "menu", "aria-label": "Message actions" });
 
-  if (!unavailable) {
-    const quick = h("div", { class: "quick-reactions" }, ...recentEmojis().map((emoji) => h("button", {
-      type: "button", class: "quick-emoji", title: `React ${emoji}`, onclick: async () => { dismissMessageMenu(); await reactToMessage(m, emoji); },
-    }, emoji)), h("button", { type: "button", class: "quick-emoji more-emoji", title: "More emojis", onclick: () => showEmojiPicker(m) }, "+"));
-    menu.append(quick);
-  }
 
   const action = (label, handler, extraClass = "") => menu.append(h("button", {
     type: "button", class: `msg-menu-action${extraClass ? ` ${extraClass}` : ""}`, role: "menuitem", onclick: handler,
@@ -256,7 +339,7 @@ function scrollDown(force) {
 
 function onIncoming(m) {
   const list = state.msgs.get(m.group_id);
-  const g = state.groups.find((x) => x.id === m.group_id);
+  const g = state.groups.find((x) => x.id === m.group_id) || state.archivedGroups.find((x) => x.id === m.group_id);
   if (list) {
     if (list.some((x) => x.id === m.id)) return;
     list.push(m);
@@ -272,7 +355,10 @@ function onIncoming(m) {
     scrollDown(m.user_id === state.user.id);
   } else if (m.user_id !== state.user.id) {
     state.unread.set(m.group_id, (state.unread.get(m.group_id) || 0) + 1);
+    if (g) g.unread_count = Number(g.unread_count || 0) + 1;
   }
+  if (!g) refreshGroups().catch(() => {});
   renderRail();
+  renderAppNavigation();
   scheduleDisappearingRefresh();
 }

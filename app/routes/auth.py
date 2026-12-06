@@ -17,26 +17,51 @@ class LoginIn(core.BaseModel):
 @router.get("/api/setup-status")
 def setup_status():
     with core.db() as c:
-        return {"needs_setup": c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0}
+        user_exists = c.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
+        state = c.execute("SELECT value FROM security_state WHERE key='bootstrap_completed'").fetchone()
+        completed = bool(user_exists or (state and state["value"] == "1"))
+        if user_exists and not (state and state["value"] == "1"):
+            c.execute("UPDATE security_state SET value='1',updated_at=? WHERE key='bootstrap_completed'", (core.now(),))
+        return {"needs_setup": not completed}
 
 @router.post("/api/setup")
 def setup(body: SetupIn, request: core.Request, response: core.Response):
-    """First run only: creates the admin account and the General channel."""
+    """Optional API bootstrap; terminal setup is the default and safer installation path."""
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
+    try:
+        configured_secret = core.configured_setup_token()
+    except RuntimeError as exc:
+        raise core.HTTPException(503, "Browser setup is misconfigured. Use terminal setup or correct XACIONA_SETUP_TOKEN.") from exc
+    if not configured_secret:
+        raise core.HTTPException(403, "Browser first-run setup is disabled. Create the first administrator from the server terminal.")
+    if not core.setup_token_matches(request):
+        raise core.HTTPException(403, "The first-run setup authorization token is invalid.")
+    if not core.setup_remote_access_enabled() and not core.setup_request_is_loopback(request, core._request_ip(request)):
+        raise core.HTTPException(403, "Remote first-run setup is disabled. Run setup from the server computer.")
+
+    already_completed = False
     with core.db() as c:
         c.execute("BEGIN IMMEDIATE")
-        if c.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
-            raise core.HTTPException(409, "Setup is already done")
-        uid = core.create_user(c, body.username, body.password, body.display_name, is_admin=True)
-        gid = c.execute("INSERT INTO groups (name, kind, created_by, created_at) VALUES ('General','chat',?,?)",
-                        (uid, core.now())).lastrowid
-        c.execute("INSERT OR REPLACE INTO members VALUES (?,?,?)", (gid, uid, "admin"))
-        core._start_session(c, uid, request, response)
-        user = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
-        core._audit_security_event(c, request, event_type="first_admin_created", result="success",
-                              actor_user_id=int(uid), target_user_id=int(uid),
-                              action_scope="admin.bootstrap", metadata={"totp_enrollment_required": True})
+        state = c.execute("SELECT value FROM security_state WHERE key='bootstrap_completed'").fetchone()
+        if (state and state["value"] == "1") or c.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
+            # Commit the one-way marker before returning a conflict. Raising
+            # inside the transaction would roll this update back.
+            c.execute("UPDATE security_state SET value='1',updated_at=? WHERE key='bootstrap_completed'", (core.now(),))
+            already_completed = True
+        else:
+            uid = core.create_user(c, body.username, body.password, body.display_name, is_admin=True)
+            gid = c.execute("INSERT INTO groups (name, kind, created_by, created_at) VALUES ('General','chat',?,?)",
+                            (uid, core.now())).lastrowid
+            c.execute("INSERT OR REPLACE INTO members VALUES (?,?,?)", (gid, uid, "admin"))
+            c.execute("UPDATE security_state SET value='1',updated_at=? WHERE key='bootstrap_completed'", (core.now(),))
+            core._start_session(c, uid, request, response)
+            user = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+            core._audit_security_event(c, request, event_type="first_admin_created", result="success",
+                                  actor_user_id=int(uid), target_user_id=int(uid),
+                                  action_scope="admin.bootstrap", metadata={"totp_enrollment_required": True})
+    if already_completed:
+        raise core.HTTPException(409, "Setup is already done")
     return core.public_user(user)
 
 class SignupIn(core.BaseModel):
@@ -166,6 +191,7 @@ def login(body: LoginIn, request: core.Request, response: core.Response):
     invalid_credentials = False
     requires_2fa = False
     user = None
+    failed_target_user_id = None
     with core.db() as c:
         row = c.execute("SELECT * FROM users WHERE username = ?", (body.username.strip(),)).fetchone()
         # verify_password uses a dummy Argon2 hash for unknown users so invalid
@@ -178,6 +204,7 @@ def login(body: LoginIn, request: core.Request, response: core.Response):
             raise core.HTTPException(403, f"Your account is deactivated until {core.datetime.fromtimestamp(row['deactivated_until'], core.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
         if not (ok and row and row["is_active"]):
             invalid_credentials = True
+            failed_target_user_id = int(row["id"]) if row else None
         else:
             # A member account marked as TOTP-enabled must never silently fall
             # back to password-only login if its encrypted seed is missing or
@@ -191,14 +218,21 @@ def login(body: LoginIn, request: core.Request, response: core.Response):
                 c.execute("INSERT OR REPLACE INTO login_challenges (token_hash,user_id,created_at,expires_at,attempts) VALUES (?,?,?,?,0)",
                           (core.hash_token(challenge), row["id"], core.now(), core.now() + 300))
                 response.delete_cookie(core.COOKIE, path="/")
+                core.clear_csrf_cookie(response, secure=request.url.scheme == "https")
                 response.set_cookie(core.TOTP_CHALLENGE_COOKIE, challenge, max_age=300, httponly=True,
                                     samesite="strict", secure=request.url.scheme == "https", path="/")
                 requires_2fa = True
                 user = row
             else:
                 core._start_session(c, row["id"], request, response)
+                core._audit_security_event(c, request, event_type="login_success", result="success",
+                                      actor_user_id=int(row["id"]), metadata={"factor": "password"})
                 user = row
     if invalid_credentials:
+        with core.db() as audit_conn:
+            core._audit_security_event(audit_conn, request, event_type="login_failed", result="failure",
+                                  target_user_id=failed_target_user_id,
+                                  metadata={"account_exists": failed_target_user_id is not None})
         core._record_failed_verification(failure_rules, request)
         account_scope, account_key, _, _ = failure_rules[1]
         account_retry = core.check_failure_rules([(account_scope, account_key)])
@@ -288,6 +322,8 @@ def login_two_factor(body: TOTPVerifyIn, request: core.Request, response: core.R
                 user = c.execute("SELECT * FROM users WHERE id=?", (row["id"],)).fetchone()
                 core._audit_security_event(c, request, event_type="login_second_factor", result="success",
                                       actor_user_id=int(row["id"]), metadata={"factor": "totp" if body.code else "recovery_code"})
+                core._audit_security_event(c, request, event_type="login_success", result="success",
+                                      actor_user_id=int(row["id"]), metadata={"factor": "totp" if body.code else "recovery_code"})
     if invalid_code:
         cooldown = core._record_failed_verification(failure_rules, request, int(challenge_row["user_id"]))
         if challenge_exhausted or cooldown:
@@ -314,5 +350,6 @@ async def logout(request: core.Request, response: core.Response,
         c.execute("DELETE FROM security_verification_grants WHERE session_id=?", (session_id,))
         core._audit_security_event(c, request, event_type="logout", result="success", actor_user_id=int(context["user"]["id"]))
     response.delete_cookie(core.COOKIE, path="/")
+    core.clear_csrf_cookie(response, secure=request.url.scheme == "https")
     await core.hub.kick_session(session_id)
     return {"ok": True}

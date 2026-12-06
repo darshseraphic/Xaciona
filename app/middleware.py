@@ -1,13 +1,89 @@
 from __future__ import annotations
 
 from . import main as core
+from .request_security import SAFE_METHODS, same_origin_request, has_origin_or_referer, valid_csrf_pair
+import uuid
 
 async def security(request: core.Request, call_next):
-    # Block cross-site writes: a page on another origin must not be able to act as the user.
-    if request.method not in ("GET", "HEAD", "OPTIONS"):
-        origin = request.headers.get("origin")
-        if origin and core.urlparse(origin).netloc != request.headers.get("host"):
-            return core.JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+    request.state.audit_correlation_id = uuid.uuid4().hex
+
+    def record_rejection(event_type: str, reason: str, actor_user_id: int | None = None, severity: str | None = None) -> None:
+        try:
+            source = core._mask_security_address(core._request_ip(request))
+            with core.db() as audit_conn:
+                recent = audit_conn.execute(
+                    "SELECT 1 FROM security_audit_events WHERE event_type=? AND source_hint=? AND created_at>=? LIMIT 1",
+                    (event_type, source, core.now() - 60),
+                ).fetchone()
+                if not recent:
+                    core._audit_security_event(
+                        audit_conn, request, event_type=event_type, result="denied",
+                        actor_user_id=actor_user_id, action_scope="request.security.boundary",
+                        metadata={"reason": reason, "method": request.method.upper(), "path": request.url.path},
+                        severity=severity,
+                    )
+        except Exception:
+            core.logger.exception("Could not record security rejection %s", event_type)
+
+    # Unsafe browser requests must prove same-origin intent. Authenticated writes
+    # additionally require a per-session synchronizer token in both cookie and header.
+    if request.method.upper() not in SAFE_METHODS:
+        has_origin = has_origin_or_referer(request.scope)
+        origin_ok = same_origin_request(request.scope)
+        if has_origin and not origin_ok:
+            record_rejection("origin_check_failed", "origin_or_referer_mismatch")
+            return core.JSONResponse(
+                {"detail": "Cross-origin request blocked.", "code": "ORIGIN_CHECK_FAILED"},
+                status_code=403, headers={"Cache-Control": "no-store", "X-Xaciona-Request-ID": request.state.audit_correlation_id},
+            )
+
+        session_context = None
+        session_cookie = request.cookies.get(core.COOKIE)
+        if session_cookie:
+            try:
+                session_context = core.auth_context_from_token(session_cookie, touch=False)
+            except Exception:
+                session_context = None
+
+        if session_context:
+            session_hash = session_context["session"].get("csrf_token_hash")
+            csrf_cookie = request.cookies.get(core.CSRF_COOKIE)
+            csrf_header = request.headers.get(core.CSRF_HEADER)
+            if not valid_csrf_pair(csrf_cookie, csrf_header, session_hash):
+                code = "CSRF_BOOTSTRAP_REQUIRED" if not session_hash else "CSRF_TOKEN_INVALID"
+                record_rejection("csrf_token_invalid", "csrf_pair_missing_or_invalid", int(session_context["user"]["id"]))
+                return core.JSONResponse(
+                    {"detail": "CSRF verification failed. Refresh the application or sign in again.", "code": code},
+                    status_code=403, headers={"Cache-Control": "no-store", "X-Xaciona-Request-ID": request.state.audit_correlation_id},
+                )
+        elif not origin_ok:
+            # Unauthenticated operations (login, signup, setup and join-request
+            # flows) must carry a valid same-origin Origin or Referer.
+            record_rejection("origin_check_failed", "same_origin_context_required")
+            return core.JSONResponse(
+                {"detail": "A valid same-origin Origin or Referer is required.", "code": "ORIGIN_REQUIRED"},
+                status_code=403, headers={"Cache-Control": "no-store", "X-Xaciona-Request-ID": request.state.audit_correlation_id},
+            )
+
+    # Record attempts to enter administrator APIs without an administrator
+    # session. The route dependencies still enforce access; this only adds an
+    # audit trail and uses source-level deduplication to avoid log flooding.
+    if request.url.path.startswith("/api/admin/"):
+        token = request.cookies.get(core.COOKIE)
+        try:
+            admin_context = core.auth_context_from_token(token, touch=False) if token else None
+        except Exception:
+            admin_context = None
+        if not admin_context:
+            record_rejection(
+                "unauthenticated_admin_route_access", "valid_admin_session_required",
+                severity="medium",
+            )
+        elif not admin_context["user"].get("is_admin"):
+            record_rejection(
+                "administrator_route_access_denied", "administrator_role_required",
+                int(admin_context["user"]["id"]), severity="high",
+            )
 
     # Global administrator accounts without authenticator 2FA are held in a
     # restricted enrollment state. Enforce this before route dependencies so
@@ -22,11 +98,12 @@ async def security(request: core.Request, call_next):
             if auth_context:
                 account = auth_context["user"]
                 if account.get("is_admin") and not core._user_totp_ready(account):
+                    record_rejection("administrator_2fa_required", "administrator_totp_enrollment_required", int(account["id"]))
                     return core.JSONResponse(
                         {"detail": "Administrator two-factor authentication is required before using XACIONA.",
                          "code": "ADMIN_2FA_REQUIRED"},
                         status_code=403,
-                        headers={"Cache-Control": "no-store"},
+                        headers={"Cache-Control": "no-store", "X-Xaciona-Request-ID": request.state.audit_correlation_id},
                     )
 
     # Cheap source-level checks run before FastAPI parses JSON request bodies or
@@ -65,9 +142,10 @@ async def security(request: core.Request, call_next):
                 core.consume_request_budget, scope, key, limit, period, source_hint=ip
             )
             if retry:
+                record_rejection("request_rate_limited", "source_request_budget_exceeded")
                 return core.JSONResponse(
                     {"detail": "Too many requests. Try again in a little while."},
-                    status_code=429, headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
+                    status_code=429, headers={"Retry-After": str(retry), "Cache-Control": "no-store", "X-Xaciona-Request-ID": request.state.audit_correlation_id},
                 )
 
         # Signup accepts a base64 profile image, so cap the actual streamed body
@@ -112,6 +190,14 @@ async def security(request: core.Request, call_next):
         )
 
     response = await call_next(request)
+    # Static assets referenced with an explicit version query are immutable for
+    # that version. This prevents every refresh from revalidating CSS and JS and
+    # keeps the login screen's critical styling available from the browser cache.
+    if request.url.path.startswith("/static/"):
+        if request.query_params.get("v"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers.setdefault("Cache-Control", "public, max-age=3600")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault("X-Frame-Options", "DENY")

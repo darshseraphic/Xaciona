@@ -14,7 +14,7 @@ def auth_context_from_token(token: str | None, *, touch: bool = True) -> dict | 
     timestamp = core.now()
     with core.db() as c:
         session_row = c.execute(
-            "SELECT session_id,token_hash,user_id,created_at,expires_at,last_seen_at,user_agent,ip_address "
+            "SELECT session_id,token_hash,user_id,created_at,expires_at,last_seen_at,user_agent,ip_address,csrf_token_hash "
             "FROM sessions WHERE token_hash=? AND expires_at>?",
             (token_digest, timestamp),
         ).fetchone()
@@ -42,6 +42,7 @@ def auth_context_from_token(token: str | None, *, touch: bool = True) -> dict | 
             "last_seen_at": last_seen,
             "user_agent": session_row["user_agent"] or "",
             "ip_address": session_row["ip_address"] or "",
+            "csrf_token_hash": session_row["csrf_token_hash"],
         }
         user = dict(user_row)
     return {"user": user, "session": session}
@@ -153,6 +154,7 @@ def admin_user(request: core.Request, user: dict = core.Depends(current_user)) -
         or path.startswith("/api/admin/users/")
         or path.startswith("/api/admin/join-requests/")
         or path.startswith("/api/admin/groups")
+        or path.startswith("/api/admin/file-approvals/")
     )
     if is_sensitive_write:
         core._request_budget_or_429(

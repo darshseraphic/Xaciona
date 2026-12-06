@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 from .. import main as core
+from ..request_security import csrf_token_hash, new_csrf_token, set_csrf_cookie, clear_csrf_cookie
 
 router = APIRouter()
 
@@ -15,10 +16,11 @@ async def change_password(body: PasswordIn, request: core.Request, response: cor
                           context: dict = core.Depends(core.current_session_context)):
     user = context["user"]
     current_session = context["session"]
-    core._require_step_up(request, user, "account.password.change")
+    core._require_step_up(request, user, "account.password.change.v2")
     core.check_password(body.new_password)
     rotated_token = core.new_token()
     rotated_hash = core.hash_token(rotated_token)
+    rotated_csrf = new_csrf_token()
     with core.db() as c:
         c.execute("BEGIN IMMEDIATE")
         current_row = c.execute(
@@ -27,6 +29,9 @@ async def change_password(body: PasswordIn, request: core.Request, response: cor
         ).fetchone()
         if not current_row:
             raise core.HTTPException(401, "Your session has expired. Sign in again.")
+        fresh_user = c.execute("SELECT totp_enabled,totp_secret_enc FROM users WHERE id=? AND is_active=1", (user["id"],)).fetchone()
+        if not fresh_user or not core._user_totp_ready(fresh_user):
+            raise core.HTTPException(403, "Enable authenticator-app two-factor authentication before changing your password")
         revoked_ids = [r[0] for r in c.execute(
             "SELECT session_id FROM sessions WHERE user_id=? AND session_id<>?",
             (user["id"], current_session["session_id"]),
@@ -35,13 +40,16 @@ async def change_password(body: PasswordIn, request: core.Request, response: cor
         c.execute("DELETE FROM sessions WHERE user_id=? AND session_id<>?",
                   (user["id"], current_session["session_id"]))
         rotated_at = core.now()
-        c.execute("UPDATE sessions SET token_hash=?,last_seen_at=?,expires_at=? WHERE session_id=? AND user_id=?",
-                  (rotated_hash, rotated_at, rotated_at + core.SESSION_SECONDS, current_session["session_id"], user["id"]))
+        c.execute("UPDATE sessions SET token_hash=?,csrf_token_hash=?,last_seen_at=?,expires_at=? WHERE session_id=? AND user_id=?",
+                  (rotated_hash, csrf_token_hash(rotated_csrf), rotated_at, rotated_at + core.SESSION_SECONDS,
+                   current_session["session_id"], user["id"]))
         c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
         c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (user["id"],))
         core._audit_security_event(c, request, event_type="password_changed", result="success", actor_user_id=int(user["id"]))
+    secure = request.url.scheme == "https"
     response.set_cookie(core.COOKIE, rotated_token, max_age=core.SESSION_SECONDS, httponly=True, samesite="strict",
-                        secure=request.url.scheme == "https", path="/")
+                        secure=secure, path="/")
+    set_csrf_cookie(response, rotated_csrf, secure=secure, max_age=core.SESSION_SECONDS)
     for revoked_id in revoked_ids:
         await core.hub.kick_session(revoked_id)
     # Run after the response has delivered the rotated HttpOnly cookie. This
@@ -60,8 +68,11 @@ async def delete_my_account(body: DeleteAccountIn, response: core.Response,
                             request: core.Request, user: dict = core.Depends(core.current_user)):
     if body.confirmation != "DELETE":
         raise core.HTTPException(422, 'Type "DELETE" to confirm account deletion')
-    core._require_step_up(request, user, "account.delete")
+    core._require_step_up(request, user, "account.delete.v2")
     with core.db() as c:
+        fresh_user = c.execute("SELECT totp_enabled,totp_secret_enc FROM users WHERE id=? AND is_active=1", (user["id"],)).fetchone()
+        if not fresh_user or not core._user_totp_ready(fresh_user):
+            raise core.HTTPException(403, "Enable authenticator-app two-factor authentication before deleting your account")
         if user["is_admin"] and c.execute("SELECT COUNT(*) FROM users WHERE is_admin=1 AND is_active=1").fetchone()[0] <= 1:
             raise core.HTTPException(409, "Add another administrator before deleting the only admin account")
         # Preserve historical messages and file ownership references, but remove
@@ -78,10 +89,11 @@ async def delete_my_account(body: DeleteAccountIn, response: core.Response,
         c.execute("DELETE FROM blocked_users WHERE blocker_id=? OR blocked_id=?", (user["id"], user["id"]))
         c.execute("DELETE FROM uploads WHERE user_id=?", (user["id"],))
         core._audit_security_event(c, request, event_type="account_deleted", result="success",
-                              actor_user_id=int(user["id"]), action_scope="account.delete")
+                              actor_user_id=int(user["id"]), action_scope="account.delete.v2")
         c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (user["id"],))
         c.execute("DELETE FROM totp_recovery_codes WHERE user_id=?", (user["id"],))
     response.delete_cookie(core.COOKIE, path="/")
+    clear_csrf_cookie(response, secure=request.url.scheme == "https")
     await core.hub.kick(user["id"])
     await core.hub.send_to_all({"type": "users_changed"})
     await core.hub.broadcast_presence()
@@ -120,6 +132,7 @@ async def deactivate_my_account(body: DeactivateAccountIn, request: core.Request
                               actor_user_id=int(user["id"]), action_scope="account.deactivate",
                               metadata={"deactivated_until": until})
     response.delete_cookie(core.COOKIE, path="/")
+    clear_csrf_cookie(response, secure=request.url.scheme == "https")
     await core.hub.kick(user["id"])
     await core.hub.send_to_all({"type": "users_changed"})
     await core.hub.broadcast_presence()

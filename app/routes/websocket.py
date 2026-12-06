@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 from .. import main as core
+from ..request_security import same_origin_request, host_allowed, valid_csrf_pair
 
 router = APIRouter()
 
 @router.websocket("/ws")
 async def socket(ws: core.WebSocket):
-    origin = ws.headers.get("origin")
-    if origin and core.urlparse(origin).netloc != ws.headers.get("host"):
-        await ws.close(code=1008)
+    if not host_allowed(ws.scope, core.configured_allowed_hosts()) or not same_origin_request(ws.scope, require_origin_header=True):
+        await ws.close(code=1008, reason="WebSocket origin is not allowed")
         return
     token = ws.cookies.get(core.COOKIE)
     auth_context = core.auth_context_from_token(token)
@@ -17,6 +17,10 @@ async def socket(ws: core.WebSocket):
         await ws.close(code=1008)
         return
     user = auth_context["user"]
+    if not valid_csrf_pair(ws.cookies.get(core.CSRF_COOKIE), ws.cookies.get(core.CSRF_COOKIE),
+                           auth_context["session"].get("csrf_token_hash")):
+        await ws.close(code=1008, reason="WebSocket session security token is invalid")
+        return
     if user.get("is_admin") and not core._user_totp_ready(user):
         await ws.close(code=1008, reason="Administrator two-factor authentication is required")
         return
@@ -81,7 +85,7 @@ async def socket(ws: core.WebSocket):
                 ).fetchone()
                 active_user = c.execute("SELECT is_active FROM users WHERE id=?", (fresh["id"],)).fetchone()
                 if not valid or not active_user or not active_user["is_active"]:
-                    await ws.close(code=1008, reason="This session has been signed out")
+                    await ws.close(code=1008)
                     return
                 g = c.execute("SELECT * FROM groups WHERE id = ?", (gid,)).fetchone() if isinstance(gid, int) else None
                 role = core.role_of(c, gid, fresh["id"]) if g else None

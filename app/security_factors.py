@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from . import main as core
+from .request_security import csrf_token_hash, new_csrf_token, set_csrf_cookie
+from .audit import write_event as _write_audit_event
 
 def _user_totp_ready(user) -> bool:
     """Treat an account as 2FA-enabled only when both the flag and encrypted seed exist."""
@@ -11,16 +13,19 @@ def _user_totp_ready(user) -> bool:
 
 def _start_session(c: core.sqlite3.Connection, user_id: int, request: core.Request, response: core.Response) -> str:
     token = core.new_token()
+    csrf_token = new_csrf_token()
     timestamp = core.now()
     session_id = core.secrets.token_urlsafe(24)
     c.execute(
-        "INSERT INTO sessions (token_hash,user_id,created_at,expires_at,session_id,last_seen_at,user_agent,ip_address) "
-        "VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO sessions (token_hash,user_id,created_at,expires_at,session_id,last_seen_at,user_agent,ip_address,csrf_token_hash) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
         (core.hash_token(token), user_id, timestamp, timestamp + core.SESSION_SECONDS, session_id, timestamp,
-         core._safe_user_agent(request), core._request_ip(request)),
+         core._safe_user_agent(request), core._request_ip(request), csrf_token_hash(csrf_token)),
     )
+    secure = request.url.scheme == "https"
     response.set_cookie(core.COOKIE, token, max_age=core.SESSION_SECONDS, httponly=True, samesite="strict",
-                        secure=request.url.scheme == "https", path="/")
+                        secure=secure, path="/")
+    set_csrf_cookie(response, csrf_token, secure=secure, max_age=core.SESSION_SECONDS)
     return session_id
 
 def _totp_fernet() -> core.Fernet:
@@ -62,7 +67,13 @@ def _totp_code(secret: str, counter: int) -> str:
 def _verify_totp(secret: str, code: str, timestamp: int | None = None, last_counter: int = -1) -> int | None:
     if not core.re.fullmatch(r"\d{6}", str(code or "")):
         return None
-    current = int((timestamp or core.now()) // 30)
+    current = int((timestamp if timestamp is not None else core.now()) // 30)
+    # SQLite may return NULL for accounts that enabled TOTP before the
+    # replay-protection counter was introduced. Treat that as "never used".
+    try:
+        last_counter = int(last_counter) if last_counter is not None else -1
+    except (TypeError, ValueError):
+        last_counter = -1
     for counter in (current, current - 1, current + 1):
         if counter <= last_counter or counter < 0:
             continue
@@ -73,15 +84,18 @@ def _verify_totp(secret: str, code: str, timestamp: int | None = None, last_coun
 def _audit_security_event(c: core.sqlite3.Connection, request: core.Request | None, *,
                           event_type: str, result: str, actor_user_id: int | None = None,
                           target_user_id: int | None = None, action_scope: str = "",
-                          metadata: dict | None = None) -> None:
-    """Store a minimal audit record. Never pass secrets or raw tokens here."""
+                          metadata: dict | None = None, severity: str | None = None) -> None:
+    """Append a privacy-filtered, integrity-chained event to the central audit trail."""
     source = core._mask_security_address(core._request_ip(request)) if request is not None else "local/unknown"
-    safe_metadata = metadata or {}
-    c.execute(
-        "INSERT INTO security_audit_events (created_at,actor_user_id,target_user_id,event_type,action_scope,result,source_hint,metadata_json) "
-        "VALUES (?,?,?,?,?,?,?,?)",
-        (core.now(), actor_user_id, target_user_id, event_type, action_scope[:160], result,
-         source, core.json.dumps(safe_metadata, separators=(",", ":"), sort_keys=True)),
+    session_token = request.cookies.get(core.COOKIE) if request is not None else None
+    correlation_id = getattr(getattr(request, "state", None), "audit_correlation_id", None) if request is not None else None
+    reason = (metadata or {}).get("reason") if isinstance(metadata, dict) else None
+    _write_audit_event(
+        c, event_type=event_type, result=result, actor_user_id=actor_user_id,
+        target_user_id=target_user_id, action_scope=action_scope, metadata=metadata,
+        source_hint=source, correlation_id=correlation_id, session_token=session_token,
+        resource_type="user" if target_user_id is not None else None,
+        resource_id=target_user_id, reason_code=reason, severity=severity,
     )
 
 def _normalize_recovery_code(code: str | None) -> str:
@@ -91,8 +105,8 @@ def _recovery_code_hash(code: str) -> str:
     normalized = _normalize_recovery_code(code)
     return core.hashlib.sha256(normalized.encode("ascii", "ignore")).hexdigest()
 
-def _generate_recovery_codes(c: core.sqlite3.Connection, user_id: int, count: int = 10) -> list[str]:
-    codes = [core.secrets.token_hex(16).upper() for _ in range(count)]  # 128 bits per code
+def _generate_recovery_codes(c: core.sqlite3.Connection, user_id: int, count: int = 12) -> list[str]:
+    codes = [core.secrets.token_hex(16).upper() for _ in range(count)]
     timestamp = core.now()
     c.execute("DELETE FROM totp_recovery_codes WHERE user_id=?", (user_id,))
     c.executemany(
@@ -115,19 +129,28 @@ def _valid_step_up_scope(user: dict, scope: str) -> bool:
     if not isinstance(scope, str) or len(scope) > 160:
         return False
     personal = {
-        "account.password.change", "account.delete", "account.deactivate",
+        "account.password.change.v2", "account.delete.v2", "account.deactivate",
         "account.sessions.revoke_others", "account.totp.disable",
         "account.totp.recovery.regenerate",
     }
     if scope in personal:
         return True
+    group_clear = core.re.fullmatch(r"admin\.group\.clear:([1-9][0-9]*)", scope)
+    if group_clear:
+        if user.get("is_admin"):
+            return True
+        # A group administrator may clear that group's history for everyone,
+        # but must obtain a fresh, session-bound verification grant first.
+        with core.db() as c:
+            return core.role_of(c, int(group_clear.group(1)), int(user["id"])) == "admin"
     if not user.get("is_admin"):
         return False
     return bool(
         core.re.fullmatch(r"admin\.join_request\.decide:[1-9][0-9]*", scope)
         or core.re.fullmatch(r"admin\.account\.update:[1-9][0-9]*", scope)
-        or core.re.fullmatch(r"admin\.account\.delete:[1-9][0-9]*", scope)
+        or core.re.fullmatch(r"admin\.account\.delete\.v2:[1-9][0-9]*", scope)
         or core.re.fullmatch(r"admin\.group\.delete:[1-9][0-9]*", scope)
+        or core.re.fullmatch(r"admin\.file_upload_approval:[a-fA-F0-9]{32}", scope)
         or scope in {"admin.account.create", "admin.server.settings.update", "admin.group.create"}
     )
 
@@ -191,11 +214,15 @@ def _rotate_current_session(c: core.sqlite3.Connection, context: dict, request: 
                                        (user_id, session["session_id"])).fetchall()]
     c.execute("DELETE FROM sessions WHERE user_id=? AND session_id<>?", (user_id, session["session_id"]))
     new_plain = core.new_token()
+    new_csrf = new_csrf_token()
     rotated_at = core.now()
-    c.execute("UPDATE sessions SET token_hash=?,last_seen_at=?,expires_at=? WHERE session_id=? AND user_id=?",
-              (core.hash_token(new_plain), rotated_at, rotated_at + core.SESSION_SECONDS, session["session_id"], user_id))
+    c.execute("UPDATE sessions SET token_hash=?,csrf_token_hash=?,last_seen_at=?,expires_at=? WHERE session_id=? AND user_id=?",
+              (core.hash_token(new_plain), csrf_token_hash(new_csrf), rotated_at, rotated_at + core.SESSION_SECONDS,
+               session["session_id"], user_id))
+    secure = request.url.scheme == "https"
     response.set_cookie(core.COOKIE, new_plain, max_age=core.SESSION_SECONDS, httponly=True, samesite="strict",
-                        secure=request.url.scheme == "https", path="/")
+                        secure=secure, path="/")
+    set_csrf_cookie(response, new_csrf, secure=secure, max_age=core.SESSION_SECONDS)
     return revoked, session["session_id"]
 
 def _online_admin_ids() -> list[int]:

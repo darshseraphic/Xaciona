@@ -217,10 +217,24 @@ def test_revoke_other_sessions_requires_fresh_totp_when_enabled(admin, monkeypat
 
 
 def test_password_rotation_closes_all_pre_rotation_websockets(admin):
+    from app.main import _totp_code, now
+
     assert admin.post("/api/admin/users", json={"username": "ws_password_rotate", "password": PW}).status_code == 200
     current, current_login = login("ws_password_rotate")
-    remote, remote_login = login("ws_password_rotate")
-    assert current_login.status_code == remote_login.status_code == 200
+    assert current_login.status_code == 200
+    setup = current.post("/api/me/totp/setup", json={"password": PW})
+    assert setup.status_code == 200
+    enabled = current.post("/api/me/totp/enable", json={
+        "code": _totp_code(setup.json()["secret"], now() // 30),
+    })
+    assert enabled.status_code == 200
+
+    remote = TestClient(app)
+    remote_login = remote.post("/api/login", json={"username": "ws_password_rotate", "password": PW})
+    assert remote_login.status_code == 200 and remote_login.json().get("requires_2fa")
+    remote_auth = remote.post("/api/login/2fa", json={"code": _test_totp_code(
+        int(current.get("/api/me").json()["id"]))})
+    assert remote_auth.status_code == 200
     current_cookie = {"Cookie": f"oc_session={current.cookies.get('oc_session')}"}
     remote_cookie = {"Cookie": f"oc_session={remote.cookies.get('oc_session')}"}
 
@@ -229,17 +243,15 @@ def test_password_rotation_closes_all_pre_rotation_websockets(admin):
              shared.websocket_connect("/ws", headers=remote_cookie) as remote_ws:
             _next(current_ws, "presence")
             _next(remote_ws, "presence")
-            result = shared.post("/api/me/password", headers=current_cookie, json={
+            result = current.post("/api/me/password", json={
                 "old_password": PW, "new_password": "rotated password 456",
             })
             assert result.status_code == 200, result.text
-            # Both the remote sessions and every WebSocket attached to the
-            # rotated current session are closed after the new cookie response.
             with pytest.raises(Exception):
                 current_ws.receive_json()
             with pytest.raises(Exception):
                 remote_ws.receive_json()
-            assert shared.get("/api/me").status_code == 200
+            assert current.get("/api/me").status_code == 200
             assert remote.get("/api/me").status_code == 401
 
 

@@ -367,3 +367,7 @@ dialog.message-dialog {
 }
 
 
+
+/* Keep the single-line message hint centered in the composer pill. */
+.composer textarea { align-self: center; box-sizing: border-box; }
+.composer textarea:not(:focus):placeholder-shown { padding-top: 12px; padding-bottom: 12px; }

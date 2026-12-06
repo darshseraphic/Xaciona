@@ -20,6 +20,7 @@ from typing import Iterable
 
 from .config import DATA_DIR
 from .db import db
+from .audit import write_event as _write_audit_event
 
 log = logging.getLogger("xaciona.security.rate_limit")
 
@@ -166,11 +167,21 @@ def _event(c, scope: str, key_hash: str, event_type: str, retry_after: int,
     ).fetchone()
     if previous and ts - int(previous["created_at"]) < 60:
         return
+    masked_source = mask_address(source_hint)
+    safe_metadata = metadata or {}
     c.execute(
         "INSERT INTO security_events (created_at,scope,event_type,key_fingerprint,source_hint,retry_after,actor_user_id,metadata_json) "
         "VALUES (?,?,?,?,?,?,?,?)",
-        (ts, scope, event_type, key_hash[:20], mask_address(source_hint), max(0, int(retry_after)),
-         actor_user_id, json.dumps(metadata or {}, separators=(",", ":"), sort_keys=True)),
+        (ts, scope, event_type, key_hash[:20], masked_source, max(0, int(retry_after)),
+         actor_user_id, json.dumps(safe_metadata, separators=(",", ":"), sort_keys=True)),
+    )
+    _write_audit_event(
+        c,
+        event_type="rate_limit_cooldown_started" if event_type == "cooldown_started" else "rate_limit_request_throttled",
+        result="denied", actor_user_id=actor_user_id, source_hint=masked_source,
+        metadata={"scope": scope, "fingerprint": key_hash[:20], "retry_after": max(0, int(retry_after)), **safe_metadata},
+        severity="high" if event_type == "cooldown_started" else "medium",
+        timestamp=ts,
     )
 
 

@@ -33,7 +33,7 @@ async def admin_delete_account(uid: int, body: AdminDeleteAccountIn, request: co
     """Permanently erase one account and its account-owned server data."""
     if uid == admin["id"]:
         raise core.HTTPException(400, "You cannot delete the account you are currently using")
-    core._require_step_up(request, admin, f"admin.account.delete:{uid}")
+    core._require_step_up(request, admin, f"admin.account.delete.v2:{uid}")
 
     file_ids_to_remove: set[str] = set()
     temp_upload_ids: set[str] = set()
@@ -202,13 +202,13 @@ async def admin_delete_account(uid: int, body: AdminDeleteAccountIn, request: co
             c.execute("DELETE FROM uploads WHERE user_id=?", (uid,))
 
         # Deleting the user cascades sessions, 2FA challenges, privacy settings,
-        # blocks, reactions, stars, reports and other user-owned relationships.
+        # blocks, legacy reaction records, stars, reports and other user-owned relationships.
         # Remove the onboarding request and hashed request token associated with
         # the approved username so the deleted account leaves no registration residue.
         c.execute("DELETE FROM join_requests WHERE username=?", (removed_username,))
         core._audit_security_event(c, request, event_type="admin_account_deleted", result="success",
                               actor_user_id=int(admin["id"]), target_user_id=int(uid),
-                              action_scope=f"admin.account.delete:{uid}",
+                              action_scope=f"admin.account.delete.v2:{uid}",
                               metadata={"username": removed_username})
         c.execute("DELETE FROM users WHERE id=?", (uid,))
 
@@ -298,6 +298,71 @@ async def admin_create_user(body: NewUserIn, request: core.Request, admin: dict 
         await core.hub.send_to_users([uid], {"type": "groups_changed"})
     return {**user_payload, "is_active": True}
 
+class AdminResetPasswordIn(core.BaseModel):
+    new_password: str = core.Field(min_length=8, max_length=256)
+    code: str = core.Field(min_length=6, max_length=6)
+
+
+@router.post("/api/admin/accounts/{uid}/password")
+async def admin_reset_account_password(uid: int, body: AdminResetPasswordIn, request: core.Request,
+                                       response: core.Response,
+                                       admin: dict = core.Depends(core.admin_user)):
+    """Reset another account's password using the administrator's fresh TOTP only."""
+    if uid == int(admin["id"]):
+        raise core.HTTPException(400, "Use Account settings to change your own password")
+    core.check_password(body.new_password)
+    rules = core._check_reauth_allowed(request, int(admin["id"]))
+    failure = None
+    target_username = None
+    revoked_count = 0
+    with core.db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        fresh_admin = c.execute(
+            "SELECT id,is_admin,is_active,totp_enabled,totp_secret_enc,totp_last_counter "
+            "FROM users WHERE id=?", (admin["id"],)
+        ).fetchone()
+        if (not fresh_admin or not fresh_admin["is_admin"] or not fresh_admin["is_active"]
+                or not core._user_totp_ready(fresh_admin)):
+            raise core.HTTPException(403, "A fully enrolled administrator account is required")
+        target = c.execute("SELECT id,username FROM users WHERE id=?", (uid,)).fetchone()
+        if not target:
+            raise core.HTTPException(404, "Account not found")
+        try:
+            secret = core._totp_fernet().decrypt(bytes(fresh_admin["totp_secret_enc"])).decode("ascii")
+            counter = core._verify_totp(secret, body.code, last_counter=fresh_admin["totp_last_counter"])
+        except Exception:
+            counter = None
+        if counter is None:
+            failure = "Enter a current, unused six-digit administrator authenticator code"
+            core._audit_security_event(c, request, event_type="admin_account_password_reset", result="failure",
+                                  actor_user_id=int(admin["id"]), target_user_id=uid,
+                                  action_scope=f"admin.account.password_reset:{uid}",
+                                  metadata={"factor": "totp"})
+        else:
+            target_username = target["username"]
+            revoked_count = int(c.execute(
+                "SELECT COUNT(*) FROM sessions WHERE user_id=?", (uid,)
+            ).fetchone()[0])
+            c.execute("UPDATE users SET password_hash=? WHERE id=?",
+                      (core.hash_password(body.new_password), uid))
+            c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+            c.execute("DELETE FROM login_challenges WHERE user_id=?", (uid,))
+            c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (uid,))
+            c.execute("UPDATE users SET totp_last_counter=? WHERE id=?", (counter, admin["id"]))
+            core._audit_security_event(c, request, event_type="admin_account_password_reset", result="success",
+                                  actor_user_id=int(admin["id"]), target_user_id=uid,
+                                  action_scope=f"admin.account.password_reset:{uid}",
+                                  metadata={"factor": "totp", "sessions_revoked": revoked_count})
+    if failure:
+        core._record_failed_verification(rules, request, int(admin["id"]))
+        raise core.HTTPException(403, failure)
+    core._clear_failed_verification(rules)
+    await core.hub.kick(uid)
+    await core.hub.send_to_all({"type": "users_changed"})
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "username": target_username, "sessions_revoked": revoked_count}
+
+
 class UserPatch(core.BaseModel):
     password: str | None = None
     is_active: bool | None = None
@@ -306,6 +371,8 @@ class UserPatch(core.BaseModel):
 
 @router.patch("/api/admin/users/{uid}")
 async def admin_patch_user(uid: int, body: UserPatch, request: core.Request, admin: dict = core.Depends(core.admin_user)):
+    if body.password is not None:
+        raise core.HTTPException(400, "Use the authenticator-verified Change password action")
     core._require_step_up(request, admin, f"admin.account.update:{uid}")
     with core.db() as c:
         target = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
@@ -315,12 +382,6 @@ async def admin_patch_user(uid: int, body: UserPatch, request: core.Request, adm
             raise core.HTTPException(400, "You can't deactivate or demote yourself")
         if body.is_admin is True and not (target["totp_enabled"] and target["totp_secret_enc"]):
             raise core.HTTPException(409, "This account must enable two-factor authentication before it can become an administrator.")
-        if body.password is not None:
-            core.check_password(body.password)
-            c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (core.hash_password(body.password), uid))
-            c.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
-            c.execute("DELETE FROM login_challenges WHERE user_id = ?", (uid,))
-            c.execute("DELETE FROM security_verification_grants WHERE user_id = ?", (uid,))
         if body.display_name is not None and body.display_name.strip():
             c.execute("UPDATE users SET display_name = ? WHERE id = ?", (body.display_name.strip()[:60], uid))
         role_changed = body.is_admin is not None and bool(target["is_admin"]) != bool(body.is_admin)
@@ -344,12 +405,11 @@ async def admin_patch_user(uid: int, body: UserPatch, request: core.Request, adm
         core._audit_security_event(c, request, event_type="admin_account_updated", result="success",
                               actor_user_id=int(admin["id"]), target_user_id=int(uid),
                               action_scope=f"admin.account.update:{uid}",
-                              metadata={"password_reset": body.password is not None,
-                                        "active_changed": body.is_active is not None,
+                              metadata={"active_changed": body.is_active is not None,
                                         "is_active": bool(row["is_active"]),
                                         "role_changed": role_changed,
                                         "is_admin": bool(row["is_admin"])})
-    if body.is_active is False or body.password is not None or role_changed:
+    if body.is_active is False or role_changed:
         await core.hub.kick(uid)
     await core.hub.send_to_all({"type": "users_changed"})
     return {**user_payload, "is_active": bool(row["is_active"])}

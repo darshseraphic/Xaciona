@@ -21,6 +21,8 @@ def issue_security_verification(body: SecurityVerifyIn, request: core.Request, r
     if not core._valid_step_up_scope(user, scope):
         raise core.HTTPException(400, "That security verification operation is not supported")
     rules = core._check_reauth_allowed(request, int(user["id"]))
+    admin_delete_scope = bool(core.re.fullmatch(r"admin\.account\.delete\.v2:[1-9][0-9]*", scope))
+    requires_totp_and_recovery = scope == "account.delete.v2" or admin_delete_scope
     grant_token = core.secrets.token_urlsafe(32)
     grant_hash = core.hash_token(grant_token)
     result_error = None
@@ -37,6 +39,11 @@ def issue_security_verification(body: SecurityVerifyIn, request: core.Request, r
             core._audit_security_event(c, request, event_type="step_up_verification", result="denied",
                                   actor_user_id=int(user["id"]), action_scope=scope,
                                   metadata={"reason": "admin_2fa_required"})
+        elif (scope == "account.password.change.v2" or requires_totp_and_recovery) and not core._user_totp_ready(fresh):
+            result_error = "Enable authenticator-app two-factor authentication before changing your password or deleting your account."
+            core._audit_security_event(c, request, event_type="step_up_verification", result="denied",
+                                  actor_user_id=int(user["id"]), action_scope=scope,
+                                  metadata={"reason": "totp_required_for_account_security"})
         elif fresh["totp_enabled"] and not core._user_totp_ready(fresh):
             result_error = "Two-factor authentication data is unavailable. Contact your server administrator."
             core._audit_security_event(c, request, event_type="step_up_verification", result="denied",
@@ -45,7 +52,38 @@ def issue_security_verification(body: SecurityVerifyIn, request: core.Request, r
         else:
             factor_ok = True
             factor_name = "password"
-            if core._user_totp_ready(fresh):
+            if requires_totp_and_recovery:
+                # Deleting an account requires two distinct, fresh factors: a
+                # current TOTP code and one unused recovery code. Both are
+                # checked in the same write transaction.
+                factor_name = "totp_and_recovery"
+                if not body.code or body.recovery_code is None or not core.re.fullmatch(r"\d{6}", body.code):
+                    factor_ok = False
+                else:
+                    try:
+                        secret = core._totp_fernet().decrypt(bytes(fresh["totp_secret_enc"])).decode("ascii")
+                        counter = core._verify_totp(secret, body.code, last_counter=fresh["totp_last_counter"])
+                    except Exception:
+                        counter = None
+                    factor_ok = counter is not None
+                    if factor_ok:
+                        factor_ok = core._consume_recovery_code(c, int(user["id"]), body.recovery_code)
+                    if factor_ok:
+                        c.execute("UPDATE users SET totp_last_counter=? WHERE id=?", (counter, user["id"]))
+            elif scope == "account.password.change.v2":
+                factor_name = "totp"
+                if not body.code or body.recovery_code or not core.re.fullmatch(r"\d{6}", body.code):
+                    factor_ok = False
+                else:
+                    try:
+                        secret = core._totp_fernet().decrypt(bytes(fresh["totp_secret_enc"])).decode("ascii")
+                        counter = core._verify_totp(secret, body.code, last_counter=fresh["totp_last_counter"])
+                    except Exception:
+                        counter = None
+                    factor_ok = counter is not None
+                    if factor_ok:
+                        c.execute("UPDATE users SET totp_last_counter=? WHERE id=?", (counter, user["id"]))
+            elif core._user_totp_ready(fresh):
                 if body.code and body.recovery_code:
                     factor_ok = False
                 elif body.code:
@@ -67,7 +105,10 @@ def issue_security_verification(body: SecurityVerifyIn, request: core.Request, r
                 else:
                     factor_ok = False
             if not factor_ok:
-                result_error = "Enter a valid, unused authenticator code or recovery code"
+                result_error = ("Enter a current authenticator code and one unused recovery code"
+                                if requires_totp_and_recovery else
+                                "Enter a current six-digit authenticator code" if scope == "account.password.change.v2" else
+                                "Enter a valid, unused authenticator code or recovery code")
                 core._audit_security_event(c, request, event_type="step_up_verification", result="failure",
                                       actor_user_id=int(user["id"]), action_scope=scope,
                                       metadata={"factor": factor_name})
@@ -151,6 +192,7 @@ async def revoke_my_session(session_id: str, response: core.Response, request: c
     await core.hub.kick_session(session_id)
     if is_current:
         response.delete_cookie(core.COOKIE, path="/")
+        core.clear_csrf_cookie(response, secure=request.url.scheme == "https")
     response.headers["Cache-Control"] = "no-store"
     return {"ok": True, "is_current": is_current}
 

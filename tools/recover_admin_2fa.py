@@ -23,6 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app.config import DB_PATH
 from app.db import db, init_db
+from app.audit import initialize_audit_key, initialize_audit_chain, write_event
 
 
 def confirmation_phrase(username: str) -> str:
@@ -45,6 +46,8 @@ def reset_admin_2fa(username: str, confirmation: str) -> str:
     init_db()
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        initialize_audit_key(conn)
+        initialize_audit_chain(conn)
         target = conn.execute(
             "SELECT id, username, is_admin FROM users WHERE username=? COLLATE NOCASE",
             (username.strip(),),
@@ -71,13 +74,12 @@ def reset_admin_2fa(username: str, confirmation: str) -> str:
         conn.execute("DELETE FROM login_challenges WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM security_verification_grants WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM totp_recovery_codes WHERE user_id=?", (user_id,))
-        conn.execute(
-            "INSERT INTO security_audit_events "
-            "(created_at, actor_user_id, target_user_id, event_type, action_scope, result, source_hint, metadata_json) "
-            "VALUES (?,?,?,?,?,?,?,?)",
-            (timestamp, None, user_id, "admin_2fa_offline_recovery",
-             "admin.2fa.offline_recovery", "success", "local/unknown",
-             '{"method":"local_cli","forced_reenrollment":true}'),
+        write_event(
+            conn, event_type="admin_2fa_offline_recovery", result="success",
+            target_user_id=user_id, action_scope="admin.2fa.offline_recovery",
+            resource_type="user", resource_id=user_id,
+            metadata={"method": "local_cli", "forced_reenrollment": True},
+            source_hint="local/unknown", severity="high", timestamp=timestamp,
         )
     return target["username"]
 
@@ -94,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print("XACIONA offline administrator 2FA recovery")
     print("Stop the XACIONA server before continuing.")
-    print("Back up the database and keep data/totp.key and data/rate_limit.key safe.")
+    print("Back up the database and keep data/totp.key, data/rate_limit.key, and data/audit.key safe.")
     print("This operation revokes every session and requires the administrator to enroll again.")
     expected = confirmation_phrase(args.username.strip())
     print()

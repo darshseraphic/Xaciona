@@ -68,8 +68,10 @@ def group_dict(c, g, role: str | None, user: dict) -> dict:
             "WHERE m.group_id = ? AND m.user_id != ?", (g["id"], user["id"])).fetchone()
         title = other["display_name"] if other else "Direct message"
         other_id = other["id"] if other else None
+    avatar_url = f"/api/groups/{g['id']}/avatar" if g["kind"] != "dm" and g["avatar_mime"] else None
     return {"id": g["id"], "name": g["name"], "title": title, "kind": g["kind"], "role": role,
             "other_id": other_id, "can_post": can_post(g, role, user), "can_manage": can_manage(g, role, user),
+            "bio": g["bio"] if "bio" in g.keys() else "", "avatar_url": avatar_url,
             "disappearing_seconds": g["disappearing_seconds"] if "disappearing_seconds" in g.keys() else 0}
 
 MESSAGE_SQL = (
@@ -94,7 +96,7 @@ def message_dict(r) -> dict:
     )
     if file_available:
         file = {"id": r["file_id"], "name": r["file_name"], "size": r["file_size"],
-                "image": r["file_mime"] in core.INLINE_IMAGE_TYPES}
+                "mime": r["file_mime"], "image": r["file_mime"] in core.INLINE_IMAGE_TYPES}
     # The server-deleted notice belongs to the media placeholder only. It must
     # never replace or decorate a plain text message. Keep this distinction
     # explicit by requiring both the saved attachment name and MIME type.
@@ -130,7 +132,7 @@ def message_dict(r) -> dict:
             "attachment_deletion_source": deletion_source,
             "attachment_deleted_at": r["attachment_deleted_at"] if deleted_attachment else None,
             "deleted_by_username": attachment_deleted_by_username,
-            "reactions": [], "my_reactions": [], "is_starred": False}
+            "reactions": [], "my_reactions": [], "poll": None, "is_starred": False}
 
 def viewer_message_dict(r, viewer_id: int) -> dict:
     data = message_dict(r)
@@ -139,12 +141,37 @@ def viewer_message_dict(r, viewer_id: int) -> dict:
             data["avatar_url"] = None
         if not core.can_view_user_field(c, r["user_id"], viewer_id, "about_visibility"):
             data["bio"] = ""
-        reactions = c.execute(
-            "SELECT emoji, COUNT(*) AS count, SUM(CASE WHEN user_id=? THEN 1 ELSE 0 END) AS mine "
-            "FROM message_reactions WHERE message_id=? GROUP BY emoji ORDER BY MIN(created_at)",
-            (viewer_id, r["id"])).fetchall()
-        data["reactions"] = [{"emoji": x["emoji"], "count": x["count"], "mine": bool(x["mine"])} for x in reactions]
-        data["my_reactions"] = [x["emoji"] for x in reactions if x["mine"]]
+        # Polls are returned with per-option totals and the current viewer's
+        # selection. Deleted or moderated messages never expose interactive polls.
+        if not data["message_deleted"] and not data["moderation_label"]:
+            poll_row = c.execute(
+                "SELECT id, question, allow_multiple, anonymous_vote FROM polls WHERE message_id=?",
+                (r["id"],),
+            ).fetchone()
+            if poll_row:
+                option_rows = c.execute(
+                    "SELECT po.id, po.label, po.position, "
+                    "COUNT(DISTINCT pv.user_id) AS votes, "
+                    "MAX(CASE WHEN pv.user_id=? THEN 1 ELSE 0 END) AS mine "
+                    "FROM poll_options po LEFT JOIN poll_votes pv ON pv.option_id=po.id AND pv.poll_id=po.poll_id "
+                    "WHERE po.poll_id=? GROUP BY po.id ORDER BY po.position, po.id",
+                    (viewer_id, poll_row["id"]),
+                ).fetchall()
+                total_voters = c.execute(
+                    "SELECT COUNT(DISTINCT user_id) FROM poll_votes WHERE poll_id=?",
+                    (poll_row["id"],),
+                ).fetchone()[0]
+                data["poll"] = {
+                    "id": poll_row["id"],
+                    "question": poll_row["question"],
+                    "allow_multiple": bool(poll_row["allow_multiple"]),
+                    "anonymous_vote": bool(poll_row["anonymous_vote"]),
+                    "total_voters": total_voters,
+                    "options": [{
+                        "id": option["id"], "label": option["label"],
+                        "votes": option["votes"], "mine": bool(option["mine"]),
+                    } for option in option_rows],
+                }
         data["is_starred"] = bool(c.execute(
             "SELECT 1 FROM message_stars WHERE message_id=? AND user_id=?", (r["id"], viewer_id)).fetchone())
     return data
@@ -162,6 +189,16 @@ def store_message(c, gid: int, uid: int, body: str, file_id: str | None = None,
         (gid, uid, body, file_id, created, expires, reply_to_id, forwarded_from_id,
          file_row["name"] if file_row else None, file_row["mime"] if file_row else None))
     row = c.execute(MESSAGE_SQL + "WHERE m.id = ?", (cur.lastrowid,)).fetchone()
+    # A fresh incoming message restores a conversation that the recipient had
+    # locally hidden; archived conversations stay archived and show an unread
+    # badge in the archive instead of unexpectedly returning to the main list.
+    c.execute("UPDATE conversation_user_state SET hidden_at=NULL,updated_at=? WHERE group_id=? AND user_id<>?",
+              (created, gid, uid))
+    c.execute(
+        "INSERT OR IGNORE INTO conversation_user_state(user_id,group_id,last_read_message_id,updated_at) "
+        "SELECT user_id,?, ?, ? FROM members WHERE group_id=?",
+        (gid, int(cur.lastrowid) - 1, created, gid),
+    )
     return message_dict(row)
 
 def _message_for_member(c, message_id: int, user: dict):
@@ -169,6 +206,16 @@ def _message_for_member(c, message_id: int, user: dict):
     if not row or (row["expires_at"] is not None and row["expires_at"] <= core.now()):
         raise core.HTTPException(404, "Message not found")
     group, role = require_member(c, row["group_id"], user)
+    hidden = c.execute("SELECT hidden_at FROM conversation_user_state WHERE user_id=? AND group_id=?",
+                       (user["id"], row["group_id"])).fetchone()
+    if hidden and hidden["hidden_at"] is not None:
+        raise core.HTTPException(404, "Conversation not found")
+    locally_deleted = c.execute(
+        "SELECT 1 FROM message_user_hidden WHERE message_id=? AND user_id=?",
+        (message_id, user["id"]),
+    ).fetchone()
+    if locally_deleted:
+        raise core.HTTPException(404, "Message not found")
     if group["kind"] == "dm" and any(core.is_blocked_between(c, user["id"], peer_id)
                                       for peer_id in member_ids(c, group["id"]) if peer_id != user["id"]):
         raise core.HTTPException(404, "Message not found")

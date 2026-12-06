@@ -29,7 +29,7 @@ async function showRecoveryCodes(codes, close, body, title = "Save your recovery
   });
   const saved = h("button", { class: "btn primary", type: "button", onclick: close }, "I have saved my recovery codes");
   body.replaceChildren(
-    h("p", { class: "recovery-warning" }, "These ten recovery codes are shown only once. Each code can be used one time if you lose access to your authenticator. Save them somewhere secure before closing this window."),
+    h("p", { class: "recovery-warning" }, "These twelve recovery codes are shown only once. Each code can be used one time if you lose access to your authenticator. Save them somewhere secure before closing this window."),
     codeList,
     h("div", { class: "dlg-actions recovery-actions" }, copy, download, saved), error);
 }
@@ -110,7 +110,7 @@ async function manageTwoFactor() {
     }
     body.append(
       h("p", { class: "muted" }, note),
-      h("div", { class: "recovery-count-row" }, h("span", {}, "Unused recovery codes"), remaining),
+      h("div", { class: "recovery-count-row" }, h("span", {}, "Unused recovery codes: "), remaining, h("span", {}, " codes.")),
       h("div", { class: "dlg-actions" }, ...actions));
   });
   dlg.classList.add("totp-dialog");

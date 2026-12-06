@@ -128,7 +128,7 @@ function confirmAdminAccountDeletion(account, refreshAccounts) {
     const requiredText = `DELETE @${account.username}`;
     const warning = h("div", { class: "admin-delete-warning" },
       h("b", {}, `You are about to permanently delete @${account.username}.`),
-      h("p", {}, "This removes the account, profile, active sessions, pending uploads, uploaded files, and messages, reactions, stars and reports created by this account."),
+      h("p", {}, "This removes the account, profile, active sessions, pending uploads, uploaded files, and messages, polls, stars and reports created by this account."),
       h("p", {}, "All direct-message conversations involving this account will be deleted for both participants, including the other participant's messages in those conversations."),
       h("p", {}, "Shared group conversations will remain for their other members. Messages authored by this account will be removed, and media uploaded by this account will be removed even when referenced by another member's message."),
       h("p", { class: "admin-delete-warning-final" }, "This operation cannot be undone."));
@@ -141,8 +141,9 @@ function confirmAdminAccountDeletion(account, refreshAccounts) {
       event.preventDefault(); error.textContent = ""; submit.disabled = true;
       try {
         const result = await apiWithStepUp(`/api/admin/accounts/${account.id}`,
-          { method: "DELETE", json: { confirmation: phrase.value } }, `admin.account.delete:${account.id}`,
-          `Permanently delete @${account.username} and the server data owned by this account.`);
+          { method: "DELETE", json: { confirmation: phrase.value } }, `admin.account.delete.v2:${account.id}`,
+          `Permanently delete @${account.username} and the server data owned by this account. Verification requires your administrator password, a fresh authenticator code and one unused recovery code.`,
+          { requireRecoveryAndCode: true, allowRecovery: false });
         if (!result) { validate(); return; }
         close();
         toast(`@${result.username} was permanently deleted. Removed ${result.files_deleted} files, ${result.messages_deleted} messages and ${result.direct_conversations_deleted} direct conversations.`);
@@ -150,12 +151,44 @@ function confirmAdminAccountDeletion(account, refreshAccounts) {
       } catch (ex) { error.textContent = ex.message; validate(); }
     } }, warning,
       h("label", { class: "field" }, h("span", {}, `Type ${requiredText} to confirm`), phrase),
-      h("p", { class: "muted" }, "You will be asked to verify your administrator password and authenticator code before deletion."),
+      h("p", { class: "muted" }, "Deletion requires your administrator password, a fresh authenticator code and one unused recovery code. The recovery code will be consumed."),
       error,
       h("div", { class: "dlg-actions" },
         h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit));
     body.append(form);
     phrase.focus();
+  });
+}
+
+function openAdminResetPassword(account, onSuccess = null) {
+  dialog(`Change password for @${account.username}`, (body, close) => {
+    const nextPassword = h("input", { type: "password", required: true, minlength: "8", maxlength: "256", autocomplete: "new-password" });
+    const confirmPassword = h("input", { type: "password", required: true, minlength: "8", maxlength: "256", autocomplete: "new-password" });
+    const code = h("input", { type: "text", required: true, inputmode: "numeric", minlength: "6", maxlength: "6", autocomplete: "one-time-code", placeholder: "000000" });
+    const error = h("p", { class: "error", role: "alert", "aria-live": "polite" });
+    const submit = h("button", { class: "btn primary", type: "submit" }, "Change password");
+    const form = h("form", { onsubmit: async (event) => {
+      event.preventDefault(); error.textContent = "";
+      if (nextPassword.value.length < 8) { error.textContent = "The new password must contain at least 8 characters."; nextPassword.focus(); return; }
+      if (nextPassword.value !== confirmPassword.value) { error.textContent = "The new passwords do not match."; confirmPassword.focus(); return; }
+      if (!/^\d{6}$/.test(code.value.trim())) { error.textContent = "Enter a current six-digit administrator authenticator code."; code.focus(); return; }
+      submit.disabled = true;
+      try {
+        const result = await api(`/api/admin/accounts/${account.id}/password`, { method: "POST", json: {
+          new_password: nextPassword.value, code: code.value.trim(),
+        } });
+        close();
+        toast(`Password for @${result.username} was changed. ${result.sessions_revoked} active sessions were signed out.`);
+        if (onSuccess) await onSuccess();
+      } catch (ex) { error.textContent = ex.message; submit.disabled = false; code.select(); }
+    } },
+      h("p", { class: "muted" }, "Set a new password for this account. The user's previous password is not required. Your administrator authenticator code is required, and the user's active sessions will be revoked."),
+      h("label", { class: "field" }, h("span", {}, "New password (8 characters or more)"), nextPassword),
+      h("label", { class: "field" }, h("span", {}, "Confirm new password"), confirmPassword),
+      h("label", { class: "field" }, h("span", {}, "Your administrator authenticator code"), code),
+      error, h("div", { class: "dlg-actions" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit));
+    body.append(form);
+    nextPassword.focus();
   });
 }
 
@@ -214,7 +247,9 @@ function renderAdminManagement(root) {
         const groupText = account.groups?.length ? account.groups.join(" · ") : "No group access";
         const action = account.id === state.user?.id
           ? h("span", { class: "admin-account-current" }, "Current account")
-          : h("button", { class: "btn small danger-btn", type: "button", onclick: () => confirmAdminAccountDeletion(account, refreshAccounts) }, "Delete account");
+          : h("div", { class: "admin-account-actions" },
+            h("button", { class: "btn small danger-btn", type: "button", onclick: () => confirmAdminAccountDeletion(account, refreshAccounts) }, "Delete account"),
+            h("button", { class: "btn small", type: "button", onclick: () => openAdminResetPassword(account, refreshAccounts) }, "Change password"));
         return h("article", { class: "admin-account-card" },
           h("div", { class: "admin-account-top" },
             h("div", { class: "admin-account-identity" },

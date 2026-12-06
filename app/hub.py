@@ -71,28 +71,33 @@ class Hub:
     async def send_to_all(self, payload: dict) -> None:
         await self.send_to_users(list(self.conns), payload)
 
-    async def _disconnect(self, targets: list[WebSocket], reason: str) -> None:
+    async def _disconnect(self, targets: list[WebSocket]) -> None:
         for ws in targets:
             binding = self.socket_sessions.get(ws)
             if binding:
                 await self.remove(binding[0], binding[1], ws)
             try:
-                await ws.close(code=1008, reason=reason)
+                await ws.close(code=1008)
             except Exception:
                 pass
 
     async def kick_session(self, session_id: str) -> None:
-        await self._disconnect(
-            list(self.session_conns.get(session_id, ())),
-            "This session has been signed out",
-        )
+        await self._disconnect(list(self.session_conns.get(session_id, ())))
 
     async def kick_user(self, user_id: int) -> None:
-        await self._disconnect(
-            list(self.conns.get(user_id, ())),
-            "This account session is no longer valid",
-        )
+        await self._disconnect(list(self.conns.get(user_id, ())))
 
     # Backwards-compatible alias for existing administrator account actions.
     async def kick(self, user_id: int) -> None:
         await self.kick_user(user_id)
+    async def close_all(self) -> None:
+        """Close every remaining WebSocket during application shutdown."""
+        targets = list(self.socket_sessions)
+        self.conns.clear()
+        self.session_conns.clear()
+        self.socket_sessions.clear()
+        await asyncio.gather(
+            *(ws.close(code=1001, reason="Server shutting down") for ws in targets),
+            return_exceptions=True,
+        )
+

@@ -1,13 +1,36 @@
 "use strict";
 
 async function boot() {
+  let authenticatedUser;
   try {
-    state.user = await api("/api/me", { quiet401: true });
-    await startApp();
-  } catch {
-    await api("/api/setup-status");
+    authenticatedUser = await api("/api/me", { quiet401: true });
+  } catch (error) {
+    // Only a definitive 401 means the user is signed out. A transient network,
+    // server, or startup error must never redirect a valid session to signup.
+    if (error?.status !== 401) {
+      renderStartupRecovery(error);
+      return;
+    }
+    try { await api("/api/setup-status"); } catch { /* auth screen remains available */ }
     renderAuth();
+    return;
   }
+  state.user = authenticatedUser;
+  try { await startApp(); }
+  catch (error) { renderStartupRecovery(error); }
+}
+
+function renderStartupRecovery(error) {
+  document.title = "XACIONA · Reconnecting";
+  const card = h("section", { class: "auth-card startup-recovery-card" },
+    h("h1", { class: "auth-title" }, "Couldn't load XACIONA"),
+    h("p", { class: "muted" }, error?.message || "Your sign-in session is still active. XACIONA could not finish loading."),
+    h("button", { class: "btn primary", type: "button", onclick: () => boot() }, "Try again"),
+    h("button", { class: "auth-link", type: "button", onclick: async () => {
+      try { await api("/api/logout", { method: "POST" }); } catch { /* session may already be expired */ }
+      await signedOut();
+    } }, "Sign out"));
+  $("#root").replaceChildren(h("main", { class: "auth" }, card));
 }
 
 function renderAuth() {
@@ -91,7 +114,7 @@ function renderAuth() {
           h("p", { class: "join-status-note" }, "You can leave this page open; XACIONA will check for an update automatically."),
           h("button", { class: "btn", type: "button", onclick: () => { stopPendingPoll(); mode = "login"; render(); } }, "Back to Login"));
       }
-      card.replaceChildren(h("h1", { class: "auth-title" }, title), form);
+      card.replaceChildren(h("h1", { class: "auth-title auth-twofactor-title" }, title), form);
       schedulePendingPoll();
       return;
     }
@@ -112,7 +135,7 @@ function renderAuth() {
         code.placeholder = recoveryMode ? "Enter one saved recovery code" : "000000";
         code.value = ""; toggleRecovery.textContent = recoveryMode ? "Use an authenticator code instead" : "Use a recovery code instead";
       });
-      form = h("form", { onsubmit: async (event) => {
+      form = h("form", { class: "auth-twofactor-form", onsubmit: async (event) => {
         event.preventDefault(); err.textContent = ""; submit.disabled = true;
         try {
           const payload = recoveryMode ? { recovery_code: code.value.trim() } : { code: code.value.trim() };
@@ -120,7 +143,7 @@ function renderAuth() {
         } catch (ex) { err.textContent = ex.message; submit.disabled = false; code.select(); }
       } },
         h("p", { class: "muted auth-helper" }, recoveryMode ? "Enter one unused recovery code you saved during authenticator setup." : "Enter the current 6-digit code from your authenticator app. Codes refresh every 30 seconds."),
-        h("label", { class: "field" }, factorLabel, code), toggleRecovery, err, submit,
+        h("label", { class: "field auth-twofactor-field" }, factorLabel, code), toggleRecovery, err, submit,
         h("button", { class: "auth-link auth-back", type: "button", onclick: () => { mode = "login"; render(); } }, "Back to Login"));
     } else if (mode === "login") {
       const username = h("input", { type: "text", autocomplete: "username", required: true, autocapitalize: "off", spellcheck: "false", minlength: "3", maxlength: "32" });
@@ -196,7 +219,7 @@ function renderAuth() {
     }
 
     if (mode === "twofactor") {
-      card.replaceChildren(h("h1", { class: "auth-title" }, title), form);
+      card.replaceChildren(h("h1", { class: "auth-title auth-twofactor-title" }, title), form);
     } else if (mode === "login" || (mode === "signup" && signupStage !== "profile")) {
       card.replaceChildren(
         h("h1", { class: "auth-title" }, title), form,
@@ -221,8 +244,8 @@ async function signedOut() {
   clearAvatarImageCache();
   state.closing = true;
   if (state.ws) { try { state.ws.close(); } catch { /* already closed */ } }
-  Object.assign(state, { user: null, groups: [], activeId: null, users: [], membersOpen: false, view: "chat", settingsData: null, settingsAccordion: null, blockDrawerOpen: false });
-  state.msgs.clear(); state.hasMore.clear(); state.members.clear(); state.unread.clear(); state.online = new Set();
+  Object.assign(state, { user: null, groups: [], activeId: null, users: [], membersOpen: false, view: "chat", workspaceSection: "chats", mediaTab: "media", mediaPages: {}, settingsData: null, settingsAccordion: null, blockDrawerOpen: false });
+  state.msgs.clear(); state.hasMore.clear(); state.members.clear(); state.memberEvents.clear(); state.archivedGroups = []; state.archiveView = false; state.unread.clear(); state.online = new Set();
   document.title = "XACIONA";
   try { await api("/api/setup-status"); } catch { /* show sign-in regardless */ }
   renderAuth();

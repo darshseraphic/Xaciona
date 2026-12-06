@@ -1,5 +1,7 @@
-@import url("/static/style-base.css?v=settings-navigation-chat-availability-1");
-@import url("/static/style-theme.css?v=settings-navigation-chat-availability-1");
-@import url("/static/style-settings.css?v=settings-navigation-chat-availability-1");
-@import url("/static/style-security.css?v=settings-navigation-chat-availability-1");
-@import url("/static/style-panels.css?v=settings-navigation-chat-availability-1");
+/* Legacy stylesheet entry point. index.html links the split stylesheets directly
+   so the browser can fetch them in parallel without an @import discovery waterfall. */
+@import url("/static/style-base.css?v=sidebar-stable-2");
+@import url("/static/style-theme.css?v=sidebar-stable-2");
+@import url("/static/style-settings.css?v=sidebar-stable-2");
+@import url("/static/style-security.css?v=sidebar-stable-2");
+@import url("/static/style-panels.css?v=sidebar-stable-2");

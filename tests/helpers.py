@@ -1,17 +1,114 @@
 """Shared integration-test helpers for XACIONA."""
 from __future__ import annotations
 
-from fastapi.testclient import TestClient as _FastAPITestClient
+from fastapi.testclient import TestClient as _BaseFastAPITestClient
+from weakref import WeakSet
 
 from app.main import app
 
 PW = "correct horse battery"
 
+_TEST_SESSION_CSRF: dict[str, str] = {}
+_ACTIVE_TEST_CLIENTS = WeakSet()
+
+def test_client_snapshot():
+    return set(_ACTIVE_TEST_CLIENTS)
+
+def close_test_clients_since(snapshot) -> None:
+    for client in list(_ACTIVE_TEST_CLIENTS):
+        if client not in snapshot:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
+def _parse_cookie_header(headers: dict) -> dict[str, str]:
+    raw = next((value for key, value in headers.items() if key.lower() == "cookie"), "")
+    parsed: dict[str, str] = {}
+    for item in raw.split(";"):
+        if "=" in item:
+            name, value = item.strip().split("=", 1)
+            parsed[name] = value
+    return parsed
+
+
+class _FastAPITestClient(_BaseFastAPITestClient):
+    """Browser-like client: supplies same-origin and session CSRF headers."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        _ACTIVE_TEST_CLIENTS.add(self)
+
+    def __exit__(self, *args):
+        try:
+            return super().__exit__(*args)
+        finally:
+            _ACTIVE_TEST_CLIENTS.discard(self)
+
+    def close(self):
+        try:
+            return super().close()
+        finally:
+            _ACTIVE_TEST_CLIENTS.discard(self)
+    def _security_headers(self, method: str, url, headers: dict) -> dict:
+        from urllib.parse import urlsplit
+        headers = dict(headers or {})
+        method = method.upper()
+        if method not in {"GET", "HEAD", "OPTIONS"}:
+            headers.setdefault("Origin", "http://testserver")
+        path = urlsplit(str(url)).path
+        if path == "/api/setup" and not any(k.lower() == "x-xaciona-setup-token" for k in headers):
+            import os
+            secret = os.environ.get("XACIONA_SETUP_TOKEN", "")
+            if secret:
+                headers["X-Xaciona-Setup-Token"] = secret
+        if method not in {"GET", "HEAD", "OPTIONS"}:
+            cookies = _parse_cookie_header(headers)
+            session_token = cookies.get("oc_session") or self.cookies.get("oc_session")
+            csrf = cookies.get("oc_csrf") or self.cookies.get("oc_csrf")
+            if session_token and not csrf:
+                csrf = _TEST_SESSION_CSRF.get(session_token)
+                if csrf and any(k.lower() == "cookie" for k in headers):
+                    original = next((v for k, v in headers.items() if k.lower() == "cookie"), "")
+                    headers = {k: v for k, v in headers.items() if k.lower() != "cookie"}
+                    headers["Cookie"] = (original + "; " if original else "") + f"oc_csrf={csrf}"
+            if csrf and not any(k.lower() == "x-xaciona-csrf" for k in headers):
+                headers["X-Xaciona-CSRF"] = csrf
+        return headers
+
+    def _remember_security_cookies(self) -> None:
+        session_token = self.cookies.get("oc_session")
+        csrf = self.cookies.get("oc_csrf")
+        if session_token and csrf:
+            _TEST_SESSION_CSRF[session_token] = csrf
+
+    def request(self, method, url, **kwargs):
+        kwargs["headers"] = self._security_headers(method, url, kwargs.get("headers") or {})
+        response = super().request(method, url, **kwargs)
+        self._remember_security_cookies()
+        return response
+
+    def websocket_connect(self, url, subprotocols=None, **kwargs):
+        headers = dict(kwargs.get("headers") or {})
+        headers.setdefault("Origin", "http://testserver")
+        cookies = _parse_cookie_header(headers)
+        session_token = cookies.get("oc_session") or self.cookies.get("oc_session")
+        csrf = cookies.get("oc_csrf") or self.cookies.get("oc_csrf")
+        if session_token and not csrf:
+            csrf = _TEST_SESSION_CSRF.get(session_token)
+            if csrf:
+                original = next((v for k, v in headers.items() if k.lower() == "cookie"), "")
+                headers = {k: v for k, v in headers.items() if k.lower() != "cookie"}
+                headers["Cookie"] = (original + "; " if original else "") + f"oc_csrf={csrf}"
+        kwargs["headers"] = headers
+        return super().websocket_connect(url, subprotocols=subprotocols, **kwargs)
+
+
 def _layer4_scope(method: str, path: str) -> str | None:
     method, path = method.upper(), path.split("?", 1)[0]
     exact = {
-        ("POST", "/api/me/password"): "account.password.change",
-        ("POST", "/api/me/delete"): "account.delete",
+        ("POST", "/api/me/password"): "account.password.change.v2",
+        ("POST", "/api/me/delete"): "account.delete.v2",
         ("POST", "/api/me/deactivate"): "account.deactivate",
         ("POST", "/api/me/sessions/revoke-others"): "account.sessions.revoke_others",
         ("POST", "/api/me/totp/disable"): "account.totp.disable",
@@ -26,14 +123,14 @@ def _layer4_scope(method: str, path: str) -> str | None:
     import re
     patterns = (
         (r"/api/admin/join-requests/(\d+)/decision", "admin.join_request.decide"),
-        (r"/api/admin/accounts/(\d+)", "admin.account.delete"),
+        (r"/api/admin/accounts/(\d+)", "admin.account.delete.v2"),
         (r"/api/admin/users/(\d+)", "admin.account.update"),
         (r"/api/groups/(\d+)", "admin.group.delete"),
     )
     for pattern, prefix in patterns:
         match = re.fullmatch(pattern, path)
         if match and method in ({"POST"} if prefix == "admin.join_request.decide" else
-                                {"DELETE"} if prefix in {"admin.account.delete", "admin.group.delete"} else {"PATCH"}):
+                                {"DELETE"} if prefix in {"admin.account.delete.v2", "admin.group.delete"} else {"PATCH"}):
             return f"{prefix}:{int(match.group(1))}"
     return None
 
@@ -87,19 +184,41 @@ class TestClient(_FastAPITestClient):
                         # enrolled member, a missing factor must remain missing
                         # in the dedicated verification tests below.
                         explicit_password = body.get("old_password", body.get("password"))
-                        if user.get("is_admin"):
-                            password = explicit_password or PW
-                        else:
-                            password = explicit_password or PW
+                        password = explicit_password or PW
+                        if ((scope in {"account.password.change.v2", "account.delete.v2"}
+                             or scope.startswith("admin.account.delete.v2:"))
+                                and not user.get("totp_enabled") and password == PW):
+                            # Legacy integration scenarios predate mandatory TOTP
+                            # for these personal actions. Enroll their fixture user
+                            # in the test harness, never in production code.
+                            setup = self.post("/api/me/totp/setup", json={"password": PW})
+                            if setup.status_code == 200:
+                                from app.main import _totp_code, now
+                                secret = setup.json()["secret"]
+                                enabled = self.post("/api/me/totp/enable", json={
+                                    "code": _totp_code(secret, now() // 30),
+                                })
+                                if enabled.status_code == 200:
+                                    user["totp_enabled"] = True
+                                    self._xaciona_recovery_codes = enabled.json().get("recovery_codes", [])
+                                    token = self.cookies.get("oc_session") or token
                         verify_payload = {"password": password, "action_scope": scope}
                         if body.get("code"):
                             verify_payload["code"] = body["code"]
                         elif body.get("recovery_code"):
                             verify_payload["recovery_code"] = body["recovery_code"]
                         elif user.get("totp_enabled"):
-                            if not user.get("is_admin") and explicit_password is not None:
-                                # These legacy test calls deliberately assert
-                                # that password-only verification is inadequate.
+                            if scope == "account.delete.v2" or scope.startswith("admin.account.delete.v2:"):
+                                from app.db import db as test_db
+                                from app.main import _generate_recovery_codes
+                                with test_db() as conn:
+                                    test_codes = _generate_recovery_codes(conn, int(user["id"]))
+                                verify_payload["code"] = _test_totp_code(int(user["id"]))
+                                verify_payload["recovery_code"] = test_codes[0]
+                            elif (not user.get("is_admin") and explicit_password is not None
+                                  and scope not in {"account.password.change.v2", "account.delete.v2"} and not scope.startswith("admin.account.delete.v2:")):
+                                # Legacy account-operation checks can still
+                                # assert that password-only input is inadequate.
                                 verify_payload["code"] = None
                             else:
                                 verify_payload["code"] = _test_totp_code(int(user["id"]))

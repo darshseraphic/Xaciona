@@ -39,7 +39,7 @@ def test_legacy_global_admin_is_restricted_until_totp_enrollment(admin):
     enabled = client.post("/api/me/totp/enable", json={"code": _totp_code(secret, now() // 30)})
     assert enabled.status_code == 200, enabled.text
     assert enabled.headers.get("cache-control") == "no-store"
-    assert len(enabled.json()["recovery_codes"]) == 10
+    assert len(enabled.json()["recovery_codes"]) == 12
     assert client.get("/api/groups").status_code == 200
 
 
@@ -117,7 +117,7 @@ def test_member_recovery_code_login_is_single_use(admin):
     with db() as conn:
         rows = conn.execute("SELECT code_hash FROM totp_recovery_codes WHERE user_id=(SELECT id FROM users WHERE username='recovery_once_l4')").fetchall()
         stored_hashes = {row["code_hash"] for row in rows}
-        assert len(rows) == 10 and all(len(value) == 64 for value in stored_hashes)
+        assert len(rows) == 12 and all(len(value) == 64 for value in stored_hashes)
         assert _recovery_code_hash(recovery) in stored_hashes
         assert recovery.replace("-", "").upper() not in stored_hashes
     rejected_regeneration = member.post("/api/me/security/verify", json={
@@ -155,7 +155,7 @@ def test_offline_admin_2fa_recovery_is_audited_and_keeps_admin_role(admin):
         conn.execute("INSERT INTO login_challenges (token_hash,user_id,created_at,expires_at,attempts) VALUES (?,?,?,?,0)",
                      ("offline-recovery-test-challenge", uid, 1, 9999999999))
         conn.execute("INSERT INTO security_verification_grants (token_hash,user_id,session_id,action_scope,issued_at,expires_at,consumed_at) VALUES (?,?,?,?,?,?,NULL)",
-                     ("offline-recovery-test-grant", uid, "offline-session", "account.delete", 1, 9999999999))
+                     ("offline-recovery-test-grant", uid, "offline-session", "account.delete.v2", 1, 9999999999))
 
     with pytest.raises(ValueError):
         reset_admin_2fa("offline_recovery_l4", "wrong phrase")
@@ -255,3 +255,12 @@ def test_unused_recovery_code_can_authorize_eligible_step_up_once(admin):
     assert replay.status_code == 403
 
 
+
+
+def test_totp_verification_accepts_uninitialized_replay_counter():
+    from app.security_factors import _verify_totp, _totp_code
+
+    secret = "JBSWY3DPEHPK3PXP"
+    timestamp = 1_800_000_000
+    code = _totp_code(secret, timestamp // 30)
+    assert _verify_totp(secret, code, timestamp=timestamp, last_counter=None) == timestamp // 30

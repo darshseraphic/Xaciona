@@ -2,6 +2,7 @@
                        python run.py --https    (self-signed certificate, port 8484)
 """
 import argparse
+import os
 import getpass
 import re
 import sqlite3
@@ -113,6 +114,10 @@ def main() -> None:
             gid = conn.execute("INSERT INTO groups (name, kind, created_by, created_at) VALUES ('General','chat',?,?)",
                                (uid, int(time.time()))).lastrowid
             conn.execute("INSERT INTO members VALUES (?,?,?)", (gid, uid, "admin"))
+            conn.execute(
+                "UPDATE security_state SET value='1',updated_at=? WHERE key='bootstrap_completed'",
+                (int(time.time()),),
+            )
         print("Administrator account created. You can now sign in to XACIONA.\n", flush=True)
 
     # Validate the persistent rate-limit key before starting Uvicorn. This makes
@@ -143,6 +148,19 @@ def main() -> None:
     scheme = "https" if https else "http"
     port = args.port or (8484 if https else 8000)
 
+    # Make the launcher's advertised LAN address an approved Host before
+    # Uvicorn imports app.main and constructs the ASGI middleware stack.
+    configured_hosts = os.environ.get("XACIONA_ALLOWED_HOSTS", "localhost,127.0.0.1,::1,xaciona.local")
+    host_items = [item.strip() for item in configured_hosts.split(",") if item.strip()]
+    if args.host != "127.0.0.1":
+        try:
+            detected_lan_ip = lan_ip()
+            if detected_lan_ip and detected_lan_ip not in host_items:
+                host_items.append(detected_lan_ip)
+        except Exception:
+            pass
+    os.environ["XACIONA_ALLOWED_HOSTS"] = ",".join(host_items)
+
     print("\nXACIONA is starting.", flush=True)
     print(f"  On this computer:  {scheme}://localhost:{port}")
     if args.host != "127.0.0.1":
@@ -157,7 +175,9 @@ def main() -> None:
     print("\n  XACIONA is running. Leave this window open. Close it or press Ctrl+C to stop.\n", flush=True)
     mdns = {} if args.no_mdns or args.host == "127.0.0.1" else start_mdns(port, scheme)
     try:
-        uvicorn.run("app.main:app", host=args.host, port=port, ssl_certfile=cert, ssl_keyfile=key, log_level="info")
+        trusted_proxy_peers = os.environ.get("XACIONA_TRUSTED_PROXY_CIDRS", "").strip() or "127.0.0.1,::1"
+        uvicorn.run("app.main:app", host=args.host, port=port, ssl_certfile=cert, ssl_keyfile=key,
+                    proxy_headers=True, forwarded_allow_ips=trusted_proxy_peers, log_level="info")
     finally:
         if mdns.get("zc"):
             mdns["zc"].close()

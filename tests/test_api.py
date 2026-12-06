@@ -258,7 +258,7 @@ def test_live_chat_permissions(admin):
 def test_resumable_upload_and_download(admin):
     general = admin.get("/api/groups").json()[0]["id"]
     payload = os.urandom(300_000)
-    up = admin.post("/api/uploads", json={"group_id": general, "name": "../../report.bin", "size": len(payload)}).json()
+    up = admin.post("/api/uploads", json={"group_id": general, "name": "../../report.txt", "size": len(payload)}).json()
     r = admin.put(f"/api/uploads/{up['id']}?offset=0", content=payload[:100_000])
     assert r.json()["received"] == 100_000
     # wrong offset -> server tells the client where to resume
@@ -268,7 +268,7 @@ def test_resumable_upload_and_download(admin):
     assert admin.post(f"/api/uploads/{up['id']}/complete").status_code == 409   # not finished
     admin.put(f"/api/uploads/{up['id']}?offset=100000", content=payload[100_000:])
     msg = admin.post(f"/api/uploads/{up['id']}/complete").json()
-    assert msg["file"]["name"] == "report.bin"                                  # path stripped
+    assert msg["file"]["name"] == "report.txt"                                  # path stripped
 
     d = admin.get(f"/api/files/{msg['file']['id']}")
     assert d.content == payload and "attachment" in d.headers["content-disposition"]
@@ -640,7 +640,7 @@ def test_account_delete_and_timed_deactivation(admin):
     assert custom.json()["deactivated_until"] == custom_until
 
 
-def test_message_reactions_stars_pins_forward_and_admin_reports(admin):
+def test_message_stars_pins_forward_and_admin_reports(admin):
     assert admin.post("/api/admin/users", json={"username": "featureuser", "password": PW}).status_code == 200
     member, login_response = login("featureuser")
     assert login_response.status_code == 200
@@ -656,7 +656,6 @@ def test_message_reactions_stars_pins_forward_and_admin_reports(admin):
     message_id = msg["id"]
     assert reply["reply_to_id"] == message_id
 
-    assert member.post(f"/api/messages/{message_id}/reactions", json={"emoji": "👍"}).status_code == 200
     member.post(f"/api/messages/{message_id}/star", json={})
     starred = member.get("/api/me/starred").json()["messages"]
     assert any(x["id"] == message_id and x["is_starred"] for x in starred)
@@ -664,7 +663,7 @@ def test_message_reactions_stars_pins_forward_and_admin_reports(admin):
     assert admin.post(f"/api/messages/{message_id}/pin", json={}).status_code == 200
     history = member.get(f"/api/groups/{general['id']}/messages").json()["messages"]
     found = next(x for x in history if x["id"] == message_id)
-    assert found["pinned_at"] and found["reactions"][0]["emoji"] == "👍"
+    assert found["pinned_at"] and found["reactions"] == []
 
     # A moderator's report replaces the content immediately with the specified attribution.
     # Admin report is tested against a non-admin sender to ensure the immediate path.
@@ -989,7 +988,7 @@ def test_admin_server_dashboard_and_storage_quota(admin):
         snapshot = admin.get("/api/admin/server/dashboard").json()["storage"]
         assert snapshot["warning_active"] is True
         assert snapshot["reserve_used_bytes"] >= 10 * 1024**2
-        rejected = admin.post("/api/uploads", json={"group_id": general_id, "name": "too-large.bin", "size": 1024**3})
+        rejected = admin.post("/api/uploads", json={"group_id": general_id, "name": "too-large.pdf", "size": 1024**3})
         assert rejected.status_code == 507
     finally:
         with db() as conn:

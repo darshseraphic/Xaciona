@@ -88,7 +88,7 @@ def test_live_chat_permissions(admin):
 def test_resumable_upload_and_download(admin):
     general = admin.get("/api/groups").json()[0]["id"]
     payload = os.urandom(300_000)
-    up = admin.post("/api/uploads", json={"group_id": general, "name": "../../report.bin", "size": len(payload)}).json()
+    up = admin.post("/api/uploads", json={"group_id": general, "name": "../../report.txt", "size": len(payload)}).json()
     r = admin.put(f"/api/uploads/{up['id']}?offset=0", content=payload[:100_000])
     assert r.json()["received"] == 100_000
     # wrong offset -> server tells the client where to resume
@@ -98,7 +98,7 @@ def test_resumable_upload_and_download(admin):
     assert admin.post(f"/api/uploads/{up['id']}/complete").status_code == 409   # not finished
     admin.put(f"/api/uploads/{up['id']}?offset=100000", content=payload[100_000:])
     msg = admin.post(f"/api/uploads/{up['id']}/complete").json()
-    assert msg["file"]["name"] == "report.bin"                                  # path stripped
+    assert msg["file"]["name"] == "report.txt"                                  # path stripped
 
     d = admin.get(f"/api/files/{msg['file']['id']}")
     assert d.content == payload and "attachment" in d.headers["content-disposition"]

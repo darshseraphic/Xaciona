@@ -213,9 +213,6 @@ function requestStepUp(actionScope, description = "Confirm this sensitive action
         h("p", { class: "muted step-up-description" }, description),
         h("label", { class: "field" }, h("span", {}, "Current password"), password),
         factor && h("label", { class: "field" }, h("span", {}, "Authenticator or recovery code"), factor),
-        factor && h("p", { class: "muted step-up-note" }, allowRecovery
-          ? "Authenticator codes can only be used once. A saved recovery code is an alternative and is also single-use."
-          : "A current, unused authenticator code is required for this recovery-code operation."),
         error, h("div", { class: "dlg-actions" },
           h("button", { class: "btn", type: "button", onclick: close }, "Cancel"), submit));
       body.append(form);
@@ -650,13 +647,41 @@ async function cropProfilePicture(file) {
 
 /* ---------------------------------------------------------------- sign in */
 async function boot() {
+  let authenticatedUser;
   try {
-    state.user = await api("/api/me", { quiet401: true });
-    await startApp();
-  } catch {
-    await api("/api/setup-status");
+    authenticatedUser = await api("/api/me", { quiet401: true });
+  } catch (error) {
+    // Only a definitive unauthenticated response should send the user to login.
+    // Network errors and transient server failures must not destroy the visible
+    // signed-in state by rendering the signup/login screen.
+    if (error?.status !== 401) {
+      renderStartupRecovery(error);
+      return;
+    }
+    try { await api("/api/setup-status"); } catch { /* auth screen remains available */ }
     renderAuth();
+    return;
   }
+  state.user = authenticatedUser;
+  try {
+    await startApp();
+  } catch (error) {
+    renderStartupRecovery(error);
+  }
+}
+
+function renderStartupRecovery(error) {
+  document.title = "XACIONA · Reconnecting";
+  const message = error?.message || "XACIONA could not finish loading. Your sign-in session has been preserved.";
+  const card = h("section", { class: "auth-card startup-recovery-card" },
+    h("h1", { class: "auth-title" }, "Couldn't load XACIONA"),
+    h("p", { class: "muted" }, message),
+    h("button", { class: "btn primary", type: "button", onclick: () => boot() }, "Try again"),
+    h("button", { class: "auth-link", type: "button", onclick: async () => {
+      try { await api("/api/logout", { method: "POST" }); } catch { /* session may already be expired */ }
+      await signedOut();
+    } }, "Sign out"));
+  $("#root").replaceChildren(h("main", { class: "auth" }, card));
 }
 
 function renderAuth() {
@@ -1263,7 +1288,7 @@ function confirmAdminAccountDeletion(account, refreshAccounts) {
     const requiredText = `DELETE @${account.username}`;
     const warning = h("div", { class: "admin-delete-warning" },
       h("b", {}, `You are about to permanently delete @${account.username}.`),
-      h("p", {}, "This removes the account, profile, active sessions, pending uploads, uploaded files, and messages, reactions, stars and reports created by this account."),
+      h("p", {}, "This removes the account, profile, active sessions, pending uploads, uploaded files, and messages, polls, stars and reports created by this account."),
       h("p", {}, "All direct-message conversations involving this account will be deleted for both participants, including the other participant's messages in those conversations."),
       h("p", {}, "Shared group conversations will remain for their other members. Messages authored by this account will be removed, and media uploaded by this account will be removed even when referenced by another member's message."),
       h("p", { class: "admin-delete-warning-final" }, "This operation cannot be undone."));
@@ -2044,7 +2069,12 @@ function renderConvo() {
   const g = activeGroup();
   const convo = $("#convo");
   if (!g) {
-    convo.replaceChildren(h("div", { class: "empty" }, "Pick a conversation on the left, or start a new chat."));
+    const empty = h("div", { class: "empty empty-conversation-state" },
+      h("div", { class: "empty-conversation-icon" }, icon("messages")),
+      h("h2", {}, "Your conversations belong here"),
+      h("p", {}, "Pick a conversation on the left, or start a new chat."),
+      h("button", { class: "btn primary empty-start-chat", type: "button", onclick: openNewChat }, icon("edit"), "Send a message"));
+    convo.replaceChildren(empty);
     return;
   }
   const isNotice = g.kind === "announcement";
@@ -2311,8 +2341,6 @@ function messageRows(m, prev, notice) {
       content.push(deletedAttachmentNote(m));
     }
     if (attachment) content.push(attachment);
-    const reactions = renderMessageReactions(m);
-    if (reactions) content.push(reactions);
   }
 
   if (notice) {
@@ -2331,21 +2359,6 @@ function messageRows(m, prev, notice) {
         ...content)));
   }
   return rows;
-}
-
-function renderMessageReactions(m) {
-  if (!m.reactions?.length) return null;
-  return h("div", { class: "message-reactions" }, ...m.reactions.map((r) => h("button", {
-    class: "reaction-pill" + (r.mine ? " mine-reaction" : ""), type: "button", title: `${r.count} reaction(s)`,
-    onclick: async () => { try {
-      if (r.mine) await api(`/api/messages/${m.id}/reactions?emoji=${encodeURIComponent(r.emoji)}`, { method: "DELETE" });
-      else {
-        await api(`/api/messages/${m.id}/reactions`, { method: "POST", json: { emoji: r.emoji } });
-        rememberEmoji(r.emoji);
-      }
-      await refreshMessageData(m.group_id);
-    } catch (e) { toast(e.message); } },
-  }, `${r.emoji} ${r.count}`)));
 }
 
 function openImageGallery(messages, startIndex = 0) {
@@ -2462,59 +2475,6 @@ function setReplyTarget(m) {
   $(".composer textarea")?.focus();
 }
 
-const EMOJI_DATA = window.XACIONA_EMOJI_DATA || ["👍","❤️","😂","😮","🙏"].map((emoji) => ({ emoji, name: emoji }));
-
-const RECENT_EMOJI_KEY = "xaciona-recent-emojis";
-function recentEmojis() {
-  try {
-    const stored = JSON.parse(localStorage.getItem(RECENT_EMOJI_KEY) || "[]");
-    return [...new Set([...stored, "👍","❤️","😂","😮","🙏"])].slice(0, 5);
-  } catch { return ["👍","❤️","😂","😮","🙏"]; }
-}
-function rememberEmoji(emoji) {
-  const next = [emoji, ...recentEmojis().filter((x) => x !== emoji)].slice(0, 5);
-  try { localStorage.setItem(RECENT_EMOJI_KEY, JSON.stringify(next)); } catch { /* storage can be disabled */ }
-}
-
-async function reactToMessage(m, emoji) {
-  try {
-    await api(`/api/messages/${m.id}/reactions`, { method: "POST", json: { emoji } });
-    rememberEmoji(emoji);
-    await refreshMessageData(m.group_id);
-  } catch (error) { toast(error.message); }
-}
-
-function dismissMessageMenu() {
-  if (state.contextMenuDismissListener) {
-    document.removeEventListener("pointerdown", state.contextMenuDismissListener);
-    state.contextMenuDismissListener = null;
-  }
-  state.contextMenu?.remove();
-  state.contextMenu = null;
-}
-
-function showEmojiPicker(m) {
-  dismissMessageMenu();
-  dialog("Choose a reaction", (body, close, dlg) => {
-    const search = h("input", { type: "search", class: "emoji-search", placeholder: "Search emojis", "aria-label": "Search emojis" });
-    const grid = h("div", { class: "emoji-picker-grid" });
-    const draw = () => {
-      const query = search.value.trim().toLocaleLowerCase();
-      const matching = query ? EMOJI_DATA.filter((item) => item.name.includes(query) || item.emoji.includes(query)) : EMOJI_DATA;
-      grid.replaceChildren(...matching.map((item) => h("button", {
-        type: "button", class: "emoji-choice", title: item.name, "aria-label": item.name,
-        onclick: async () => { close(); await reactToMessage(m, item.emoji); },
-      }, item.emoji)));
-      if (!matching.length) grid.replaceChildren(h("p", { class: "muted emoji-no-results" }, "No matching emojis."));
-    };
-    search.addEventListener("input", draw);
-    body.append(search, grid);
-    draw();
-    dlg.classList.add("emoji-picker-dialog");
-    search.focus();
-  });
-}
-
 function groupedImagesFor(m) {
   const items = (state.msgs.get(m.group_id) || []).slice().sort((a, b) => a.id - b.id);
   const index = items.findIndex((x) => x.id === m.id);
@@ -2625,13 +2585,6 @@ function showMessageMenu(m, x, y) {
   dismissMessageMenu();
   const unavailable = Boolean(m.message_deleted || m.moderation_label);
   const menu = h("div", { class: "msg-context-menu", role: "menu", "aria-label": "Message actions" });
-
-  if (!unavailable) {
-    const quick = h("div", { class: "quick-reactions" }, ...recentEmojis().map((emoji) => h("button", {
-      type: "button", class: "quick-emoji", title: `React ${emoji}`, onclick: async () => { dismissMessageMenu(); await reactToMessage(m, emoji); },
-    }, emoji)), h("button", { type: "button", class: "quick-emoji more-emoji", title: "More emojis", onclick: () => showEmojiPicker(m) }, "+"));
-    menu.append(quick);
-  }
 
   const action = (label, handler, extraClass = "") => menu.append(h("button", {
     type: "button", class: `msg-menu-action${extraClass ? ` ${extraClass}` : ""}`, role: "menuitem", onclick: handler,
