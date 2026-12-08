@@ -150,6 +150,9 @@ def test_legacy_attachment_attribution_migrates_and_survives_username_change(adm
             "UPDATE messages SET attachment_deleted_by_user_id=NULL, "
             "attachment_deleted_by_username=NULL, attachment_deleted_at=NULL, "
             "attachment_deletion_source=NULL WHERE id=?", (message["id"],))
+        # A pre-ledger installation has no migration history; dropping only
+        # this metadata table accurately models that legacy database state.
+        c.execute("DROP TABLE IF EXISTS xaciona_schema_migrations")
     init_db()
     with db() as c:
         c.execute("UPDATE users SET username='boss_renamed' WHERE username='boss'")

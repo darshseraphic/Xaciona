@@ -4,7 +4,7 @@ import tempfile
 
 import pytest
 
-os.environ["OFFICECHAT_DATA"] = tempfile.mkdtemp(prefix="xaciona-test-")
+os.environ["XACIONACHAT_DATA"] = tempfile.mkdtemp(prefix="xaciona-test-")
 
 from fastapi.testclient import TestClient as _FastAPITestClient  # noqa: E402
 

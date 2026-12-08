@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..database.errors import is_database_integrity_error
+
 from fastapi import APIRouter
 from .. import main as core
 
@@ -37,8 +39,13 @@ async def admin_decide_join_request(request_id: int, body: JoinDecisionIn, reque
                     "VALUES (?,?,?,?,?,?,0,1,?)",
                     (row["username"], row["display_name"], row["bio"], row["avatar_mime"], row["avatar_blob"],
                      row["password_hash"], core.now()))
-            except core.sqlite3.IntegrityError:
-                raise core.HTTPException(409, "That username was registered by another route before this request was approved")
+            except Exception as exc:
+                if not is_database_integrity_error(exc):
+                    raise
+                raise core.HTTPException(
+                    409,
+                    "That username was registered by another route before this request was approved",
+                ) from exc
             new_uid = int(cur.lastrowid)
             c.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (new_uid,))
             general = c.execute("SELECT id FROM groups WHERE name='General' AND kind='chat'").fetchone()

@@ -552,11 +552,13 @@ Use full-disk encryption such as BitLocker, FileVault, or LUKS on the server com
 
 ## Configuration and persistent data
 
-Configuration is read from environment variables in `app/config.py`.
+Database configuration is resolved centrally in `app/database/config.py`; other application settings remain in `app/config.py`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `XACIONA_DATA` | `./data` | Root directory for the SQLite database, uploaded files, temporary uploads, certificates, TOTP key, and rate-limit key. The legacy `OFFICECHAT_DATA` variable is accepted when `XACIONA_DATA` is not set. |
+| `XACIONACHAT_DATA` | `./data` | Preferred root directory for the SQLite database, uploaded files, temporary uploads, certificates, TOTP key, and rate-limit key. Existing `XACIONA_DATA` settings remain supported. `OFFICECHAT_DATA` is retained temporarily as a deprecated fallback for older installations. |
+| `XACIONA_DB_BACKEND` | `sqlite` | Database backend selector. PG-1.2 supports only `sqlite`; selecting PostgreSQL fails explicitly until its backend is implemented in a later migration phase. |
+| `XACIONA_DB_TIMEOUT` | `15` | SQLite connection lock-wait timeout in seconds (0–300). |
 | `XACIONA_TRUSTED_PROXY_CIDRS` | Empty | Comma-separated proxy IPs/CIDRs allowed to supply the client address through forwarded headers. Leave empty for direct deployments. Configure only narrowly scoped proxies you control. |
 | `XACIONA_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1,xaciona.local` | Comma-separated Host header allowlist, without schemes or ports. The standard `run.py` launcher adds its detected LAN IP before importing the app. Direct ASGI/container deployments must list their custom hostname(s); restart after changes. A global `*` is rejected. |
 | `XACIONA_SETUP_TOKEN` | Unset | Optional high-entropy first-run API bootstrap secret. Must contain at least 32 bytes. Leave unset for normal terminal-first setup; browser/API bootstrap is disabled without it. Generate a value with `python -c "import secrets; print(secrets.token_urlsafe(48))"` and keep it out of source control and browser code. |
@@ -582,14 +584,14 @@ Example custom data directory:
 Windows PowerShell:
 
 ```powershell
-$env:XACIONA_DATA = "D:\XACIONA-data"
+$env:XACIONACHAT_DATA = "D:\XACIONA-data"
 .\start.bat
 ```
 
 Linux or macOS:
 
 ```sh
-XACIONA_DATA=/srv/xaciona-data ./start.sh
+XACIONACHAT_DATA=/srv/xaciona-data ./start.sh
 ```
 
 Before performing an update, stop the server and make a backup of the entire data directory. Preserve `officechat.db`, `files/`, `uploads_tmp/`, `totp.key`, `rate_limit.key`, `audit.key`, and any TLS certificate/key files. The database and each integrity key must be restored from the same backup generation. For a consistent backup, do not copy a live SQLite database and its related files while the server is actively writing to them. See [GUIDE.md](GUIDE.md) for the administrator backup and recovery checklist.

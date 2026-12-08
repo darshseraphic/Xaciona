@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-import sqlite3
 from typing import Any
+
+from .database.contracts import DatabaseConnection
 
 UPDATE_COLUMNS = {
     "users": frozenset({
@@ -21,7 +22,7 @@ WHERE_COLUMNS = {
 
 
 def update_allowlisted_row(
-    connection: sqlite3.Connection,
+    connection: DatabaseConnection,
     table: str,
     values: Mapping[str, Any],
     *,

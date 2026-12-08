@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .database.errors import is_database_integrity_error
+
 from . import main as core
 
 def check_username(name: str) -> str:
@@ -21,8 +23,10 @@ def create_user(c, username, password, display_name, is_admin=False) -> int:
             "INSERT INTO users (username, display_name, password_hash, is_admin, created_at) VALUES (?,?,?,?,?)",
             (username, (display_name or username).strip()[:60] or username,
              core.hash_password(password), int(is_admin), core.now()))
-    except core.sqlite3.IntegrityError:
-        raise core.HTTPException(409, "That username is already taken")
+    except Exception as exc:
+        if not is_database_integrity_error(exc):
+            raise
+        raise core.HTTPException(409, "That username is already taken") from exc
     uid = cur.lastrowid
     c.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (uid,))
     general = c.execute("SELECT id FROM groups WHERE name = 'General' AND kind = 'chat'").fetchone()

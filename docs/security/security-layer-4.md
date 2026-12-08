@@ -105,7 +105,7 @@ There is intentionally no remote unauthenticated 2FA-reset endpoint. If an admin
 
 1. Stop the XACIONA server.
 2. Make a protected backup of `data/officechat.db`, `data/totp.key`, and `data/rate_limit.key`.
-3. Open a local terminal in the project root using the same Python environment and `XACIONA_DATA` setting as the server.
+3. Open a local terminal in the project root using the same Python environment and `XACIONACHAT_DATA` setting as the server.
 4. Run:
 
    ```sh

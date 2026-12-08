@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .database.contracts import DatabaseConnection
 from . import main as core
 from .request_security import csrf_token_hash, new_csrf_token, set_csrf_cookie
 from .audit import write_event as _write_audit_event
@@ -11,7 +12,7 @@ def _user_totp_ready(user) -> bool:
     except AttributeError:
         return bool(user and user["totp_enabled"] and user["totp_secret_enc"])
 
-def _start_session(c: core.sqlite3.Connection, user_id: int, request: core.Request, response: core.Response) -> str:
+def _start_session(c: DatabaseConnection, user_id: int, request: core.Request, response: core.Response) -> str:
     token = core.new_token()
     csrf_token = new_csrf_token()
     timestamp = core.now()
@@ -34,14 +35,11 @@ def _totp_fernet() -> core.Fernet:
     if not path.exists():
         # Never silently rotate the key when existing authenticator seeds depend on it.
         if core.DB_PATH.exists():
-            probe = core.sqlite3.connect(core.DB_PATH)
-            try:
-                columns = {r[1] for r in probe.execute("PRAGMA table_info(users)").fetchall()}
+            with core.db() as probe:
+                columns = core.get_database_backend().table_columns(probe, "users")
                 if "totp_secret_enc" in columns and probe.execute(
                         "SELECT 1 FROM users WHERE totp_enabled=1 AND totp_secret_enc IS NOT NULL LIMIT 1").fetchone():
                     raise RuntimeError("The XACIONA TOTP key is missing. Restore data/totp.key from your server backup; do not generate a replacement key.")
-            finally:
-                probe.close()
         core.DATA_DIR.mkdir(parents=True, exist_ok=True)
         key = core.Fernet.generate_key()
         try:
@@ -81,7 +79,7 @@ def _verify_totp(secret: str, code: str, timestamp: int | None = None, last_coun
             return counter
     return None
 
-def _audit_security_event(c: core.sqlite3.Connection, request: core.Request | None, *,
+def _audit_security_event(c: DatabaseConnection, request: core.Request | None, *,
                           event_type: str, result: str, actor_user_id: int | None = None,
                           target_user_id: int | None = None, action_scope: str = "",
                           metadata: dict | None = None, severity: str | None = None) -> None:
@@ -105,7 +103,7 @@ def _recovery_code_hash(code: str) -> str:
     normalized = _normalize_recovery_code(code)
     return core.hashlib.sha256(normalized.encode("ascii", "ignore")).hexdigest()
 
-def _generate_recovery_codes(c: core.sqlite3.Connection, user_id: int, count: int = 12) -> list[str]:
+def _generate_recovery_codes(c: DatabaseConnection, user_id: int, count: int = 12) -> list[str]:
     codes = [core.secrets.token_hex(16).upper() for _ in range(count)]
     timestamp = core.now()
     c.execute("DELETE FROM totp_recovery_codes WHERE user_id=?", (user_id,))
@@ -115,7 +113,7 @@ def _generate_recovery_codes(c: core.sqlite3.Connection, user_id: int, count: in
     )
     return ["-".join(code[i:i + 8] for i in range(0, len(code), 8)) for code in codes]
 
-def _consume_recovery_code(c: core.sqlite3.Connection, user_id: int, code: str | None) -> bool:
+def _consume_recovery_code(c: DatabaseConnection, user_id: int, code: str | None) -> bool:
     normalized = _normalize_recovery_code(code)
     if len(normalized) != 32 or not core.re.fullmatch(r"[A-F0-9]{32}", normalized):
         return False
@@ -200,7 +198,7 @@ def _scope_target_id(scope: str) -> int | None:
     match = core.re.search(r":([1-9][0-9]*)$", scope)
     return int(match.group(1)) if match else None
 
-def _rotate_current_session(c: core.sqlite3.Connection, context: dict, request: core.Request, response: core.Response) -> tuple[list[str], str]:
+def _rotate_current_session(c: DatabaseConnection, context: dict, request: core.Request, response: core.Response) -> tuple[list[str], str]:
     """Rotate the current token and revoke all other sessions atomically."""
     user_id = int(context["user"]["id"])
     session = context["session"]

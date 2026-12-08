@@ -5,7 +5,7 @@ import os
 import tempfile
 import pytest
 
-os.environ["OFFICECHAT_DATA"] = tempfile.mkdtemp(prefix="xaciona-test-")
+os.environ["XACIONACHAT_DATA"] = tempfile.mkdtemp(prefix="xaciona-test-")
 os.environ["XACIONA_ALLOWED_HOSTS"] = "localhost,127.0.0.1,::1,xaciona.local,testserver"
 os.environ["XACIONA_SETUP_TOKEN"] = "test-only-xaciona-bootstrap-secret-32-bytes-minimum"
 os.environ["XACIONA_SETUP_ALLOW_REMOTE"] = "true"

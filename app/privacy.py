@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .database.contracts import DatabaseConnection, DatabaseRow
 from . import main as core
 
 def public_user(u) -> dict:
@@ -19,11 +20,11 @@ PRIVACY_FIELDS = {
     "activity_visibility": "activity_visibility",
 }
 
-def ensure_user_settings(c: core.sqlite3.Connection, user_id: int) -> core.sqlite3.Row:
+def ensure_user_settings(c: DatabaseConnection, user_id: int) -> DatabaseRow:
     c.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (user_id,))
     return c.execute("SELECT * FROM user_settings WHERE user_id = ?", (user_id,)).fetchone()
 
-def is_contact(c: core.sqlite3.Connection, owner_id: int, viewer_id: int) -> bool:
+def is_contact(c: DatabaseConnection, owner_id: int, viewer_id: int) -> bool:
     if owner_id == viewer_id:
         return True
     return bool(c.execute(
@@ -31,7 +32,7 @@ def is_contact(c: core.sqlite3.Connection, owner_id: int, viewer_id: int) -> boo
         "WHERE g.kind='dm' AND a.user_id=? AND b.user_id=? LIMIT 1",
         (owner_id, viewer_id)).fetchone())
 
-def can_view_user_field(c: core.sqlite3.Connection, owner_id: int, viewer_id: int, field: str) -> bool:
+def can_view_user_field(c: DatabaseConnection, owner_id: int, viewer_id: int, field: str) -> bool:
     if owner_id == viewer_id:
         return True
     if is_blocked_between(c, owner_id, viewer_id):
@@ -53,7 +54,7 @@ def can_view_user_field(c: core.sqlite3.Connection, owner_id: int, viewer_id: in
             (owner_id, field, viewer_id)).fetchone())
     return False
 
-def public_user_for(c: core.sqlite3.Connection, row, viewer_id: int) -> dict:
+def public_user_for(c: DatabaseConnection, row, viewer_id: int) -> dict:
     data = public_user(row)
     if not can_view_user_field(c, row["id"], viewer_id, "avatar_visibility"):
         data["avatar_url"] = None
@@ -77,7 +78,7 @@ def visible_online_ids(viewer_id: int, online_ids: list[int]) -> list[int]:
                 visible.append(target_id)
         return visible
 
-def is_blocked_between(c: core.sqlite3.Connection, user_a: int, user_b: int) -> bool:
+def is_blocked_between(c: DatabaseConnection, user_a: int, user_b: int) -> bool:
     return bool(c.execute(
         "SELECT 1 FROM blocked_users WHERE (blocker_id=? AND blocked_id=?) OR (blocker_id=? AND blocked_id=?) LIMIT 1",
         (user_a, user_b, user_b, user_a)).fetchone())

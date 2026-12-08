@@ -17,7 +17,6 @@ import mimetypes
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import threading
 import time
@@ -47,7 +46,10 @@ from .config import (
     MAX_ACTIVE_UPLOADS_PER_USER, MAX_ACTIVE_UPLOADS_SERVER, MAX_CONCURRENT_CHUNK_REQUESTS,
     MIN_FREE_DISK_BYTES, UPLOAD_CHUNK_BYTES, UPLOAD_STALE_SECONDS, TRUSTED_PROXY_CIDRS,
 )
-from .db import db, init_db
+from .db import (
+    db, init_db, initialize_database, get_database_backend,
+    database_health_check, close_database_backend,
+)
 from .audit import initialize_audit_key, initialize_audit_chain, archive_expired_events, verify_chain
 from .sql import update_allowlisted_row
 from .hub import Hub

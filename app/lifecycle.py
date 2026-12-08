@@ -31,33 +31,53 @@ async def _upload_cleanup_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    core.logger.info("XACIONA startup: applying database schema and migrations")
-    core.init_db()
-    core.logger.info("XACIONA startup: initializing tamper-evident security audit logging")
-    with core.db() as audit_conn:
-        audit_conn.execute("BEGIN IMMEDIATE")
-        core.initialize_audit_key(audit_conn)
-        core.initialize_audit_chain(audit_conn)
-    core.logger.info("XACIONA startup: verifying persistent rate-limit key")
-    core.initialize_rate_limit_key()
-    core._upload_chunk_semaphore = asyncio.Semaphore(core.MAX_CONCURRENT_CHUNK_REQUESTS)
-    core._signup_body_semaphore = asyncio.Semaphore(core.MAX_CONCURRENT_SIGNUP_BODIES)
-    disable_maintenance = core.os.environ.get("XACIONA_DISABLE_BACKGROUND_MAINTENANCE", "").strip().casefold() in {
-        "1", "true", "yes", "on",
-    }
-    maintenance_task = None if disable_maintenance else asyncio.create_task(
-        _upload_cleanup_loop(), name="xaciona-maintenance"
-    )
-    core.logger.info("XACIONA startup complete; HTTP and WebSocket listeners may accept connections")
+    maintenance_task = None
     try:
+        backend = core.get_database_backend()
+        core.logger.info(
+            "XACIONA startup: initializing %s database and applying schema migrations",
+            backend.name,
+        )
+        core.initialize_database()
+        if not core.database_health_check():
+            raise RuntimeError("The configured XACIONA database failed its startup health check.")
+        core.logger.info("XACIONA startup: database initialization and health check completed")
+
+        core.logger.info("XACIONA startup: initializing tamper-evident security audit logging")
+        with core.db() as audit_conn:
+            audit_conn.execute("BEGIN IMMEDIATE")
+            core.initialize_audit_key(audit_conn)
+            core.initialize_audit_chain(audit_conn)
+
+        core.logger.info("XACIONA startup: verifying persistent rate-limit key")
+        core.initialize_rate_limit_key()
+        core._upload_chunk_semaphore = asyncio.Semaphore(core.MAX_CONCURRENT_CHUNK_REQUESTS)
+        core._signup_body_semaphore = asyncio.Semaphore(core.MAX_CONCURRENT_SIGNUP_BODIES)
+        disable_maintenance = core.os.environ.get("XACIONA_DISABLE_BACKGROUND_MAINTENANCE", "").strip().casefold() in {
+            "1", "true", "yes", "on",
+        }
+        if not disable_maintenance:
+            maintenance_task = asyncio.create_task(
+                _upload_cleanup_loop(), name="xaciona-maintenance"
+            )
+        core.logger.info(
+            "XACIONA startup complete; database backend=%s; HTTP and WebSocket listeners may accept connections",
+            backend.name,
+        )
         yield
     finally:
-        await core.hub.close_all()
         if maintenance_task is not None:
             maintenance_task.cancel()
             try:
                 await maintenance_task
             except asyncio.CancelledError:
                 pass
-        core._upload_chunk_semaphore = None
-        core._signup_body_semaphore = None
+        try:
+            await core.hub.close_all()
+        finally:
+            core._upload_chunk_semaphore = None
+            core._signup_body_semaphore = None
+            try:
+                core.close_database_backend()
+            except Exception:
+                core.logger.exception("XACIONA database backend shutdown failed")

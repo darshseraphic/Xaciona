@@ -1,12 +1,14 @@
 """Settings. Override with environment variables."""
 import os
-from pathlib import Path
+from .database.config import DATABASE_SETTINGS
 
-# XACIONA_* is the current name. OFFICECHAT_* remains accepted for existing installs.
-DATA_DIR = Path(os.environ.get("XACIONA_DATA", os.environ.get("OFFICECHAT_DATA", "data"))).resolve()
+# Database and application data paths are resolved centrally.
+DATABASE_BACKEND = DATABASE_SETTINGS.backend
+DATABASE_TIMEOUT = DATABASE_SETTINGS.sqlite_timeout
+DATA_DIR = DATABASE_SETTINGS.data_dir
 FILES_DIR = DATA_DIR / "files"
 TMP_DIR = DATA_DIR / "uploads_tmp"
-DB_PATH = DATA_DIR / "officechat.db"
+DB_PATH = DATABASE_SETTINGS.sqlite_path
 
 # Application storage is quota-managed in the Server settings. The aggregate
 # quota may be configured up to 1 PiB; individual uploads remain capped at 16 GiB.

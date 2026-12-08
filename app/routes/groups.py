@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..database.errors import is_database_integrity_error
+
 from fastapi import APIRouter
 from .. import main as core
 
@@ -340,7 +342,9 @@ async def create_group(body: GroupIn, request: core.Request, admin: dict = core.
         try:
             gid = c.execute("INSERT INTO groups (name, kind, created_by, created_at, bio, avatar_mime, avatar_blob) VALUES (?,?,?,?,?,?,?)",
                             (name, body.kind, admin["id"], core.now(), bio, avatar_mime, avatar_blob)).lastrowid
-        except core.sqlite3.IntegrityError:
+        except Exception as exc:
+            if not is_database_integrity_error(exc):
+                raise
             raise core.HTTPException(409, "A group with that name already exists")
         c.execute("INSERT INTO members VALUES (?,?,?)", (gid, admin["id"], "admin"))
         for uname in body.members:

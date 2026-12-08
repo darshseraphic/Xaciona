@@ -5,7 +5,6 @@ import argparse
 import os
 import getpass
 import re
-import sqlite3
 import time
 import socket
 import subprocess
@@ -46,8 +45,18 @@ ensure_qrcode_dependency()
 
 import uvicorn
 
-from app.config import DATA_DIR, MIN_PASSWORD_CHARS
-from app.db import db, init_db
+try:
+    from app.config import DATA_DIR, MIN_PASSWORD_CHARS
+except Exception as exc:
+    # Importing app.config resolves the database settings. The database package
+    # itself may raise before its error class can be imported, so identify only
+    # that expected configuration exception and re-raise every other failure.
+    if type(exc).__name__ == "DatabaseConfigurationError":
+        raise SystemExit(f"XACIONA database configuration error: {exc}") from exc
+    raise
+
+from app.database.errors import DatabaseError
+from app.db import db, initialize_database
 from app.security import hash_password
 from make_cert import lan_ip, make_cert
 
@@ -94,8 +103,14 @@ def main() -> None:
     ap.add_argument("--no-mdns", action="store_true", help="don't announce xaciona.local")
     args = ap.parse_args()
 
-    # First-run server setup: the account entered in this terminal is the server admin.
-    init_db()
+    # First-run server setup: initialize and verify the configured backend before
+    # reading or writing any account data.
+    try:
+        initialize_database()
+    except DatabaseError as exc:
+        raise SystemExit(f"XACIONA database startup failed: {exc}") from exc
+
+    # The account entered in this terminal is the server administrator.
     with db() as conn:
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     if user_count == 0:
