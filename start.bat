@@ -1,49 +1,88 @@
 @echo off
+setlocal EnableExtensions
 cd /d "%~dp0"
 title XACIONA
 
-if exist ".venv\Scripts\python.exe" goto install
+rem One public entry point: Python runtime, venv, dependencies, then the app.
+rem PostgreSQL remains provisioned separately while SQLite is the active backend.
+if /I "%~1"=="--prepare-postgresql" goto prepare_postgresql
 
-set "PY="
-py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" >nul 2>nul && set "PY=py -3"
-if defined PY goto make
-python -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" >nul 2>nul && set "PY=python"
-if defined PY goto make
+set "PWSH=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if /I "%PROCESSOR_ARCHITECTURE%"=="x86" if defined PROCESSOR_ARCHITEW6432 set "PWSH=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%PWSH%" goto powershell_missing
+
 echo.
-echo Python 3.10 or newer was not found on this computer.
-echo Install it from https://www.python.org/downloads/ and tick "Add python.exe to PATH", then run this again.
-pause
-exit /b 1
-
-:make
-echo Setting up XACIONA for the first time.
-echo This downloads about 30 MB, needs internet this one time only, and can take a few minutes.
+echo ============================================
+echo            XACIONA ONE-CLICK START
+echo ============================================
 echo.
-%PY% -m venv .venv
-if errorlevel 1 goto fail
-:install
-echo Checking and installing required components...
-".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
-if errorlevel 1 goto install_fail
+"%PWSH%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\bootstrap\windows\bootstrap-xaciona.ps1"
+if errorlevel 1 goto bootstrap_failed
+if not exist ".venv\Scripts\python.exe" goto runtime_missing
 
-:run
 echo.
 echo Starting XACIONA...
 ".venv\Scripts\python.exe" run.py --https %*
+set "APP_EXIT=%ERRORLEVEL%"
 echo.
-echo XACIONA has stopped.
-pause
-exit /b 0
+if "%APP_EXIT%"=="0" (
+  echo XACIONA has stopped.
+) else (
+  echo XACIONA stopped with exit code %APP_EXIT%.
+)
+goto finish
 
-:fail
-echo.
-echo Python environment setup failed. Scroll up to see why.
-pause
-exit /b 1
+:prepare_postgresql
+if not "%~2"=="" goto prepare_postgresql_usage
+set "PWSH=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if /I "%PROCESSOR_ARCHITECTURE%"=="x86" if defined PROCESSOR_ARCHITEW6432 set "PWSH=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%PWSH%" goto powershell_missing
 
-:install_fail
 echo.
-echo Dependency installation failed. Scroll up to see why.
-echo Check the internet connection, then run start.bat again.
-pause
-exit /b 1
+echo ============================================
+echo        XACIONA POSTGRESQL PREPARATION
+echo ============================================
+echo This developer/admin action provisions PostgreSQL infrastructure.
+echo It does not switch the application away from SQLite in this PG-2 build.
+echo Administrator permission may be requested through Windows UAC.
+echo.
+"%PWSH%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\database\windows\ensure-postgresql.ps1"
+set "PG_EXIT=%ERRORLEVEL%"
+if "%PG_EXIT%"=="0" (
+  echo.
+  echo PostgreSQL preparation completed successfully.
+) else (
+  echo.
+  echo PostgreSQL preparation failed with exit code %PG_EXIT%.
+)
+set "APP_EXIT=%PG_EXIT%"
+goto finish
+
+:prepare_postgresql_usage
+echo.
+echo Usage: start.bat --prepare-postgresql
+echo Do not append application arguments to the provisioning command.
+set "APP_EXIT=2"
+goto finish
+
+:powershell_missing
+echo.
+echo Windows PowerShell 5.1 was not found. XACIONA's one-click bootstrap requires it.
+set "APP_EXIT=1"
+goto finish
+
+:bootstrap_failed
+echo.
+echo XACIONA setup could not complete. Review the error above and run start.bat again.
+set "APP_EXIT=1"
+goto finish
+
+:runtime_missing
+echo.
+echo The XACIONA virtual environment was not created successfully.
+set "APP_EXIT=1"
+goto finish
+
+:finish
+if not defined XACIONA_NO_PAUSE pause
+exit /b %APP_EXIT%

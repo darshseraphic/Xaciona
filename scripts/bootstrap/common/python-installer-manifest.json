@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "product": "CPython",
+  "vendor": "Python Software Foundation",
+  "platform": "windows-x64",
+  "release": {
+    "version": "3.14.11",
+    "minimum_supported_version": "3.10.0",
+    "maximum_supported_version_exclusive": "3.15.0"
+  },
+  "installer": {
+    "filename": "python-3.14.11-amd64.exe",
+    "download_url": "https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.exe",
+    "sha256": "6151191bc5710e215e92edd214056313415330105e563c8028b78054539dabae",
+    "maximum_download_bytes": 104857600,
+    "authenticode": {
+      "required": true,
+      "expected_signer_simple_name": "Python Software Foundation"
+    }
+  },
+  "install": {
+    "scope": "current-user",
+    "managed_target_relative": "XACIONA/Runtime/Python/3.14.11",
+    "include_pip": true,
+    "include_launcher": false,
+    "include_test_suite": false,
+    "modify_path": false
+  },
+  "sources": [
+    {
+      "name": "Python 3.14.11 release page",
+      "url": "https://www.python.org/downloads/release/python-31411/"
+    },
+    {
+      "name": "Python Windows release downloads",
+      "url": "https://www.python.org/getit/windows/"
+    },
+    {
+      "name": "Python Windows installation documentation",
+      "url": "https://docs.python.org/3/using/windows.html"
+    }
+  ]
+}

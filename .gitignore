@@ -4,3 +4,6 @@ data/
 __pycache__/
 .pytest_cache/
 *.pyc
+tests/windows/reports/
+.xaciona-dependencies.json
+*.partial

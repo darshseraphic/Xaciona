@@ -134,23 +134,27 @@ The workspace loads results in pages and offers **Load more** when additional it
 
 ## Requirements
 
-- Python 3.10 or newer.
+- CPython 3.10–3.14 (64-bit) on Windows; `start.bat` installs the pinned CPython runtime when a compatible version is not already available. Linux and macOS require Python 3.10 or newer.
 - A supported Windows, Linux, or macOS environment.
 - A modern browser with JavaScript enabled.
 - Network access between the server and client devices. The server computer must permit inbound connections on the selected port when other devices are expected to connect.
 
-The launch scripts install Python dependencies from `requirements.txt`. An internet connection is normally required the first time dependencies are installed. Once dependencies are present, the application itself operates as a self-hosted service and does not require a cloud account or external messaging provider.
+The Windows launcher automatically installs a compatible per-user Python runtime when needed and installs Python dependencies from `requirements.txt` on first launch or after the dependency list changes. An internet connection is normally required for first-time setup. Linux and macOS users continue to create the Python environment with their system Python. Once dependencies are present, the application itself operates as a self-hosted service and does not require a cloud account or external messaging provider.
 
 ## Installation and startup
 
 ### Windows
 
-1. Install Python 3.10 or newer. During installation, enable the option to add Python to `PATH`.
-2. Extract the XACIONA project folder to a location where the Windows user account can write files.
-3. Double-click `start.bat`.
-4. On the first launch, the script creates a `.venv` virtual environment and installs the packages in `requirements.txt`. On later launches, it checks the requirements again so packages added by an update are installed into an existing environment.
+1. Extract the XACIONA project folder to a location where the Windows user account can write files (do not extract it into `C:\Program Files`).
+2. Double-click `start.bat`. No separate Python installation or PowerShell command is required.
+3. On the first launch, the one-click bootstrap checks for a compatible 64-bit CPython runtime (3.10 through 3.14). If none is available, it downloads the pinned CPython 3.14.11 installer from `python.org`, verifies its SHA-256 and Authenticode signature, and installs it for the current Windows user without changing `PATH`.
+4. The launcher creates an isolated `.venv`, installs `requirements.txt`, verifies required imports and package consistency, and records a hash of the requirements file. Later launches skip dependency installation when the hash and health checks still match. If project dependencies change, the launcher installs the updated requirements automatically.
 5. Complete the administrator setup described below.
 6. Open the local address printed in the terminal. With the default HTTPS launcher, this is normally `https://localhost:8484` on the server computer and `https://<server-LAN-address>:8484` from another device.
+
+The first launch requires an internet connection to acquire a missing Python runtime and Python packages. Subsequent launches normally reuse the verified runtime and virtual environment. The launcher does not add Python to the machine-wide `PATH`.
+
+**PostgreSQL note:** PG-2 has built the PostgreSQL provisioning workflow, but this release still runs the application on SQLite until the PostgreSQL application backend and schema migration are delivered. PostgreSQL is therefore not installed as an unused service during normal `start.bat` startup. Administrators may explicitly prepare it for integration testing with `start.bat --prepare-postgresql`; Windows UAC may be requested. This does not switch the application away from SQLite.
 
 Keep the terminal window open while XACIONA is running. Closing it or pressing Ctrl+C stops the server.
 
@@ -763,7 +767,7 @@ XACIONA/
 | `requirements-dev.txt` | Includes runtime requirements plus HTTPX and pytest for development and automated tests. |
 | `run.py` | Command-line entry point. Initializes the database, prompts for the first administrator when needed, repairs the `qrcode` dependency if it is missing, configures HTTP/HTTPS, prints connection addresses, and starts Uvicorn. |
 | `make_cert.py` | Generates a self-signed HTTPS certificate with localhost, hostname, and detected LAN IP subject alternative names. Also detects the LAN IP address used by the launcher. |
-| `start.bat` | Windows launcher. Creates `.venv` when missing, installs or updates dependencies on each run, and starts XACIONA with HTTPS. |
+| `start.bat` | Windows one-click launcher. Checks or installs a compatible per-user CPython runtime, creates or reuses `.venv`, installs runtime dependencies only when the requirements hash or health checks require it, and starts XACIONA with HTTPS. |
 | `start.sh` | Linux/macOS launcher. Creates `.venv` when missing, installs or updates dependencies, and starts XACIONA with HTTPS. |
 | `app/__init__.py` | Marks `app` as a Python package. |
 | `app/config.py` | Reads environment variables and defines data paths, 8 MiB upload chunk limits, 16 GiB absolute per-file ceiling, configurable storage quota range, 1 GiB emergency reserve, active upload limits, free-disk safety margin, stale-upload retention, session duration, message length, and minimum password length. |

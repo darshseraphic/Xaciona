@@ -1,0 +1,335 @@
+# XACIONA PostgreSQL provisioning scripts (PG-2.1 to PG-2.10)
+
+This directory contains the PostgreSQL version policy, read-only local-instance
+inventory, secure installer acquisition, unattended Windows installation,
+XACIONA-specific Windows service management, database/role initialization and
+Windows DPAPI credential storage. It does not change XACIONA's active database
+backend. SQLite remains active until the later backend/schema phases.
+
+The normal Windows user entry point is `start.bat`: PG-2.9 adds Python runtime
+and application dependency bootstrap there. PostgreSQL itself remains a deliberate
+admin preparation action (`start.bat --prepare-postgresql`) until the application
+backend is delivered; the ordinary launcher does not install an unused database
+server.
+
+## Pinned installer policy
+
+The approved initial Windows artifact is:
+
+- Product: PostgreSQL 18.7
+- EDB packaging revision: 3
+- Platform: Windows x64
+- File: `postgresql-18.7-3-windows-x64.exe`
+- SHA-256: `9ee23b8c189ea41d04c7b65d71cdaead1ed09255ebf038cc6b36e0d1d40b5980`
+- Authenticode signer certificate simple name must equal `EnterpriseDB Corporation` and the
+  Windows signature status must be `Valid`.
+
+PostgreSQL 19.0 is the newest PostgreSQL major release, but the PostgreSQL
+community Windows-installer matrix currently lists EDB-tested Windows platforms
+for PostgreSQL 18 and earlier, not 19. XACIONA therefore pins the latest
+verified 18.7 Windows installer instead of assuming a PostgreSQL 19 Windows
+installer is supported. PostgreSQL 18 remains in upstream support.
+
+The exact expected checksum is checked into `common/installer-manifest.json`.
+The provisioner also fetches EDB's `.sha256` sidecar and requires it to agree
+with the checked-in pin before accepting a cached or newly downloaded file.
+
+## PG-2.2: read-only detection
+
+Run from a Windows PowerShell 5.1 or PowerShell 7 session:
+
+```powershell
+.\scripts\database\windows\detect-postgresql.ps1 -AsJson
+```
+
+The detector first verifies the host is Windows 11 x64, Windows Server 2022
+x64, or Windows Server 2025 x64. It inventories standard EDB installation
+registry entries, PostgreSQL Windows services, and standard installation
+directories. It reports binary version metadata, service name/state, executable
+and data paths, configured port and loopback TCP listener state.
+Multiple PostgreSQL clusters sharing one binary directory are counted as
+separate candidates by service/data directory; generic PATH discovery does not
+create duplicate candidates for a known instance.
+
+Statuses include `NotInstalled`, `Compatible`, `Incompatible`, `Ambiguous`,
+`PortConflict`, `ServiceNotRegistered`, `NotReady`,
+`IncompleteInstallation`, `ListenerOwnerUnknown`, and `ServiceTransition`.
+The current detector does not start/stop services, execute discovered
+PostgreSQL binaries, make configuration changes, or select one of multiple
+detected instances. It checks TCP listener presence only; it does not claim
+that a database connection/authentication check has passed.
+
+Detection is best-effort for `postgresql.conf` and `postgresql.auto.conf`.
+Included external configuration files are not expanded. The authoritative
+server version and effective settings will be re-checked by a later connection
+and health-check phase before any application use.
+
+## PG-2.3: acquire and verify the installer
+
+```powershell
+.\scripts\database\windows\resolve-installer.ps1 -AsJson
+```
+
+The script:
+
+1. Validates the fixed manifest and HTTPS host/path allowlist.
+2. Retrieves EDB's checksum sidecar and compares it with the pinned hash.
+3. Downloads the exact installer into `%LOCALAPPDATA%\XACIONA\InstallerCache`
+   using a directory ACL restricted to the current Windows user and SYSTEM.
+4. Verifies file size, SHA-256 and Authenticode signature status/publisher.
+5. Reuses an existing cached file only after it passes all checks.
+6. Returns the verified artifact path without executing it.
+
+Any missing/malformed checksum, mismatch, invalid signature, unexpected signer,
+any HTTP redirect, unexpected response status or download failure stops the process; the pinned canonical EDB URL must respond directly. The file is not
+executed by PG-2.3.
+
+## Tests
+
+Python manifest tests:
+
+```bash
+python -m pytest tests/database_provisioning -q
+```
+
+PowerShell helper tests require Pester 5:
+
+```powershell
+Invoke-Pester .\tests\database_provisioning\powershell\Provisioning.Common.Tests.ps1
+```
+
+PG-2.2 and PG-2.3 have not yet been run on a Windows host in this development
+environment. A real Windows verification run is still required before this
+work can be marked platform-accepted.
+
+## PG-2.4: unattended PostgreSQL installation
+
+On a supported 64-bit Windows host, run from 64-bit Windows PowerShell 5.1 or
+PowerShell 7:
+
+```powershell
+.\scripts\database\windows\install-postgresql.ps1
+```
+
+The script revalidates the pinned SHA-256 and Authenticode publisher before
+execution. It first runs the read-only detector. A fresh installation proceeds only when
+the result is `NotInstalled`. An already-present compatible instance is reused
+only when its service name, binary directory, data directory and port match the
+XACIONA-managed configuration, and it passes PG-2.5 authenticated readiness.
+Other compatible installations are not silently adopted; ambiguous,
+incompatible or incomplete states fail closed. The installer checks the
+selected TCP port and refuses to stop another process to free it.
+
+A UAC consent prompt is requested for the elevated install worker. The EDB
+installer runs unattended using a temporary option file protected by a
+current-user/SYSTEM ACL. The database bootstrap superuser password is random
+and is protected with Windows DPAPI in
+`%LOCALAPPDATA%\XACIONA\Secrets\postgresql-superuser-bootstrap.dpapi` for the
+installing Windows user. The Windows PostgreSQL service-account password is a
+separate random value held only in the protected installer option file and is
+not retained by XACIONA. The option file is removed after the installer
+returns. No password is placed in process arguments or console output. UAC
+elevation under a different Windows account is rejected so the DPAPI secret
+remains bound to the original user's profile.
+
+The default paths and service identity are:
+
+- Installation: `%ProgramFiles%\PostgreSQL\18`
+- Data directory: `%ProgramData%\XACIONA\PostgreSQL\18\data`
+- Service: `XacionaPostgreSQL18`
+- Dedicated Windows service account: `xaciona_pgsvc18`
+- PostgreSQL superuser: `postgres`
+- TCP port: `5432`
+
+The installation script automatically invokes PG-2.5 service hardening and
+readiness checks before it reports a fresh installation as successful. It
+does not enable PostgreSQL as the XACIONA application backend; SQLite remains
+active until later migration phases are accepted.
+
+## PG-2.5: PostgreSQL Windows service management
+
+Ensure the XACIONA-managed service is configured and running (requires an
+elevated PowerShell session):
+
+```powershell
+.\scripts\database\windows\ensure-postgresql-service.ps1 -Action EnsureRunning
+```
+
+Inspect its current state (read-only):
+
+```powershell
+.\scripts\database\windows\ensure-postgresql-service.ps1 -Action Status
+```
+
+Other supported actions are `Start`, `Stop`, and `Restart`. The script validates
+the exact service name, `pg_ctl.exe` path, data-directory path, PostgreSQL
+major/minor policy and dedicated service account before acting. It never selects
+or stops a generic/unrelated PostgreSQL service.
+
+For the XACIONA-owned cluster, the manager maintains a marked configuration
+block setting `listen_addresses = '127.0.0.1'`,
+`password_encryption = 'scram-sha-256'`, and the selected port. It prepends a
+marked `pg_hba.conf` rule requiring SCRAM-SHA-256 from `127.0.0.1/32`. Original
+configuration files are backed up once with the suffix
+`.xaciona-pg25.bak`; subsequent runs update only XACIONA's marked block. A
+conflicting `postgresql.auto.conf` override causes a fail-closed error rather
+than silently overriding an `ALTER SYSTEM` setting.
+
+After startup, the manager waits for the Windows service and `pg_isready`, then
+uses `psql` with the DPAPI-protected bootstrap credential supplied only through
+the child process environment to verify the effective server settings. It does
+not put the credential in command-line arguments or output. Run the script
+under the same Windows user profile that installed PostgreSQL so that the
+DPAPI-protected bootstrap secret can be decrypted. PG-2.7 will formalize the
+application credential provider and its runtime identity/access model.
+
+PG-2.4 and PG-2.5 have not yet been accepted on a real Windows VM in this
+execution environment. Run the Pester suite and perform clean-host, repeat-run,
+port-conflict and existing-installation tests before treating the subphases as
+platform-verified.
+
+PowerShell tests (Windows PowerShell 5.1 or PowerShell 7 with Pester 5):
+
+```powershell
+Invoke-Pester .\tests\database_provisioning\powershell\Provisioning.Common.Tests.ps1
+```
+
+Python structural/manifest tests:
+
+```bash
+python -m pytest tests/database_provisioning -q
+```
+
+
+## PG-2.6: initialize the XACIONA database and roles
+
+Run under the same Windows user profile that performed PG-2.4, using 64-bit
+Windows PowerShell 5.1 or PowerShell 7:
+
+```powershell
+.\scripts\database\windows\initialize-xaciona-database.ps1 -AsJson
+```
+
+The initializer first invokes PG-2.5 in read-only `Status` mode and requires the
+exact XACIONA service, binary/data paths, dedicated service account, loopback
+listener and authenticated SCRAM readiness to pass. It then acquires a per-user
+exclusive initialization lock and authenticates to the cluster as the bootstrap
+`postgres` account using the DPAPI-protected bootstrap credential.
+
+The initial database objects are:
+
+| Object | Login | Responsibility |
+|---|---:|---|
+| `xaciona_owner` | No | Owns the `xaciona` database and `xaciona` schema. |
+| `xaciona_migrator` | Yes | Future schema-migration identity; can explicitly `SET ROLE xaciona_owner`. |
+| `xaciona_app` | Yes | Runtime identity; at this stage it receives database `CONNECT` only. |
+| `xaciona` database | — | UTF-8 database owned by `xaciona_owner`. |
+| `xaciona` schema | — | Application schema owned by `xaciona_owner`. |
+
+The login roles are `NOINHERIT`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`,
+`NOREPLICATION` and `NOBYPASSRLS`. The migrator's owner-role membership is
+`ADMIN FALSE, INHERIT FALSE, SET TRUE`: it has no owner privileges by default,
+but can deliberately assume the owner role for a migration operation. The app
+role is not granted schema usage/create privileges at the PG-2.6 baseline;
+PG-3 will add only the schema/table/sequence privileges needed by the runtime.
+
+The operation is retry-safe: it creates only missing roles/database/schema,
+checks existing ownership and role attributes, never drops or reinitializes
+objects, and never resets an existing PostgreSQL role password. If an expected
+login role exists but its DPAPI credential is missing or undecryptable, it
+fails closed and requires an explicit operator recovery procedure.
+
+Passwords are supplied to `psql` through the child process environment for
+authentication and through redirected standard input for role creation. They
+are not passed as command-line arguments and are not written into a plaintext
+SQL file. Diagnostics redact the generated/loaded password values. The
+initializer tests both login credentials and the migrator's `SET ROLE` ability.
+
+## PG-2.7: secure credential storage
+
+Credential files are stored in:
+
+```text
+%LOCALAPPDATA%\XACIONA\Secrets\
+```
+
+| File | Role |
+|---|---|
+| `postgresql-superuser-bootstrap.dpapi` | Provisioning bootstrap superuser (`postgres`) |
+| `postgresql-xaciona-migrator.dpapi` | Schema migration login |
+| `postgresql-xaciona-app.dpapi` | Runtime application login |
+| `postgresql-credential-index.json` | Non-secret index describing provider, scope and filenames |
+
+Each password is an independent cryptographically random value, protected as a
+PowerShell `SecureString` using Windows DPAPI **CurrentUser** scope. The secrets
+directory and credential files receive explicit NTFS ACLs for the provisioning
+Windows user and SYSTEM. The index contains no passwords. Existing credentials
+are decrypted and reused; they are never automatically rotated or overwritten.
+
+This is deliberately a per-user credential store. Until a later runtime
+credential-provider/launcher integration is delivered, XACIONA's future
+PostgreSQL application process must run under the same Windows user identity
+that provisions the secrets, or PG-2.8/PG-4 must introduce a separately tested
+service-identity handoff. Do not copy these DPAPI files to another Windows
+account or machine; CurrentUser DPAPI data is bound to the creating user
+profile. The application must never use the `postgres` bootstrap credential.
+
+The credential module is imported through `Xaciona.PostgreSQLCredentials.psd1`; its root module is `Xaciona.PostgreSQLCredentials.psm1`, and it declares `Xaciona.PostgreSQLProvisioning.psm1` as a nested script-module dependency. Both the credential manifest and the standalone provisioning manifest declare `Microsoft.PowerShell.Security` in `RequiredModules`. The provisioning root invokes `Microsoft.PowerShell.Security\Get-AuthenticodeSignature` and `Microsoft.PowerShell.Security\Set-Acl` with explicit module qualification. This avoids relying on ambient command lookup or importing dependencies from inside a `.psm1` root module. The root module deliberately
+provides no command that prints passwords to the console. PG-2.6's initializer
+is currently the only consumer of the application/migrator secrets. A Python
+runtime adapter will be designed alongside PostgreSQL backend activation, not
+by exporting these passwords in normal logs or configuration files.
+
+## PG-2.6/PG-2.7 test commands
+
+Python structural tests (not a substitute for PowerShell/runtime verification):
+
+```bash
+python -m pytest tests/database_provisioning tests/database -q
+```
+
+PowerShell syntax and helper tests (Windows PowerShell 5.1 or PowerShell 7 with
+Pester 5):
+
+```powershell
+Invoke-Pester .\tests\database_provisioning\powershell\Provisioning.Common.Tests.ps1
+```
+
+A real PostgreSQL 18 Windows VM run is still required to validate first-run
+creation, rerun preservation, partial-failure retry, DPAPI decryption under the
+same user, and authenticated app/migrator connections. No PostgreSQL install or
+database initialization was performed in this development environment.
+
+
+## PG-2.9/PG-2.10: one-click application startup and Windows acceptance
+
+Normal users double-click `start.bat`. On Windows x64, it invokes
+`scripts/bootstrap/windows/bootstrap-xaciona.ps1`, which checks for a compatible
+CPython 3.10–3.14 runtime. If none is present, it downloads the pinned CPython
+3.14.11 x64 installer from python.org, verifies the pinned SHA-256 and the
+Python Software Foundation Authenticode signature, and installs the runtime
+for the current user without editing machine `PATH`. It creates/reuses the
+project `.venv`, installs `requirements.txt` only when the requirement hash or
+package-health checks require it, and then starts `run.py`.
+
+The PG-2.10 acceptance harness is:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+.\tests\windows\Invoke-PG2Acceptance.ps1
+```
+
+It runs the full Pester directory, focused Python tests and a normal
+`start.bat --help` smoke check. To run actual PostgreSQL installation and repeat
+provisioning tests, use only a disposable Windows VM and explicitly pass:
+
+```powershell
+.\tests\windows\Invoke-PG2Acceptance.ps1 -ProvisionPostgreSQL -Confirm
+```
+
+The latter can install a Windows PostgreSQL service. It requires confirmation,
+checks that XACIONA data and DPAPI credential files are unchanged across a
+repeat provisioning run, and writes a JSON report under
+`tests\windows\reports`. Do not run this destructive-capable acceptance
+scenario on a primary workstation. The ordinary launcher does not provision
+PostgreSQL while SQLite is the active application backend.

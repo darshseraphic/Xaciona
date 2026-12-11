@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "product": "PostgreSQL",
+  "vendor": "EnterpriseDB",
+  "platform": "windows-x64",
+  "release": {
+    "version": "18.7",
+    "major": 18,
+    "minor": 7,
+    "packaging_revision": 3,
+    "minimum_compatible_server_version": "18.7"
+  },
+  "installer": {
+    "filename": "postgresql-18.7-3-windows-x64.exe",
+    "download_url": "https://get.enterprisedb.com/postgresql/postgresql-18.7-3-windows-x64.exe",
+    "checksum_url": "https://get.enterprisedb.com/postgresql/postgresql-18.7-3-windows-x64.exe.sha256",
+    "sha256": "9ee23b8c189ea41d04c7b65d71cdaead1ed09255ebf038cc6b36e0d1d40b5980",
+    "maximum_download_bytes": 1073741824,
+    "authenticode": {
+      "required": true,
+      "expected_signer_simple_name": "EnterpriseDB Corporation"
+    }
+  },
+  "support": {
+    "architecture": "64-bit x86",
+    "windows": [
+      "Windows 11 x64 (desktop equivalent of EDB-tested Windows Server platforms)",
+      "Windows Server 2025 x64",
+      "Windows Server 2022 x64"
+    ],
+    "unsupported": [
+      "Windows 10",
+      "Windows on ARM",
+      "32-bit Windows",
+      "Windows Server versions older than 2022"
+    ]
+  },
+  "policy": {
+    "allowed_major_versions": [18],
+    "allow_newer_minor_within_same_major": true,
+    "allow_older_minor": false,
+    "automatic_upgrade": false,
+    "automatic_reinitialization": false
+  },
+  "sources": [
+    {
+      "name": "PostgreSQL versioning policy",
+      "url": "https://www.postgresql.org/support/versioning/"
+    },
+    {
+      "name": "PostgreSQL Windows installers and EDB platform matrix",
+      "url": "https://www.postgresql.org/download/windows/"
+    },
+    {
+      "name": "EDB Windows installer download and checksum listing",
+      "url": "https://www.enterprisedb.com/downloads/postgres-postgresql-downloads"
+    },
+    {
+      "name": "Pinned installer SHA-256 sidecar",
+      "url": "https://get.enterprisedb.com/postgresql/postgresql-18.7-3-windows-x64.exe.sha256"
+    },
+    {
+      "name": "EDB installer command-line parameters",
+      "url": "https://www.enterprisedb.com/docs/supported-open-source/postgresql/installing/command_line_parameters/"
+    }
+  ]
+}
