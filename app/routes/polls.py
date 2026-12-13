@@ -48,7 +48,7 @@ async def _create_poll_for_group(gid: int, body: PollIn, user: dict):
             raise core.HTTPException(403, "You don't have permission to create a poll here")
         message = core.store_message(c, gid, user["id"], question)
         poll_id = c.execute(
-            "INSERT INTO polls (message_id,question,allow_multiple,anonymous_vote,created_at) VALUES (?,?,?,?,?)",
+            "INSERT INTO polls (message_id,question,allow_multiple,anonymous_vote,created_at) VALUES (?,?,?,?,?) RETURNING id",
             (message["id"], question, int(body.allow_multiple), int(body.anonymous_vote), core.now()),
         ).lastrowid
         c.executemany(

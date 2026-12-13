@@ -20,7 +20,7 @@ def create_user(c, username, password, display_name, is_admin=False) -> int:
     check_password(password)
     try:
         cur = c.execute(
-            "INSERT INTO users (username, display_name, password_hash, is_admin, created_at) VALUES (?,?,?,?,?)",
+            "INSERT INTO users (username, display_name, password_hash, is_admin, created_at) VALUES (?,?,?,?,?) RETURNING id",
             (username, (display_name or username).strip()[:60] or username,
              core.hash_password(password), int(is_admin), core.now()))
     except Exception as exc:
@@ -189,7 +189,7 @@ def store_message(c, gid: int, uid: int, body: str, file_id: str | None = None,
     file_row = c.execute("SELECT name,mime FROM files WHERE id=?", (file_id,)).fetchone() if file_id else None
     cur = c.execute(
         "INSERT INTO messages (group_id,user_id,body,file_id,created_at,expires_at,reply_to_id,forwarded_from_id,attachment_name,attachment_mime) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id",
         (gid, uid, body, file_id, created, expires, reply_to_id, forwarded_from_id,
          file_row["name"] if file_row else None, file_row["mime"] if file_row else None))
     row = c.execute(MESSAGE_SQL + "WHERE m.id = ?", (cur.lastrowid,)).fetchone()

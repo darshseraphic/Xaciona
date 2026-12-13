@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$ManifestPath = '',
     [switch]$AsJson
@@ -46,7 +46,7 @@ if (-not (Test-Path -LiteralPath $provisioningModulePath -PathType Leaf)) {
 # These are standalone child scripts. Import into this script's local scope,
 # never force-reload a shared module in the parent/orchestrator runspace.
 $importedProvisioningModules = @(
-    Import-Module -Name $provisioningModulePath -Scope Local -PassThru -ErrorAction Stop
+    Import-Module -Name $provisioningModulePath -Scope Local -DisableNameChecking -PassThru -ErrorAction Stop
 )
 $matchingProvisioningModules = @(
     $importedProvisioningModules | Where-Object {

@@ -1,10 +1,10 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet('EnsureRunning', 'Start', 'Stop', 'Restart', 'Status')]
     [string]$Action = 'EnsureRunning',
     [string]$ServiceName = 'XacionaPostgreSQL18',
     [string]$InstallationDirectory = (Join-Path $env:ProgramFiles 'PostgreSQL\18'),
-    [string]$DataDirectory = (Join-Path $env:ProgramData 'XACIONA\PostgreSQL\18\data'),
+    [string]$DataDirectory = (Join-Path $env:ProgramFiles 'PostgreSQL\18\data'),
     [ValidatePattern('^[A-Za-z][A-Za-z0-9_]{2,19}$')][string]$ServiceAccount = 'xaciona_pgsvc18',
     [ValidateRange(1, 65535)][int]$Port = 5432,
     [ValidateRange(5, 300)][int]$ReadyTimeoutSeconds = 90,
@@ -251,7 +251,47 @@ function Assert-XacionaEffectivePostgreSQLSettings {
 
     $start = [System.Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $PsqlPath
-    $sql = "SELECT current_setting('listen_addresses') || '|' || current_setting('password_encryption') || '|' || current_setting('port');"
+    # Verify effective settings and the parsed pg_hba rules. Do not use marker
+    # comments as proof of security: a valid pre-existing loopback SCRAM rule
+    # is equally secure, and Status must report the effective policy truthfully.
+    $sql = @"
+SELECT
+    current_setting('listen_addresses') || '|' ||
+    current_setting('password_encryption') || '|' ||
+    current_setting('port') || '|' ||
+    CASE WHEN
+        EXISTS (
+            SELECT 1
+            FROM pg_hba_file_rules h
+            WHERE h.type = 'host'
+              AND h.database @> ARRAY['all']::text[]
+              AND h.user_name @> ARRAY['all']::text[]
+              AND (
+                  (h.address = '127.0.0.1' AND h.netmask = '255.255.255.255')
+                  OR (h.address = '127.0.0.1/32' AND h.netmask IS NULL)
+              )
+              AND h.auth_method = 'scram-sha-256'
+              AND h.error IS NULL
+        )
+        AND NOT EXISTS (
+            SELECT 1
+            FROM pg_hba_file_rules h
+            WHERE h.type LIKE 'host%'
+              AND (
+                  h.error IS NOT NULL
+                  OR h.auth_method <> 'scram-sha-256'
+                  OR h.address IS NULL
+                  OR NOT (
+                      (h.address = '127.0.0.1' AND h.netmask = '255.255.255.255')
+                      OR (h.address = '127.0.0.1/32' AND h.netmask IS NULL)
+                      OR (h.address = '::1' AND h.netmask = 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+                      OR (h.address = '::1/128' AND h.netmask IS NULL)
+                  )
+              )
+        )
+    THEN 'true' ELSE 'false' END;
+"@
+    $sql = ($sql -replace '[\r\n]+', ' ').Trim()
     $start.Arguments = ('-X -w -h 127.0.0.1 -p {0} -U postgres -d postgres -A -t -c "{1}"' -f $DatabasePort, $sql)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
@@ -262,18 +302,42 @@ function Assert-XacionaEffectivePostgreSQLSettings {
     $process.StartInfo = $start
     try {
         [void]$process.Start()
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit(15000)) {
             try { $process.Kill() } catch { }
+            try { $process.WaitForExit() } catch { }
             throw 'Authenticated PostgreSQL settings verification timed out.'
         }
-        $stdout = $process.StandardOutput.ReadToEnd()
-        $stderr = $process.StandardError.ReadToEnd()
+        $stdout = $stdoutTask.GetAwaiter().GetResult().Trim()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
         if ($process.ExitCode -ne 0) {
             throw ("Authenticated PostgreSQL settings verification failed (psql exit code {0}): {1}" -f $process.ExitCode, $stderr.Trim())
         }
-        $expected = "127.0.0.1|scram-sha-256|$DatabasePort"
-        if ($stdout.Trim() -ne $expected) {
-            throw ("PostgreSQL effective settings differ from the XACIONA local-only/SCRAM policy. Expected '{0}', received '{1}'." -f $expected, $stdout.Trim())
+        $parts = $stdout.Split('|')
+        if ($parts.Count -ne 4) {
+            throw ("PostgreSQL security verification returned an unexpected result. Expected four fields, received: '{0}'." -f $stdout)
+        }
+        $expectedListenAddresses = '127.0.0.1'
+        $expectedPasswordEncryption = 'scram-sha-256'
+        $expectedPort = [string]$DatabasePort
+        $localOnlyVerified = ($parts[0].Trim() -eq $expectedListenAddresses -and
+            $parts[1].Trim() -eq $expectedPasswordEncryption -and
+            $parts[2].Trim() -eq $expectedPort)
+        $scramLoopbackVerified = ($parts[3].Trim().ToLowerInvariant() -eq 'true')
+        $issues = @()
+        if (-not $localOnlyVerified) {
+            $issues += ("effective settings were '{0}|{1}|{2}', expected '{3}|{4}|{5}'" -f
+                $parts[0].Trim(), $parts[1].Trim(), $parts[2].Trim(),
+                $expectedListenAddresses, $expectedPasswordEncryption, $expectedPort)
+        }
+        if (-not $scramLoopbackVerified) {
+            $issues += 'pg_hba_file_rules does not prove a valid 127.0.0.1/32 SCRAM rule with no non-loopback host rules or HBA parse errors'
+        }
+        return [pscustomobject]@{
+            LocalOnlyConfigurationManaged = [bool]$localOnlyVerified
+            ScramLoopbackAuthenticationManaged = [bool]$scramLoopbackVerified
+            Error = ($issues -join '; ')
         }
     }
     finally {
@@ -480,19 +544,25 @@ if ($Action -in @('EnsureRunning', 'Start', 'Restart')) {
 $ready = $false
 $managedConfig = $false
 $managedHba = $false
+$readinessError = $null
 if ($Action -eq 'Status') {
-    $managedConfig = (Get-Content -LiteralPath (Join-Path $DataDirectory 'postgresql.conf') -Raw) -match '(?m)^# BEGIN XACIONA MANAGED SETTINGS$'
-    $managedHba = (Get-Content -LiteralPath (Join-Path $DataDirectory 'pg_hba.conf') -Raw) -match '(?m)^# BEGIN XACIONA MANAGED HOST AUTHENTICATION$'
     if ([string]$service.Status -eq 'Running') {
         try {
             Test-XacionaPgReady -PgIsReadyPath (Join-Path $expectedBinaryDirectory 'pg_isready.exe') `
                 -DatabasePort $Port -TimeoutSeconds 5 | Out-Null
-            Assert-XacionaEffectivePostgreSQLSettings -PsqlPath (Join-Path $expectedBinaryDirectory 'psql.exe') `
+            $securityState = Assert-XacionaEffectivePostgreSQLSettings -PsqlPath (Join-Path $expectedBinaryDirectory 'psql.exe') `
                 -DatabasePort $Port
-            $ready = $true
+            $managedConfig = [bool]$securityState.LocalOnlyConfigurationManaged
+            $managedHba = [bool]$securityState.ScramLoopbackAuthenticationManaged
+            $ready = ($managedConfig -and $managedHba)
+            if (-not $ready) { $readinessError = [string]$securityState.Error }
         }
-        catch { $ready = $false }
+        catch {
+            $ready = $false
+            $readinessError = $_.Exception.Message
+        }
     }
+    else { $readinessError = 'PostgreSQL Windows service is not running.' }
 }
 elseif ($Action -eq 'Stop') {
     if (-not (Test-IsAdministrator)) { throw 'Administrator privileges are required to stop PostgreSQL.' }
@@ -533,11 +603,14 @@ else {
     }
     Test-XacionaPgReady -PgIsReadyPath (Join-Path $expectedBinaryDirectory 'pg_isready.exe') `
         -DatabasePort $Port -TimeoutSeconds $ReadyTimeoutSeconds | Out-Null
-    Assert-XacionaEffectivePostgreSQLSettings -PsqlPath (Join-Path $expectedBinaryDirectory 'psql.exe') `
+    $securityState = Assert-XacionaEffectivePostgreSQLSettings -PsqlPath (Join-Path $expectedBinaryDirectory 'psql.exe') `
         -DatabasePort $Port
+    $managedConfig = [bool]$securityState.LocalOnlyConfigurationManaged
+    $managedHba = [bool]$securityState.ScramLoopbackAuthenticationManaged
+    if (-not $managedConfig -or -not $managedHba) {
+        throw ("PostgreSQL security policy verification failed after EnsureRunning: {0}" -f [string]$securityState.Error)
+    }
     $ready = $true
-    $managedConfig = $true
-    $managedHba = $true
 }
 $service = Get-Service -Name $ServiceName -ErrorAction Stop
 $serviceInfo = Get-CimInstance -ClassName Win32_Service -Filter ("Name='{0}'" -f $ServiceName.Replace("'", "''")) -ErrorAction Stop
@@ -558,5 +631,6 @@ $result = [pscustomobject]@{
     LocalOnlyConfigurationManaged = [bool]$managedConfig
     ScramLoopbackAuthenticationManaged = [bool]$managedHba
     ConfigurationChanged = [bool]$configurationChanged
+    ReadinessError = $readinessError
 }
 if ($AsJson) { $result | ConvertTo-Json -Depth 6 } else { $result }

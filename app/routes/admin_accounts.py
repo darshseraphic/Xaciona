@@ -175,7 +175,7 @@ async def admin_delete_account(uid: int, body: AdminDeleteAccountIn, request: co
                 successor = c.execute(
                     "SELECT m.user_id FROM members m JOIN users u ON u.id=m.user_id "
                     "WHERE m.group_id=? AND u.is_active=1 "
-                    "ORDER BY u.is_admin DESC,m.rowid ASC LIMIT 1", (gid,)
+                    "ORDER BY u.is_admin DESC,u.id ASC LIMIT 1", (gid,)
                 ).fetchone()
                 if successor:
                     c.execute("UPDATE members SET role='admin' WHERE group_id=? AND user_id=?",
@@ -205,7 +205,7 @@ async def admin_delete_account(uid: int, body: AdminDeleteAccountIn, request: co
         # blocks, legacy reaction records, stars, reports and other user-owned relationships.
         # Remove the onboarding request and hashed request token associated with
         # the approved username so the deleted account leaves no registration residue.
-        c.execute("DELETE FROM join_requests WHERE username=?", (removed_username,))
+        c.execute("DELETE FROM join_requests WHERE lower(username)=lower(?)", (removed_username,))
         core._audit_security_event(c, request, event_type="admin_account_deleted", result="success",
                               actor_user_id=int(admin["id"]), target_user_id=int(uid),
                               action_scope=f"admin.account.delete.v2:{uid}",

@@ -75,8 +75,9 @@ def test_existing_credentials_are_never_silently_replaced_or_rotated():
     assert "Refusing to replace it" in CREDENTIALS
     assert "Move-Item -LiteralPath $temporaryPath -Destination $path -ErrorAction Stop" in CREDENTIALS
     assert "Get-OrCreate-XacionaProtectedCredential" in INIT
-    assert "Get-XacionaProtectedCredential -RoleName 'xaciona_app'" in INIT
-    assert "Get-XacionaProtectedCredential -RoleName 'xaciona_migrator'" in INIT
+    assert "FunctionName 'Get-XacionaProtectedCredential' -ArgumentTable @{ RoleName = 'xaciona_app' }" in INIT
+    assert "FunctionName 'Get-XacionaProtectedCredential' -ArgumentTable @{ RoleName = 'xaciona_migrator' }" in INIT
+    assert "FunctionName 'Get-OrCreate-XacionaProtectedCredential'" in INIT
 
 
 def test_passwords_and_database_changes_stay_out_of_logs_and_sql_temp_files():
@@ -105,9 +106,9 @@ def test_both_login_credentials_are_authenticated_after_provisioning():
 
 
 def test_installer_and_service_manager_share_the_same_credential_provider():
-    assert "Xaciona.PostgreSQLCredentials.psm1" in INSTALL
-    assert "Get-OrCreate-XacionaProtectedCredential -RoleName 'postgres'" in INSTALL
-    assert "Xaciona.PostgreSQLCredentials.psm1" in SERVICE
-    assert "Get-XacionaProtectedCredential -RoleName 'postgres'" in SERVICE
+    assert "Xaciona.PostgreSQLCredentials.psd1" in INSTALL
+    assert "FunctionName 'Get-OrCreate-XacionaProtectedCredential'" in INSTALL
+    assert "Xaciona.PostgreSQLCredentials.psd1" in SERVICE
+    assert "FunctionName 'Get-XacionaProtectedCredential'" in SERVICE
     assert "ConvertTo-SecureString -String $encryptedText" not in SERVICE
 

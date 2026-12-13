@@ -299,16 +299,20 @@ def cleanup_rate_limit_data(timestamp: int | None = None) -> tuple[int, int]:
     ts = int(timestamp if timestamp is not None else time.time())
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
-        stale_bucket_ids = [row[0] for row in c.execute(
-            "SELECT rowid FROM rate_limit_buckets WHERE updated_at<? AND blocked_until<=? LIMIT 2000",
-            (ts - BUCKET_RETENTION_SECONDS, ts),
-        ).fetchall()]
-        if stale_bucket_ids:
+        stale_bucket_keys = [
+            (row["scope"], row["key_hash"])
+            for row in c.execute(
+                "SELECT scope,key_hash FROM rate_limit_buckets "
+                "WHERE updated_at<? AND blocked_until<=? LIMIT 2000",
+                (ts - BUCKET_RETENTION_SECONDS, ts),
+            ).fetchall()
+        ]
+        if stale_bucket_keys:
             c.executemany(
-                "DELETE FROM rate_limit_buckets WHERE rowid=?",
-                [(row_id,) for row_id in stale_bucket_ids],
+                "DELETE FROM rate_limit_buckets WHERE scope=? AND key_hash=?",
+                stale_bucket_keys,
             )
-            buckets = len(stale_bucket_ids)
+            buckets = len(stale_bucket_keys)
         else:
             buckets = 0
         stale_event_ids = [row[0] for row in c.execute(

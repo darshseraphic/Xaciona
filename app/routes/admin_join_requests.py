@@ -36,7 +36,7 @@ async def admin_decide_join_request(request_id: int, body: JoinDecisionIn, reque
             try:
                 cur = c.execute(
                     "INSERT INTO users (username,display_name,bio,avatar_mime,avatar_blob,password_hash,is_admin,is_active,created_at) "
-                    "VALUES (?,?,?,?,?,?,0,1,?)",
+                    "VALUES (?,?,?,?,?,?,0,1,?) RETURNING id",
                     (row["username"], row["display_name"], row["bio"], row["avatar_mime"], row["avatar_blob"],
                      row["password_hash"], core.now()))
             except Exception as exc:

@@ -36,7 +36,7 @@ async def update_my_profile(body: ProfilePatch, user: dict = core.Depends(core.c
                 next_change = current["username_updated_at"] + 12 * 86400
                 remaining_days = max(1, (next_change - core.now() + 86399) // 86400)
                 raise core.HTTPException(429, f"You can change your username again in {remaining_days} day(s).")
-            if c.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE AND id!=?", (username, user["id"])).fetchone():
+            if c.execute("SELECT 1 FROM users WHERE lower(username)=lower(?) AND id!=?", (username, user["id"])).fetchone():
                 raise core.HTTPException(409, "That username is already taken")
             updates["username"] = username
             updates["username_updated_at"] = core.now()

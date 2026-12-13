@@ -1,9 +1,68 @@
-data/
-!data/.gitkeep
+# Python virtual environments
 .venv/
+venv/
+env/
+
+# Python bytecode and caches
 __pycache__/
+*.py[cod]
+*.pyo
 .pytest_cache/
-*.pyc
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+
+# Test coverage and generated reports
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 tests/windows/reports/
-.xaciona-dependencies.json
+
+# Local environment configuration and secrets
+.env
+.env.*
+!.env.example
+.secrets/
+secrets/
+*.dpapi
+**/*credential-index.json
+*.pem
+*.pfx
+*.p12
+*.key
+
+# Local application data and databases
+/data/**
+!/data/.gitkeep
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.dump
+
+# Backups, patch leftovers and temporary files
+*.bak
+*.backup
+*.previous
+*.orig
+*.rej
 *.partial
+*.tmp
+*.temp
+*.log
+
+# Local dependency/runtime metadata
+.xaciona-dependencies.json
+node_modules/
+dist/
+build/
+
+# IDE and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

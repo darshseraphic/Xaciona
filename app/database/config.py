@@ -1,8 +1,9 @@
 """Centralized database configuration.
 
-PG-1 defines PostgreSQL connection and pool settings, but intentionally does
-not establish PostgreSQL connectivity. SQLite remains the only operational
-backend until the subsequent PostgreSQL implementation phases are complete.
+PG-1 established PostgreSQL connection and pool settings. PG-3.1/PG-3.2 add
+the Psycopg driver boundary and backend connection lifecycle. PostgreSQL
+schema creation, versioned migrations, SQL compatibility and application
+cutover remain separate later phases. SQLite remains the default backend.
 """
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ _DEFAULT_POSTGRES_PORT = 5432
 _DEFAULT_POSTGRES_DATABASE = "xaciona"
 _DEFAULT_POOL_MIN_SIZE = 2
 _DEFAULT_POOL_MAX_SIZE = 10
+_DEFAULT_POOL_TIMEOUT = 10.0
+_MAX_POOL_TIMEOUT = 300.0
 _POSTGRES_SSL_MODES = frozenset(
     {"", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
 )
@@ -48,6 +51,7 @@ class DatabaseSettings:
     postgres_password: str = field(repr=False)
     postgres_pool_min_size: int = 2
     postgres_pool_max_size: int = 10
+    postgres_pool_timeout: float = _DEFAULT_POOL_TIMEOUT
     postgres_ssl_mode: str = ""
 
 
@@ -134,8 +138,8 @@ def load_database_settings(
 
     Both ``XACIONA_DB_*`` and the conventional ``DATABASE_*`` names are
     accepted. XACIONA-prefixed names take precedence when both are present.
-    Selecting PostgreSQL is valid configuration, but the backend manager still
-    rejects it until PostgreSQL connectivity is implemented in a later phase.
+    Selecting PostgreSQL constructs its backend adapter; schema initialization
+    remains intentionally unavailable until PG-3.3/PG-3.4 are completed.
     """
     source = os.environ if environ is None else environ
 
@@ -188,6 +192,25 @@ def load_database_settings(
             "DATABASE_POOL_MIN cannot be greater than DATABASE_POOL_MAX."
         )
 
+    raw_pool_timeout = _setting(
+        source,
+        "XACIONA_DB_POOL_TIMEOUT",
+        "DATABASE_POOL_TIMEOUT",
+        str(_DEFAULT_POOL_TIMEOUT),
+    )
+    try:
+        pool_timeout = float(raw_pool_timeout)
+    except (TypeError, ValueError) as exc:
+        raise DatabaseConfigurationError(
+            "DATABASE_POOL_TIMEOUT must be a finite number of seconds between "
+            f"0.1 and {_MAX_POOL_TIMEOUT:g}."
+        ) from exc
+    if not math.isfinite(pool_timeout) or not 0.1 <= pool_timeout <= _MAX_POOL_TIMEOUT:
+        raise DatabaseConfigurationError(
+            "DATABASE_POOL_TIMEOUT must be a finite number of seconds between "
+            f"0.1 and {_MAX_POOL_TIMEOUT:g}."
+        )
+
     ssl_mode = _setting(
         source, "XACIONA_DB_SSL_MODE", "DATABASE_SSL_MODE", ""
     ).lower()
@@ -219,6 +242,7 @@ def load_database_settings(
         postgres_password=_secret_setting(source, "XACIONA_DB_PASSWORD", "DATABASE_PASSWORD"),
         postgres_pool_min_size=pool_min_size,
         postgres_pool_max_size=pool_max_size,
+        postgres_pool_timeout=pool_timeout,
         postgres_ssl_mode=ssl_mode,
     )
 

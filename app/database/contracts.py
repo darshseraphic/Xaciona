@@ -17,8 +17,8 @@ from typing import Any, Protocol, runtime_checkable
 class DatabaseRow(Protocol):
     """A row supporting both named and positional access.
 
-    SQLite's ``Row`` supports both forms. A future PostgreSQL adapter must
-    preserve this application-facing behaviour while returning rows.
+    SQLite's ``Row`` supports both forms. The PostgreSQL adapter preserves this
+    application-facing behaviour while returning rows.
     """
 
     def __getitem__(self, key: str | int, /) -> Any: ...

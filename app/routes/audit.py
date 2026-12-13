@@ -67,7 +67,23 @@ def _filters(*, severity: str | None, event_type: str | None, result: str | None
     if search:
         token = search[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{token}%"
-        clauses.append("(event_type LIKE ? ESCAPE '\\' OR action_scope LIKE ? ESCAPE '\\' OR actor_username LIKE ? ESCAPE '\\' OR target_username LIKE ? ESCAPE '\\' OR source_hint LIKE ? ESCAPE '\\')")
+        if core.get_database_backend().name == "postgresql":
+            # SQLite's built-in LIKE folds ASCII letters only. PostgreSQL ILIKE
+            # can apply broader locale/Unicode case folding, so use translate()
+            # to preserve the existing audit-search behavior exactly for ASCII
+            # case handling while retaining wildcard/ESCAPE semantics.
+            ascii_fold = (
+                "translate({0}, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') "
+                'COLLATE "C" LIKE '
+                "translate(?, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') "
+                "COLLATE \"C\" ESCAPE E'\\\\'"
+            )
+            clauses.append("(" + " OR ".join(
+                ascii_fold.format(column)
+                for column in ("event_type", "action_scope", "actor_username", "target_username", "source_hint")
+            ) + ")")
+        else:
+            clauses.append("(event_type LIKE ? ESCAPE '\\' OR action_scope LIKE ? ESCAPE '\\' OR actor_username LIKE ? ESCAPE '\\' OR target_username LIKE ? ESCAPE '\\' OR source_hint LIKE ? ESCAPE '\\')")
         values.extend([pattern] * 5)
     return (" WHERE " + " AND ".join(clauses) if clauses else ""), values
 

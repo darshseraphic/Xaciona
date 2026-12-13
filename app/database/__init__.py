@@ -8,6 +8,7 @@ from .contracts import (
     DatabaseTransaction,
 )
 from .manager import close_database_backend, database_health_check, get_database_backend
+from .backends.postgresql import PostgreSQLBackend
 from .backends.sqlite import SQLiteBackend
 from .backends.sqlite_migrations import (
     MigrationRecord,
@@ -38,6 +39,7 @@ __all__ = [
     "DatabaseRow",
     "DatabaseTransaction",
     "SQLiteBackend",
+    "PostgreSQLBackend",
     "SQLiteMigration",
     "MigrationRecord",
     "MigrationStatus",

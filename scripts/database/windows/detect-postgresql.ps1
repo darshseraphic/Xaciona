@@ -6,6 +6,19 @@ param(
 )
 
 Set-StrictMode -Version Latest
+# XACIONA provisioning requires the inbox Windows PowerShell 5.1 modules only.
+# Exclude inherited PowerShell 7 / WindowsApps / user module directories:
+# conflicting Microsoft.PowerShell.Security copies can load duplicate
+# ObjectSecurity extended type data and make Import-Module fail.
+if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5) {
+    throw 'XACIONA Windows provisioning requires Windows PowerShell 5.1.'
+}
+$xacionaWindowsPowerShellModules = Join-Path $PSHOME 'Modules'
+if (-not (Test-Path -LiteralPath $xacionaWindowsPowerShellModules -PathType Container)) {
+    throw "The inbox Windows PowerShell modules directory was not found: $xacionaWindowsPowerShellModules"
+}
+$env:PSModulePath = $xacionaWindowsPowerShellModules
+
 $ErrorActionPreference = 'Stop'
 
 # Resolve this script's directory after parameter binding. Automatic variables
@@ -32,7 +45,7 @@ if (-not (Test-Path -LiteralPath $provisioningModulePath -PathType Leaf)) {
 # These are standalone child scripts. Import into this script's local scope,
 # never force-reload a shared module in the parent/orchestrator runspace.
 $importedProvisioningModules = @(
-    Import-Module -Name $provisioningModulePath -Scope Local -PassThru -ErrorAction Stop
+    Import-Module -Name $provisioningModulePath -Scope Local -DisableNameChecking -PassThru -ErrorAction Stop
 )
 $matchingProvisioningModules = @(
     $importedProvisioningModules | Where-Object {
@@ -220,12 +233,11 @@ function Get-PostgreSQLServiceInventory {
 
 function Get-PostgreSQLListenerOwner {
     param([int]$Port)
-    # PID/path attribution is advisory, but it is useful for deciding whether a
-    # detected PostgreSQL listener belongs to the candidate cluster. Load the
-    # Windows inbox module explicitly because child scripts run with -NoProfile.
-    # Failure to identify an owner does not hide the listener: the authoritative
-    # port-occupancy result comes from Get-XacionaTcpPortListeners below, and the
-    # detector will report ListenerOwnerUnknown rather than adopting it.
+    # PID/path attribution is advisory. On Windows, a non-elevated caller may
+    # be allowed to read Win32_Process.Name and ParentProcessId while
+    # ExecutablePath is withheld for a service-owned process. Retain the
+    # parent/process metadata so the detector can corroborate the listener
+    # against the exact registered PostgreSQL service without guessing.
     try {
         if (-not (Get-Command -Name Get-NetTCPConnection -ErrorAction SilentlyContinue)) {
             Import-Module -Name NetTCPIP -Scope Local -ErrorAction Stop
@@ -234,21 +246,120 @@ function Get-PostgreSQLListenerOwner {
             Select-Object -First 1
         if ($listener) {
             $processPath = $null
+            $processName = $null
+            $parentProcessId = 0
             try {
                 $process = Get-CimInstance -ClassName Win32_Process `
                     -Filter ("ProcessId = {0}" -f [int]$listener.OwningProcess) -ErrorAction Stop
-                if ($process) { $processPath = [string]$process.ExecutablePath }
+                if ($process) {
+                    $processPath = [string]$process.ExecutablePath
+                    $processName = [string]$process.Name
+                    $parentProcessId = [int]$process.ParentProcessId
+                }
             }
             catch { }
             return [pscustomobject]@{
                 ProcessId = [int]$listener.OwningProcess
                 ExecutablePath = $processPath
+                ProcessName = $processName
+                ParentProcessId = $parentProcessId
                 LocalAddress = [string]$listener.LocalAddress
             }
         }
     }
     catch { }
     return $null
+}
+
+function Test-ListenerOwnedByDetectedService {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$ListenerOwner,
+        [Parameter(Mandatory)]$Candidate
+    )
+
+    # Safe fallback for the Windows access pattern where ExecutablePath is
+    # blank for NetworkService-owned processes. This does NOT trust an unknown
+    # listener generally: it requires the listening postgres.exe to be the
+    # direct child of the exact running pg_ctl.exe service process, and
+    # revalidates the service's registered binary and data-directory paths.
+    if (-not [string]::IsNullOrWhiteSpace([string]$ListenerOwner.ExecutablePath)) {
+        return $false
+    }
+    if ([string]$ListenerOwner.ProcessName -notmatch '(?i)^postgres\.exe$') {
+        return $false
+    }
+    if ([int]$ListenerOwner.ProcessId -le 0 -or
+        [int]$ListenerOwner.ParentProcessId -le 0 -or
+        [int]$Candidate.ServiceProcessId -le 0 -or
+        [int]$ListenerOwner.ParentProcessId -ne [int]$Candidate.ServiceProcessId -or
+        [string]$Candidate.ServiceState -ne 'Running' -or
+        [string]::IsNullOrWhiteSpace([string]$Candidate.ServiceName) -or
+        [string]::IsNullOrWhiteSpace([string]$Candidate.ServicePath) -or
+        [string]::IsNullOrWhiteSpace([string]$Candidate.DataDirectory)) {
+        return $false
+    }
+
+    try {
+        $serviceNameEscaped = ([string]$Candidate.ServiceName).Replace("'", "''")
+        $service = Get-CimInstance -ClassName Win32_Service `
+            -Filter ("Name='{0}'" -f $serviceNameEscaped) -ErrorAction Stop
+        if ($null -eq $service -or
+            [string]$service.State -ne 'Running' -or
+            [int]$service.ProcessId -ne [int]$Candidate.ServiceProcessId -or
+            [string]$service.PathName -cne [string]$Candidate.ServicePath) {
+            return $false
+        }
+
+        $serviceParts = Get-ServicePathParts -PathName ([string]$service.PathName)
+        if ($null -eq $serviceParts -or
+            [string]::IsNullOrWhiteSpace([string]$serviceParts.DataDirectory)) {
+            return $false
+        }
+
+        $expectedBinaryDirectory = [System.IO.Path]::GetFullPath([string]$Candidate.BinaryDirectory).TrimEnd([char[]]@([char]92))
+        $registeredBinaryDirectory = [System.IO.Path]::GetFullPath([string]$serviceParts.BinaryDirectory).TrimEnd([char[]]@([char]92))
+        $expectedDataDirectory = [System.IO.Path]::GetFullPath([string]$Candidate.DataDirectory).TrimEnd([char[]]@([char]92))
+        $registeredDataDirectory = [System.IO.Path]::GetFullPath([string]$serviceParts.DataDirectory).TrimEnd([char[]]@([char]92))
+        if (-not $expectedBinaryDirectory.Equals($registeredBinaryDirectory, [StringComparison]::OrdinalIgnoreCase) -or
+            -not $expectedDataDirectory.Equals($registeredDataDirectory, [StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+
+        $serviceProcess = Get-CimInstance -ClassName Win32_Process `
+            -Filter ("ProcessId = {0}" -f [int]$service.ProcessId) -ErrorAction Stop
+        if ($null -eq $serviceProcess -or [string]$serviceProcess.Name -ine 'pg_ctl.exe') {
+            return $false
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$serviceProcess.ExecutablePath)) {
+            $expectedPgCtl = [System.IO.Path]::GetFullPath((Join-Path $expectedBinaryDirectory 'pg_ctl.exe'))
+            $actualPgCtl = [System.IO.Path]::GetFullPath([string]$serviceProcess.ExecutablePath)
+            if (-not $expectedPgCtl.Equals($actualPgCtl, [StringComparison]::OrdinalIgnoreCase)) {
+                return $false
+            }
+        }
+
+        # Re-read the listener process to avoid relying only on stale inventory
+        # captured before the service/process checks above.
+        $listenerProcess = Get-CimInstance -ClassName Win32_Process `
+            -Filter ("ProcessId = {0}" -f [int]$ListenerOwner.ProcessId) -ErrorAction Stop
+        if ($null -eq $listenerProcess -or
+            [string]$listenerProcess.Name -ine 'postgres.exe' -or
+            [int]$listenerProcess.ParentProcessId -ne [int]$service.ProcessId) {
+            return $false
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$listenerProcess.ExecutablePath)) {
+            $expectedPostgres = [System.IO.Path]::GetFullPath((Join-Path $expectedBinaryDirectory 'postgres.exe'))
+            $actualPostgres = [System.IO.Path]::GetFullPath([string]$listenerProcess.ExecutablePath)
+            if (-not $expectedPostgres.Equals($actualPostgres, [StringComparison]::OrdinalIgnoreCase)) {
+                return $false
+            }
+        }
+        return $true
+    }
+    catch {
+        return $false
+    }
 }
 
 function Get-RegistryInstallations {
@@ -381,6 +492,8 @@ foreach ($candidate in $candidates.Values) {
     }
     $listenerOwnerPid = if ($listenerOwner) { $listenerOwner.ProcessId } else { $null }
     $listenerOwnerPath = if ($listenerOwner) { $listenerOwner.ExecutablePath } else { $null }
+    $listenerOwnerName = if ($listenerOwner) { $listenerOwner.ProcessName } else { $null }
+    $listenerParentProcessId = if ($listenerOwner) { [int]$listenerOwner.ParentProcessId } else { 0 }
     $listenerPathMatchesCandidate = $false
     if ($listenerOwnerPath) {
         try {
@@ -390,9 +503,16 @@ foreach ($candidate in $candidates.Values) {
         }
         catch { $listenerPathMatchesCandidate = $false }
     }
+    $listenerMatchesServiceProcessTree = $false
+    if ($tcpListener -and -not $listenerOwnerPath -and $listenerOwner) {
+        $listenerMatchesServiceProcessTree = Test-ListenerOwnedByDetectedService `
+            -ListenerOwner $listenerOwner -Candidate $candidate
+    }
+    $listenerMatchesDetectedPostgres = ($listenerPathMatchesCandidate -or $listenerMatchesServiceProcessTree)
     $listenerExistsWhileServiceStopped = ($tcpListener -and $candidate.ServiceState -eq 'Stopped')
-    $listenerIsUnverified = ($tcpListener -and -not $listenerPathMatchesCandidate)
-    $portConflict = ($tcpListener -and ($listenerExistsWhileServiceStopped -or ($listenerOwnerPath -and -not $listenerPathMatchesCandidate)))
+    $listenerIsUnverified = ($tcpListener -and -not $listenerMatchesDetectedPostgres)
+    $listenerPathMismatch = ($listenerOwnerPath -and -not $listenerPathMatchesCandidate)
+    $portConflict = ($tcpListener -and ($listenerExistsWhileServiceStopped -or ($listenerPathMismatch -and -not $listenerMatchesServiceProcessTree)))
 
     $detected += [pscustomobject]@{
         Version = $(if ($version) { $version.ToString() } else { $null })
@@ -412,7 +532,10 @@ foreach ($candidate in $candidates.Values) {
         ServiceProcessId = $candidate.ServiceProcessId
         ListenerProcessId = $listenerOwnerPid
         ListenerExecutablePath = $listenerOwnerPath
-        ListenerMatchesDetectedPostgres = [bool]$listenerPathMatchesCandidate
+        ListenerProcessName = $listenerOwnerName
+        ListenerParentProcessId = $listenerParentProcessId
+        ListenerOwnershipMethod = $(if ($listenerPathMatchesCandidate) { 'ExecutablePath' } elseif ($listenerMatchesServiceProcessTree) { 'VerifiedServiceProcessTree' } elseif ($tcpListener) { 'Unverified' } else { 'NoListener' })
+        ListenerMatchesDetectedPostgres = [bool]$listenerMatchesDetectedPostgres
         ListenerOwnerUnverified = [bool]$listenerIsUnverified
         Port = $port
         PortSource = $portSource

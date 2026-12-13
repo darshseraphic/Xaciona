@@ -1,7 +1,7 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$InstallationDirectory = (Join-Path $env:ProgramFiles 'PostgreSQL\18'),
-    [string]$DataDirectory = (Join-Path $env:ProgramData 'XACIONA\PostgreSQL\18\data'),
+    [string]$DataDirectory = (Join-Path $env:ProgramFiles 'PostgreSQL\18\data'),
     [ValidateRange(1, 65535)][int]$Port = 5432,
     [ValidatePattern('^[A-Za-z][A-Za-z0-9_-]{2,79}$')][string]$ServiceName = 'XacionaPostgreSQL18',
     [ValidatePattern('^[A-Za-z][A-Za-z0-9_]{2,19}$')][string]$ServiceAccount = 'xaciona_pgsvc18',
@@ -479,6 +479,10 @@ SELECT 'CREATE ROLE xaciona_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCRE
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'xaciona_owner')
 \gexec
 '@
+    # A PowerShell here-string does not reliably provide the delimiter needed
+    # before the next concatenated psql command. Keep psql meta-commands on
+    # their own physical line so they cannot merge into e.g. \gexecSELECT.
+    $ownerCreate += "`r`n"
     $appCreateSql = "SELECT format('CREATE ROLE xaciona_app LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', " +
         (Invoke-XacionaModuleFunction -Module $script:XacionaCredentialModule -FunctionName 'ConvertTo-XacionaSqlLiteral' -ArgumentTable @{ Value = [string]$appCredential.PlainText }) + ") WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'xaciona_app')`r`n\gexec`r`n"
     $migratorCreateSql = "SELECT format('CREATE ROLE xaciona_migrator LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', " +
@@ -488,6 +492,7 @@ SELECT 'CREATE DATABASE xaciona OWNER xaciona_owner ENCODING ''UTF8'' TEMPLATE t
 WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'xaciona')
 \gexec
 '@
+    $createDatabase += "`r`n"
     $bootstrapSql = "\set ON_ERROR_STOP on`r`nSET client_min_messages = warning;`r`n" +
         $ownerCreate + $appCreateSql + $migratorCreateSql +
         "GRANT xaciona_owner TO xaciona_migrator WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;`r`n" +

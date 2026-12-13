@@ -1,10 +1,23 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch]$InstallDevDependencies,
     [switch]$AsJson
 )
 
 Set-StrictMode -Version Latest
+# XACIONA provisioning requires the inbox Windows PowerShell 5.1 modules only.
+# Exclude inherited PowerShell 7 / WindowsApps / user module directories:
+# conflicting Microsoft.PowerShell.Security copies can load duplicate
+# ObjectSecurity extended type data and make Import-Module fail.
+if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5) {
+    throw 'XACIONA Windows provisioning requires Windows PowerShell 5.1.'
+}
+$xacionaWindowsPowerShellModules = Join-Path $PSHOME 'Modules'
+if (-not (Test-Path -LiteralPath $xacionaWindowsPowerShellModules -PathType Container)) {
+    throw "The inbox Windows PowerShell modules directory was not found: $xacionaWindowsPowerShellModules"
+}
+$env:PSModulePath = $xacionaWindowsPowerShellModules
+
 $ErrorActionPreference = 'Stop'
 
 # Load the built-in utility module explicitly. Startup is launched with -NoProfile,
@@ -21,7 +34,7 @@ if (-not (Get-Command -Name Get-FileHash -ErrorAction SilentlyContinue)) {
 
 function Write-XacionaBootstrapStage {
     param([int]$Number, [string]$Message)
-    Write-Host (('[{0}/5] {1}' -f $Number, $Message)) -ForegroundColor Cyan
+    Write-Host (('[{0}/6] {1}' -f $Number, $Message)) -ForegroundColor Cyan
 }
 
 function Test-XacionaDependencyHealth {
@@ -31,7 +44,7 @@ function Test-XacionaDependencyHealth {
     )
 
     $importProbe = @'
-import fastapi, uvicorn, websockets, argon2, cryptography, zeroconf, qrcode, psutil
+import fastapi, uvicorn, websockets, argon2, cryptography, zeroconf, qrcode, psutil, psycopg, psycopg_pool
 from qrcode.image.svg import SvgPathImage
 '@
     if ($IncludeDevDependencies) { $importProbe += "`nimport httpx, pytest`n" }
@@ -181,19 +194,47 @@ else {
     Write-Host '      Dependencies are current; installation skipped.' -ForegroundColor Green
 }
 
-Write-XacionaBootstrapStage 4 'Checking the selected database backend...'
+Write-XacionaBootstrapStage 4 'Automatically preparing and validating PostgreSQL...'
+$postgreSQLProvisioning = 'Ready'
+if ($env:XACIONA_SKIP_POSTGRESQL_SETUP -eq '1') {
+    $postgreSQLProvisioning = 'SkippedByExplicitSQLiteOnlyMode'
+    Write-Host '      PostgreSQL preparation was explicitly skipped; XACIONA will run on SQLite.' -ForegroundColor Yellow
+}
+else {
+    $postgresqlStackPath = Join-Path $projectRoot 'scripts\database\windows\ensure-postgresql-stack.ps1'
+    if (-not (Test-Path -LiteralPath $postgresqlStackPath -PathType Leaf)) {
+        throw "The automatic PostgreSQL startup orchestrator is missing: $postgresqlStackPath"
+    }
+    $powershellPath = Join-Path $PSHOME 'powershell.exe'
+    if (-not (Test-Path -LiteralPath $powershellPath -PathType Leaf)) {
+        throw 'Windows PowerShell 5.1 is required for the PostgreSQL startup orchestrator.'
+    }
+    $stackArguments = @(
+        '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+        '-File', ('"' + $postgresqlStackPath + '"'),
+        '-ProjectRoot', ('"' + $projectRoot + '"'),
+        '-PythonPath', ('"' + $venvPython + '"')
+    )
+    $stackProcess = Start-Process -FilePath $powershellPath -ArgumentList ($stackArguments -join ' ') `
+        -Wait -PassThru -NoNewWindow -ErrorAction Stop
+    if ([int]$stackProcess.ExitCode -ne 0) {
+        throw ("Automatic PostgreSQL preparation/validation failed with exit code {0}. Review the PostgreSQL diagnostic above. SQLite has not been modified." -f $stackProcess.ExitCode)
+    }
+    Write-Host '      PostgreSQL installation, database, schema, migrations and PG-3.5 live checks are ready.' -ForegroundColor Green
+}
+
+Write-XacionaBootstrapStage 5 'Checking the selected application database backend...'
 $requestedBackend = if ($env:XACIONA_DB_BACKEND) { $env:XACIONA_DB_BACKEND } elseif ($env:DATABASE_BACKEND) { $env:DATABASE_BACKEND } else { 'sqlite' }
 $requestedBackend = $requestedBackend.Trim().ToLowerInvariant()
 if ($requestedBackend -notin @('sqlite', 'postgresql')) {
     throw "Unsupported XACIONA database backend setting '$requestedBackend'."
 }
 if ($requestedBackend -eq 'postgresql') {
-    throw 'PostgreSQL provisioning is available, but this PG-2 build does not yet contain the PostgreSQL application backend. Do not select PostgreSQL until PG-3 and subsequent application migrations are accepted. SQLite remains the active backend in this build.'
+    throw 'The PostgreSQL server, schema, migration baseline and PG-3.5 compatibility checks are prepared, but production application cutover remains gated until PG-3.6 through PG-3.9 and PG-10 acceptance are complete. Keep XACIONA_DB_BACKEND=sqlite for now.'
 }
-Write-Host '      SQLite is the active application backend in this PG-2 build.' -ForegroundColor Green
-Write-Host '      PostgreSQL is not installed during normal startup until the PostgreSQL application backend is ready.' -ForegroundColor DarkYellow
+Write-Host '      SQLite remains the active application backend. PostgreSQL is prepared and validated but is not yet selected for application traffic.' -ForegroundColor Green
 
-Write-XacionaBootstrapStage 5 'One-click setup checks completed.'
+Write-XacionaBootstrapStage 6 'One-click setup checks completed.'
 $result = [pscustomobject]@{
     Status = 'Ready'
     ProjectRoot = $projectRoot
@@ -201,8 +242,13 @@ $result = [pscustomobject]@{
     PythonVersion = $venvInfo.Version
     Dependencies = 'Verified'
     DependencyInstallSkipped = [bool]($markerMatches -and $dependenciesHealthy)
+    PostgreSQLProvisioning = $postgreSQLProvisioning
+    PostgreSQLTarget = 'C:\Program Files\PostgreSQL\18\data'
+    PostgreSQLPort = 5432
+    PostgreSQLSchema = 'xaciona'
+    PostgreSQLMigrationBaseline = '0001'
+    PostgreSQLCompatibility = 'PG-3.5 live smoke verified'
     ActiveDatabaseBackend = 'sqlite'
-    PostgreSQLProvisioning = 'DeferredUntilPostgreSQLBackendIsAccepted'
     CompletedAtUtc = [DateTime]::UtcNow.ToString('o')
 }
 if ($AsJson) { $result | ConvertTo-Json -Depth 4 } else { $result }

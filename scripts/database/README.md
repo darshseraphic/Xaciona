@@ -2,15 +2,17 @@
 
 This directory contains the PostgreSQL version policy, read-only local-instance
 inventory, secure installer acquisition, unattended Windows installation,
-XACIONA-specific Windows service management, database/role initialization and
-Windows DPAPI credential storage. It does not change XACIONA's active database
-backend. SQLite remains active until the later backend/schema phases.
+XACIONA-specific Windows service management, database/role initialization,
+DPAPI credential storage, and the automatic PG-3.3–PG-3.5 preparation runner.
+PostgreSQL is prepared and validated by normal Windows startup, but SQLite
+remains the selected application backend until PG-3.6–PG-3.9 and PG-10
+production acceptance are complete.
 
-The normal Windows user entry point is `start.bat`: PG-2.9 adds Python runtime
-and application dependency bootstrap there. PostgreSQL itself remains a deliberate
-admin preparation action (`start.bat --prepare-postgresql`) until the application
-backend is delivered; the ordinary launcher does not install an unused database
-server.
+The normal Windows user entry point is to double-click `start.bat`. It invokes
+`bootstrap-xaciona.ps1`, which prepares Python and dependencies and then calls
+`ensure-postgresql-stack.ps1`. The standalone `--prepare-postgresql` and
+`--download-postgresql` switches are troubleshooting/operator utilities; they
+are not required for ordinary first-run setup.
 
 ## Pinned installer policy
 
@@ -135,7 +137,7 @@ remains bound to the original user's profile.
 The default paths and service identity are:
 
 - Installation: `%ProgramFiles%\PostgreSQL\18`
-- Data directory: `%ProgramData%\XACIONA\PostgreSQL\18\data`
+- Data directory: `%ProgramFiles%\PostgreSQL\18\data`
 - Service: `XacionaPostgreSQL18`
 - Dedicated Windows service account: `xaciona_pgsvc18`
 - PostgreSQL superuser: `postgres`
@@ -276,9 +278,13 @@ profile. The application must never use the `postgres` bootstrap credential.
 
 The credential module is imported through `Xaciona.PostgreSQLCredentials.psd1`; its root module is `Xaciona.PostgreSQLCredentials.psm1`, and it declares `Xaciona.PostgreSQLProvisioning.psm1` as a nested script-module dependency. Both the credential manifest and the standalone provisioning manifest declare `Microsoft.PowerShell.Security` in `RequiredModules`. The provisioning root invokes `Microsoft.PowerShell.Security\Get-AuthenticodeSignature` and `Microsoft.PowerShell.Security\Set-Acl` with explicit module qualification. This avoids relying on ambient command lookup or importing dependencies from inside a `.psm1` root module. The root module deliberately
 provides no command that prints passwords to the console. PG-2.6's initializer
-is currently the only consumer of the application/migrator secrets. A Python
-runtime adapter will be designed alongside PostgreSQL backend activation, not
-by exporting these passwords in normal logs or configuration files.
+is currently the only consumer of the application/migrator secrets. PG-3.1
+and PG-3.2 now provide the Psycopg 3 driver adapter and PostgreSQL connection
+lifecycle, but that adapter currently reads its host/user/password from the
+existing `XACIONA_DB_*` or `DATABASE_*` environment settings. It does not
+attempt to decrypt these DPAPI files. The DPAPI-to-Python credential-provider
+and launcher handoff remain a separate application-integration task; never
+export these passwords in normal logs or plaintext configuration files.
 
 ## PG-2.6/PG-2.7 test commands
 
@@ -303,16 +309,21 @@ database initialization was performed in this development environment.
 
 ## PG-2.9/PG-2.10: one-click application startup and Windows acceptance
 
-Normal users double-click `start.bat`. On Windows x64, it invokes
-`scripts/bootstrap/windows/bootstrap-xaciona.ps1`, which checks for a compatible
-CPython 3.10–3.14 runtime. If none is present, it downloads the pinned CPython
-3.14.11 x64 installer from python.org, verifies the pinned SHA-256 and the
-Python Software Foundation Authenticode signature, and installs the runtime
-for the current user without editing machine `PATH`. It creates/reuses the
-project `.venv`, installs `requirements.txt` only when the requirement hash or
-package-health checks require it, and then starts `run.py`.
+Normal users double-click `start.bat`. On Windows x64, the launcher checks
+for a compatible CPython 3.10–3.14 runtime, downloads/verifies the pinned
+CPython 3.14.11 runtime when needed, creates/reuses the project `.venv`, and
+installs dependencies only when required. It then runs
+`scripts/database/windows/ensure-postgresql-stack.ps1`, which automatically
+verifies/downloads the pinned EDB installer, installs/reuses the supported
+PostgreSQL 18 cluster, configures localhost-only/SCRAM, initializes the
+`xaciona` database and DPAPI roles, validates/deploys PG-3.3, applies/verifies
+the PG-3.4 migration baseline, and runs the live PG-3.5 compatibility smoke
+tests. It finally starts the XACIONA app on SQLite. Unknown or ambiguous
+PostgreSQL installations fail closed. First-time service installation or
+configuration can trigger one UAC prompt under the same Windows user whose
+DPAPI secrets are used.
 
-The PG-2.10 acceptance harness is:
+The PG-2.10 acceptance harness remains a separate Windows test tool:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
@@ -327,9 +338,58 @@ provisioning tests, use only a disposable Windows VM and explicitly pass:
 .\tests\windows\Invoke-PG2Acceptance.ps1 -ProvisionPostgreSQL -Confirm
 ```
 
-The latter can install a Windows PostgreSQL service. It requires confirmation,
-checks that XACIONA data and DPAPI credential files are unchanged across a
-repeat provisioning run, and writes a JSON report under
-`tests\windows\reports`. Do not run this destructive-capable acceptance
-scenario on a primary workstation. The ordinary launcher does not provision
-PostgreSQL while SQLite is the active application backend.
+The latter can install a Windows PostgreSQL service on the acceptance host. It
+requires confirmation, checks that SQLite data and DPAPI credentials are
+preserved across repeat provisioning, and writes a JSON report under
+`tests\windows\reports`. Use a disposable Windows VM for a fresh-install
+acceptance run. Ordinary double-click startup does run the idempotent
+PostgreSQL preparation workflow, but it never changes application traffic from
+SQLite during PG-3 preparation.
+
+
+## PG-3.1–PG-3.5: PostgreSQL preparation and compatibility
+
+PG-3.1 adds Psycopg 3 as a lazy runtime driver. SQLite startup does not import
+Psycopg unless a PostgreSQL connection is requested.
+
+PG-3.2 registers `PostgreSQLBackend` with the database manager and implements
+the shared connection, cursor, row, transaction, health-check and error
+contracts. The backend is prepared but does not yet authorize production
+application cutover.
+
+PG-3.3 defines and validates the PostgreSQL application schema, including the
+required application tables, indexes, keys and constraints. Its Windows
+one-click validator checks the required table/column/index inventory.
+
+PG-3.4 adds a versioned migration registry, checksums, migration status and a
+migrator-only runner. The PG-3.3 schema baseline is registered as version
+`0001` only after schema validation. Repeated migration checks are idempotent.
+
+PG-3.5 adds reviewed compatibility for the inventoried SQLite SQL patterns.
+Unsafe `INSERT OR REPLACE` semantics are rejected rather than silently mapped.
+A live transactional smoke check exercises qmark parameters, generated IDs,
+`executemany`, conflict-ignore, case-insensitive ordering, and transaction
+cleanup against PostgreSQL without changing application rows.
+
+The normal Windows `start.bat` flow automatically runs the PG-3.3 schema
+validator/deployer, PG-3.4 migration runner, and PG-3.5 live smoke checks after
+PostgreSQL service/database preparation. The smoke tests use the protected
+`xaciona_migrator` credential and assume `xaciona_owner`; the application role
+remains at the least-privilege preparation baseline and is not used for these
+checks.
+
+**Production cutover is not complete.** PG-3.6 connection pooling, PG-3.7
+permissions, PG-3.8 application integration, PG-3.9 full live runtime
+verification, and PG-10 regression/cutover acceptance must still pass before
+`XACIONA_DB_BACKEND=postgresql` may be selected. SQLite remains the active
+application backend.
+
+Focused validation command:
+
+```bash
+python -m pytest tests/database tests/database_provisioning -q
+```
+
+The Python tests validate source behavior and contracts. They do not replace a
+real Windows/UAC/DPAPI/EDB installer acceptance run or live PostgreSQL startup
+checks.

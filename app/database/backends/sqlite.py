@@ -11,6 +11,26 @@ from ..config import DatabaseSettings
 from ..contracts import DatabaseConnection, DatabaseMigrationStatus
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Shared application INSERT statements append RETURNING id for PostgreSQL's
+# generated-ID compatibility. SQLite already exposes cursor.lastrowid; leaving
+# RETURNING active would leave a result-producing statement unfinished when the
+# surrounding transaction commits. Strip only this exact, known marker on the
+# SQLite backend so its historical lastrowid behavior remains unchanged.
+_SQLITE_RETURNING_ID_RE = re.compile(
+    r"^(?P<insert>\s*INSERT\b[\s\S]*?)\s+RETURNING\s+id\s*;?\s*$",
+    re.IGNORECASE,
+)
+
+
+class _XacionaSQLiteConnection(sqlite3.Connection):
+    """Native SQLite connection with the shared INSERT RETURNING marker shim."""
+
+    def execute(self, sql, parameters=(), /):
+        if isinstance(sql, str):
+            match = _SQLITE_RETURNING_ID_RE.match(sql)
+            if match:
+                sql = match.group("insert")
+        return super().execute(sql, parameters)
 
 
 class SQLiteBackend:
@@ -32,7 +52,9 @@ class SQLiteBackend:
 
     def connect(self) -> sqlite3.Connection:
         """Open a native SQLite connection with the application's invariants."""
-        connection = sqlite3.connect(self.database_path, timeout=self.timeout)
+        connection = sqlite3.connect(
+            self.database_path, timeout=self.timeout, factory=_XacionaSQLiteConnection
+        )
         try:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys=ON")

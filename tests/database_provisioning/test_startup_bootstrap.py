@@ -65,11 +65,20 @@ def test_one_click_batch_launcher_calls_bootstrap_before_running_application():
     assert 'if /I "%~1"=="--prepare-postgresql" goto prepare_postgresql' in script
 
 
-def test_startup_never_selects_postgresql_before_application_backend_is_implemented():
+def test_startup_prepares_postgresql_automatically_but_keeps_sqlite_as_application_backend():
     script = BOOTSTRAP.read_text(encoding="utf-8")
+    stack = (ROOT / "scripts/database/windows/ensure-postgresql-stack.ps1").read_text(encoding="utf-8")
+    assert "ensure-postgresql-stack.ps1" in script
+    assert "XACIONA_SKIP_POSTGRESQL_SETUP" in script
     assert "if ($requestedBackend -eq 'postgresql')" in script
-    assert "does not yet contain the PostgreSQL application backend" in script
-    assert "PostgreSQL is not installed during normal startup" in script
+    assert "PG-3.6 through PG-3.9 and PG-10 acceptance" in script
+    assert "PostgreSQLProvisioning = $postgreSQLProvisioning" in script
+    for required in (
+        "ensure-postgresql.ps1", "initialize-xaciona-database.ps1",
+        "postgresql_schema.sql", "apply-postgresql-migrations.ps1",
+        "--schema-check", "--compatibility-smoke", "ActiveApplicationDatabase = 'SQLite'",
+    ):
+        assert required in stack
 
 
 def test_runtime_marker_contains_no_secrets_or_credentials():
@@ -108,4 +117,6 @@ def test_readme_describes_the_single_windows_entry_point_and_postgresql_boundary
     assert "Double-click `start.bat`" in readme
     assert "does not add Python to the machine-wide `PATH`" in readme
     assert "start.bat --prepare-postgresql" in readme
-    assert "still runs the application on SQLite" in readme
+    assert "automatically detects and prepares PostgreSQL 18" in readme
+    assert "start.bat --sqlite-only" in readme
+    assert "The application remains on SQLite" in readme

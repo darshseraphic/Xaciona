@@ -186,3 +186,29 @@ def test_execute_schema_script_rejects_empty_script(tmp_path):
             backend.execute_schema_script(connection, "  ")
     finally:
         connection.close()
+
+
+def test_sqlite_backend_strips_postgresql_returning_id_marker_and_preserves_lastrowid(tmp_path):
+    backend = _backend(tmp_path)
+    with backend.transaction() as connection:
+        connection.execute(
+            "CREATE TABLE returning_marker_check (id INTEGER PRIMARY KEY, label TEXT NOT NULL)"
+        )
+        cursor = connection.execute(
+            "INSERT INTO returning_marker_check(label) VALUES (?) RETURNING id",
+            ("created",),
+        )
+        assert cursor.lastrowid == 1
+        assert cursor.rowcount == 1
+
+    # The native SQLite RETURNING result must be consumed/not left active when
+    # the transaction context commits. Re-open and verify the inserted row.
+    verify = backend.connect()
+    try:
+        row = verify.execute(
+            "SELECT id, label FROM returning_marker_check"
+        ).fetchone()
+        assert row["id"] == 1
+        assert row["label"] == "created"
+    finally:
+        verify.close()

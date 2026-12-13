@@ -77,7 +77,7 @@ def test_invalid_backend_values_are_rejected_or_defaulted(backend):
         load_database_settings({"XACIONA_DB_BACKEND": backend})
 
 
-def test_postgresql_configuration_is_supported_without_enabling_connectivity():
+def test_postgresql_configuration_selects_backend_adapter_without_schema_initialization():
     from app.database.manager import get_database_backend
 
     settings = load_database_settings(
@@ -101,10 +101,11 @@ def test_postgresql_configuration_is_supported_without_enabling_connectivity():
     assert settings.postgres_password == "  secret with spaces  "
     assert settings.postgres_pool_min_size == 3
     assert settings.postgres_pool_max_size == 12
+    assert settings.postgres_pool_timeout == 10.0
     assert settings.postgres_ssl_mode == "verify-full"
     assert "secret with spaces" not in repr(settings)
-    with pytest.raises(DatabaseConfigurationError, match="not implemented"):
-        get_database_backend(settings)
+    backend = get_database_backend(settings)
+    assert backend.name == "postgresql"
 
 
 def test_xaciona_prefixed_postgresql_settings_take_precedence():
@@ -131,6 +132,9 @@ def test_xaciona_prefixed_postgresql_settings_take_precedence():
         ({"DATABASE_POOL_MIN": "-1"}, "DATABASE_POOL_MIN"),
         ({"DATABASE_POOL_MAX": "0"}, "DATABASE_POOL_MAX"),
         ({"DATABASE_POOL_MIN": "5", "DATABASE_POOL_MAX": "4"}, "cannot be greater"),
+        ({"DATABASE_POOL_TIMEOUT": "nan"}, "DATABASE_POOL_TIMEOUT"),
+        ({"DATABASE_POOL_TIMEOUT": "0"}, "DATABASE_POOL_TIMEOUT"),
+        ({"DATABASE_POOL_TIMEOUT": "301"}, "DATABASE_POOL_TIMEOUT"),
         ({"DATABASE_SSL_MODE": "unsafe"}, "DATABASE_SSL_MODE"),
         ({"DATABASE_NAME": "   "}, "DATABASE_NAME"),
     ],

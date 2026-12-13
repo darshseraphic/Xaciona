@@ -1,8 +1,8 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$ManifestPath = '',
     [string]$InstallationDirectory = (Join-Path $env:ProgramFiles 'PostgreSQL\18'),
-    [string]$DataDirectory = (Join-Path $env:ProgramData 'XACIONA\PostgreSQL\18\data'),
+    [string]$DataDirectory = (Join-Path $env:ProgramFiles 'PostgreSQL\18\data'),
     [ValidateRange(1, 65535)][int]$Port = 5432,
     [ValidatePattern('^[A-Za-z][A-Za-z0-9_-]{2,79}$')][string]$ServiceName = 'XacionaPostgreSQL18',
     [ValidatePattern('^[A-Za-z][A-Za-z0-9_]{2,19}$')][string]$ServiceAccount = 'xaciona_pgsvc18',

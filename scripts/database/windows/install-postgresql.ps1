@@ -3,7 +3,7 @@ param(
     [string]$ManifestPath = '',
     [string]$InstallerPath,
     [string]$InstallationDirectory = (Join-Path $env:ProgramFiles 'PostgreSQL\18'),
-    [string]$DataDirectory = (Join-Path $env:ProgramData 'XACIONA\PostgreSQL\18\data'),
+    [string]$DataDirectory = (Join-Path $env:ProgramFiles 'PostgreSQL\18\data'),
     [ValidateRange(1, 65535)][int]$Port = 5432,
     [ValidatePattern('^[A-Za-z][A-Za-z0-9_-]{2,79}$')][string]$ServiceName = 'XacionaPostgreSQL18',
     [ValidatePattern('^[A-Za-z][A-Za-z0-9_]{2,19}$')][string]$ServiceAccount = 'xaciona_pgsvc18',
@@ -74,7 +74,7 @@ function Import-XacionaModuleInfo {
     )
 
     if ($existing.Count -eq 0) {
-        $null = Import-Module -Name $fullPath -Global -ErrorAction Stop
+        $null = Import-Module -Name $fullPath -Global -DisableNameChecking -ErrorAction Stop
         $existing = @(
             Get-Module -Name $expectedName -All | Where-Object {
                 [System.StringComparer]::OrdinalIgnoreCase.Equals(
@@ -441,12 +441,36 @@ $runDirectory = Join-Path $stagingRoot ([guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $runDirectory -Force | Out-Null
 Invoke-XacionaModuleFunction -Module $script:XacionaProvisioningModule -FunctionName 'Set-XacionaPrivateDirectoryAcl' -ArgumentTable @{ LiteralPath = $runDirectory } | Out-Null
 $optionFilePath = Join-Path $runDirectory 'edb-installer.options'
+$debugTracePath = Join-Path $runDirectory 'edb-installer.debugtrace'
+$failureTracePath = $null
 
 try {
+    # EDB PostgreSQL 18 already defaults to C:\Program Files\PostgreSQL\18.
+    # When XACIONA uses that exact default, omit `prefix` entirely instead of
+    # sending the path through the option file. This avoids the recurring EDB
+    # parser error reported as: Unknown option: -- C:\Program Files\PostgreSQL\18.
+    # Custom installation directories still use the documented `prefix=` entry.
+    $edbDefaultPrefix = [System.IO.Path]::GetFullPath((Join-Path $env:ProgramFiles 'PostgreSQL\18'))
+    $useEdbDefaultPrefix = [string]::Equals(
+        $InstallationDirectory,
+        $edbDefaultPrefix,
+        [System.StringComparison]::OrdinalIgnoreCase
+    )
+    if ($useEdbDefaultPrefix) {
+        Write-Host ("Using EDB's built-in installation directory; omitting the explicit prefix option: {0}" -f $InstallationDirectory)
+    }
+    else {
+        Write-Host ("Using the configured custom PostgreSQL installation directory: {0}" -f $InstallationDirectory)
+    }
+
     $optionLines = @(
         'mode=unattended',
-        'unattendedmodeui=none',
-        'prefix=' + $InstallationDirectory,
+        'unattendedmodeui=none'
+    )
+    if (-not $useEdbDefaultPrefix) {
+        $optionLines += 'prefix=' + $InstallationDirectory
+    }
+    $optionLines += @(
         'datadir=' + $DataDirectory,
         'serverport=' + $Port,
         'superaccount=postgres',
@@ -466,11 +490,39 @@ try {
     Invoke-XacionaModuleFunction -Module $script:XacionaProvisioningModule -FunctionName 'Set-XacionaPrivateFileAcl' -ArgumentTable @{ LiteralPath = $optionFilePath } | Out-Null
 
     Write-Host 'Installing the verified PostgreSQL server in unattended mode...'
-    $installerArguments = '--optionfile ' + (Quote-ProcessArgument -Value $optionFilePath)
+    # EDB's option file is a plain properties file: one key=value pair per
+    # line, with values left unquoted (including Windows paths containing spaces).
+    # Keep installation settings and secrets in that ACL-protected file. EDB
+    # documents debuglevel/debugtrace as installer command-line switches, so pass
+    # those separately. The debug trace stays inside this ACL-protected run
+    # directory and is moved to the protected diagnostics directory on failure.
+    # The option file itself is always deleted in finally.
+    $installerArguments = @(
+        '--optionfile'
+        (Quote-ProcessArgument -Value $optionFilePath)
+        '--debuglevel'
+        '4'
+        '--debugtrace'
+        (Quote-ProcessArgument -Value $debugTracePath)
+    ) -join ' '
     $process = Start-Process -FilePath ([System.IO.Path]::GetFullPath($InstallerPath)) `
-        -ArgumentList $installerArguments -Wait -PassThru -WindowStyle Hidden
+        -ArgumentList $installerArguments -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop
     if ([int]$process.ExitCode -ne 0) {
-        throw ("EDB PostgreSQL installer returned exit code {0}. The installer was not retried and no existing cluster was touched." -f $process.ExitCode)
+        if (Test-Path -LiteralPath $debugTracePath -PathType Leaf) {
+            $diagnosticsDirectory = Join-Path $stagingRoot 'Diagnostics'
+            New-Item -ItemType Directory -Path $diagnosticsDirectory -Force | Out-Null
+            Invoke-XacionaModuleFunction -Module $script:XacionaProvisioningModule `
+                -FunctionName 'Set-XacionaPrivateDirectoryAcl' -ArgumentTable @{ LiteralPath = $diagnosticsDirectory } | Out-Null
+            $traceName = 'postgresql-installer-{0}.debugtrace' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
+            $failureTracePath = Join-Path $diagnosticsDirectory $traceName
+            Move-Item -LiteralPath $debugTracePath -Destination $failureTracePath -ErrorAction Stop
+            Invoke-XacionaModuleFunction -Module $script:XacionaProvisioningModule `
+                -FunctionName 'Set-XacionaPrivateFileAcl' -ArgumentTable @{ LiteralPath = $failureTracePath } | Out-Null
+        }
+        if ($failureTracePath) {
+            throw ("EDB PostgreSQL installer returned exit code {0}. A protected diagnostic trace was saved to: {1}. The trace may contain sensitive configuration values; do not share it without redacting secrets." -f $process.ExitCode, $failureTracePath)
+        }
+        throw ("EDB PostgreSQL installer returned exit code {0}. No diagnostic trace was produced. The installer was not retried and no existing cluster was touched." -f $process.ExitCode)
     }
 
     $serviceInfo = Get-ServiceInstanceDetails -Name $ServiceName

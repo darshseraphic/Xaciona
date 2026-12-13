@@ -6,6 +6,7 @@ from threading import RLock
 from .config import DATABASE_SETTINGS, DatabaseSettings
 from .contracts import DatabaseBackend
 from .errors import DatabaseConfigurationError
+from .backends.postgresql import PostgreSQLBackend
 from .backends.sqlite import SQLiteBackend
 
 _BACKEND_CACHE: dict[DatabaseSettings, DatabaseBackend] = {}
@@ -23,11 +24,7 @@ def get_database_backend(settings: DatabaseSettings | None = None) -> DatabaseBa
         if resolved.backend == "sqlite":
             backend = SQLiteBackend(resolved)
         elif resolved.backend == "postgresql":
-            raise DatabaseConfigurationError(
-                "PostgreSQL connection settings are recognized, but the PostgreSQL "
-                "backend is not implemented yet. Keep XACIONA_DB_BACKEND=sqlite "
-                "until the PostgreSQL driver, schema and migrations are delivered."
-            )
+            backend = PostgreSQLBackend(resolved)
         else:
             raise DatabaseConfigurationError(
                 f"Database backend {resolved.backend!r} is not implemented in this XACIONA build."
@@ -45,9 +42,9 @@ def database_health_check(settings: DatabaseSettings | None = None) -> bool:
 def close_database_backend(settings: DatabaseSettings | None = None) -> None:
     """Close backend-owned resources and clear cached backend instances.
 
-    SQLite currently owns no persistent resources. This lifecycle hook is
-    intentionally present so future pooled backends can close their pools
-    cleanly during application shutdown.
+    SQLite and the current PostgreSQL adapter own no persistent resources.
+    This lifecycle hook is present so PG-3.6 can close the PostgreSQL pool
+    cleanly during application shutdown when pooling is introduced.
     """
     with _BACKEND_LOCK:
         if settings is not None:

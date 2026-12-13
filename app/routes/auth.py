@@ -51,9 +51,10 @@ def setup(body: SetupIn, request: core.Request, response: core.Response):
             already_completed = True
         else:
             uid = core.create_user(c, body.username, body.password, body.display_name, is_admin=True)
-            gid = c.execute("INSERT INTO groups (name, kind, created_by, created_at) VALUES ('General','chat',?,?)",
+            gid = c.execute("INSERT INTO groups (name, kind, created_by, created_at) VALUES ('General','chat',?,?) RETURNING id",
                             (uid, core.now())).lastrowid
-            c.execute("INSERT OR REPLACE INTO members VALUES (?,?,?)", (gid, uid, "admin"))
+            c.execute("INSERT INTO members (group_id,user_id,role) VALUES (?,?,?) "
+                "ON CONFLICT (group_id,user_id) DO UPDATE SET role=excluded.role", (gid, uid, "admin"))
             c.execute("UPDATE security_state SET value='1',updated_at=? WHERE key='bootstrap_completed'", (core.now(),))
             core._start_session(c, uid, request, response)
             user = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
@@ -116,15 +117,15 @@ async def signup(body: SignupIn):
         c.execute("BEGIN IMMEDIATE")
         if c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
             raise core.HTTPException(503, "The server administrator must finish first-time setup before sign-up")
-        if c.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+        if c.execute("SELECT 1 FROM users WHERE lower(username)=lower(?)", (username,)).fetchone():
             raise core.HTTPException(409, "That username is already taken")
-        if c.execute("SELECT 1 FROM join_requests WHERE username=?", (username,)).fetchone():
+        if c.execute("SELECT 1 FROM join_requests WHERE lower(username)=lower(?)", (username,)).fetchone():
             raise core.HTTPException(409, "A request for that username already exists")
         created = core.now()
         cur = c.execute(
             "INSERT INTO join_requests (username,password_hash,display_name,bio,avatar_mime,avatar_blob,"
             "request_token_hash,status,denied_count,data_purged,created_at,updated_at) "
-            "VALUES (?,?,?,?,?,?,?,'pending',0,0,?,?)",
+            "VALUES (?,?,?,?,?,?,?,'pending',0,0,?,?) RETURNING id",
             (username, core.hash_password(body.password), display_name, bio, avatar_mime, avatar_blob,
              core.hash_token(token), created, created))
         request_id = int(cur.lastrowid)
@@ -193,7 +194,7 @@ def login(body: LoginIn, request: core.Request, response: core.Response):
     user = None
     failed_target_user_id = None
     with core.db() as c:
-        row = c.execute("SELECT * FROM users WHERE username = ?", (body.username.strip(),)).fetchone()
+        row = c.execute("SELECT * FROM users WHERE lower(username) = lower(?)", (body.username.strip(),)).fetchone()
         # verify_password uses a dummy Argon2 hash for unknown users so invalid
         # username and invalid password responses retain similar timing.
         ok = core.verify_password(row["password_hash"] if row else None, body.password)
@@ -215,7 +216,9 @@ def login(body: LoginIn, request: core.Request, response: core.Response):
             c.execute("DELETE FROM sessions WHERE expires_at < ?", (core.now(),))
             if core._user_totp_ready(row):
                 challenge = core.new_token()
-                c.execute("INSERT OR REPLACE INTO login_challenges (token_hash,user_id,created_at,expires_at,attempts) VALUES (?,?,?,?,0)",
+                c.execute("INSERT INTO login_challenges (token_hash,user_id,created_at,expires_at,attempts) VALUES (?,?,?,?,0) "
+                          "ON CONFLICT (token_hash) DO UPDATE SET user_id=excluded.user_id, "
+                          "created_at=excluded.created_at, expires_at=excluded.expires_at, attempts=excluded.attempts",
                           (core.hash_token(challenge), row["id"], core.now(), core.now() + 300))
                 response.delete_cookie(core.COOKIE, path="/")
                 core.clear_csrf_cookie(response, secure=request.url.scheme == "https")

@@ -9,6 +9,7 @@ SCRIPTS = ROOT / "scripts" / "database" / "windows"
 INSTALL = (SCRIPTS / "install-postgresql.ps1").read_text(encoding="utf-8")
 CREDENTIALS = (SCRIPTS / "Xaciona.PostgreSQLCredentials.psm1").read_text(encoding="utf-8")
 SERVICE = (SCRIPTS / "ensure-postgresql-service.ps1").read_text(encoding="utf-8")
+DETECT = (SCRIPTS / "detect-postgresql.ps1").read_text(encoding="utf-8-sig")
 
 
 def test_installer_requires_uac_for_the_install_worker():
@@ -29,8 +30,10 @@ def test_installer_passes_secrets_only_through_acl_protected_option_file():
     assert "superpassword=' + $superPassword" in INSTALL
     assert "servicepassword=' + $servicePassword" in INSTALL
     assert "Set-XacionaPrivateFileAcl" in INSTALL
-    assert "--optionfile " in INSTALL
-    assert "$installerArguments = '--optionfile '" in INSTALL
+    assert "'--optionfile'" in INSTALL
+    assert "$installerArguments = @(" in INSTALL
+    assert "'--debuglevel'" in INSTALL
+    assert "'--debugtrace'" in INSTALL
     assert "superpassword=$superPassword" not in INSTALL
     assert "servicepassword=$servicePassword" not in INSTALL
 
@@ -56,8 +59,10 @@ def test_installer_only_reuses_the_exact_xaciona_owned_instance():
     assert "ReusedExistingInstallation = $true" in INSTALL
 
 def test_installer_persists_bootstrap_secret_with_shared_dpapi_provider():
-    assert "Xaciona.PostgreSQLCredentials.psm1" in INSTALL
-    assert "Get-OrCreate-XacionaProtectedCredential -RoleName 'postgres'" in INSTALL
+    assert "Xaciona.PostgreSQLCredentials.psd1" in INSTALL
+    assert "FunctionName 'Get-OrCreate-XacionaProtectedCredential'" in INSTALL
+    assert "-FunctionName 'Get-OrCreate-XacionaProtectedCredential'" in INSTALL
+    assert "-ArgumentTable @{ RoleName = 'postgres' }" in INSTALL
     assert "postgresql-superuser-bootstrap.dpapi" in CREDENTIALS
     assert "ConvertFrom-SecureString -SecureString $secure" in CREDENTIALS
     assert "Set-XacionaPrivateDirectoryAcl" in CREDENTIALS
@@ -98,3 +103,27 @@ def test_service_manager_preserves_original_configuration_and_fails_on_auto_conf
     assert "postgresql.auto.conf overrides listen_addresses" in SERVICE
     assert "postgresql.auto.conf overrides password_encryption" in SERVICE
     assert "postgresql.auto.conf overrides the configured PostgreSQL port" in SERVICE
+
+
+def test_detector_verifies_service_process_tree_when_windows_hides_executable_path():
+    assert "function Test-ListenerOwnedByDetectedService" in DETECT
+    assert "ListenerOwner.ExecutablePath" in DETECT
+    assert "ListenerOwner.ProcessName" in DETECT
+    assert "ListenerOwner.ParentProcessId" in DETECT
+    assert "Candidate.ServiceProcessId" in DETECT
+    assert "Win32_Service" in DETECT
+    assert "Win32_Process" in DETECT
+    assert "pg_ctl.exe" in DETECT
+    assert "postgres.exe" in DETECT
+    assert "serviceParts.DataDirectory" in DETECT
+    assert "TrimEnd([char[]]@([char]92))" in DETECT
+    assert "TrimEnd('')" not in DETECT
+    assert "VerifiedServiceProcessTree" in DETECT
+
+
+def test_detector_still_fails_closed_when_listener_cannot_be_correlated_to_exact_service():
+    assert "$listenerMatchesServiceProcessTree = Test-ListenerOwnedByDetectedService" in DETECT
+    assert "$listenerMatchesDetectedPostgres = ($listenerPathMatchesCandidate -or $listenerMatchesServiceProcessTree)" in DETECT
+    assert "$listenerIsUnverified = ($tcpListener -and -not $listenerMatchesDetectedPostgres)" in DETECT
+    assert "ListenerOwnerUnknown" in DETECT
+    assert "elseif ($one.TcpListenerPresent -and $one.ListenerOwnerUnverified)" in DETECT

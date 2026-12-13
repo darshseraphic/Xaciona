@@ -180,7 +180,7 @@ def initialize_audit_chain(conn) -> None:
     created_at = int(time.time())
     cursor = conn.execute(
         "INSERT INTO security_audit_checkpoints (created_at,kind,last_event_id,chain_head,legacy_digest,previous_checkpoint_hash,checkpoint_hash) "
-        "VALUES (?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?) RETURNING id",
         (created_at, "layer6_migration_baseline", last_event_id, chain_head, legacy_digest, None, ""),
     )
     checkpoint_id = int(cursor.lastrowid)
@@ -464,7 +464,7 @@ def archive_expired_events(conn, timestamp: int | None = None) -> int:
     previous_checkpoint_hash = str(latest_checkpoint["checkpoint_hash"])
     cursor = conn.execute(
         "INSERT INTO security_audit_checkpoints (created_at,kind,last_event_id,chain_head,legacy_digest,previous_checkpoint_hash,checkpoint_hash) "
-        "VALUES (?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?) RETURNING id",
         (now, "retention", checkpoint_event_id, chain_head, None, previous_checkpoint_hash, ""),
     )
     checkpoint_id = int(cursor.lastrowid)

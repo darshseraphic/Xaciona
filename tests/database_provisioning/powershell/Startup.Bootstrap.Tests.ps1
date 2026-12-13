@@ -259,11 +259,13 @@ Describe 'XACIONA one-click startup bootstrap scripts' {
         $info.Compatible | Should -BeTrue
     }
 
-    It 'keeps PostgreSQL provisioning deferred while SQLite is active' {
+    It 'prepares PostgreSQL automatically while keeping SQLite as the selected application backend' {
         $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
         $bootstrap = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts\bootstrap\windows\bootstrap-xaciona.ps1') -Raw
-        $bootstrap | Should -Match 'PostgreSQL is not installed during normal startup'
-        $bootstrap | Should -Match 'PostgreSQL application backend'
+        $bootstrap | Should -Match 'ensure-postgresql-stack.ps1'
+        $bootstrap | Should -Match 'XACIONA_SKIP_POSTGRESQL_SETUP'
+        $bootstrap | Should -Match "ActiveApplicationBackend = 'sqlite'"
+        $bootstrap | Should -Match 'PG-3.6 through PG-3.9 and PG-10 acceptance'
     }
 }
 

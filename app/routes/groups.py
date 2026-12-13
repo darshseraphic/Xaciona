@@ -340,7 +340,7 @@ async def create_group(body: GroupIn, request: core.Request, admin: dict = core.
             raise core.HTTPException(413, "Group images must be 5 MB or smaller")
     with core.db() as c:
         try:
-            gid = c.execute("INSERT INTO groups (name, kind, created_by, created_at, bio, avatar_mime, avatar_blob) VALUES (?,?,?,?,?,?,?)",
+            gid = c.execute("INSERT INTO groups (name, kind, created_by, created_at, bio, avatar_mime, avatar_blob) VALUES (?,?,?,?,?,?,?) RETURNING id",
                             (name, body.kind, admin["id"], core.now(), bio, avatar_mime, avatar_blob)).lastrowid
         except Exception as exc:
             if not is_database_integrity_error(exc):
@@ -348,7 +348,7 @@ async def create_group(body: GroupIn, request: core.Request, admin: dict = core.
             raise core.HTTPException(409, "A group with that name already exists")
         c.execute("INSERT INTO members VALUES (?,?,?)", (gid, admin["id"], "admin"))
         for uname in body.members:
-            u = c.execute("SELECT id FROM users WHERE username = ? AND is_active = 1", (uname.strip(),)).fetchone()
+            u = c.execute("SELECT id FROM users WHERE lower(username) = lower(?) AND is_active = 1", (uname.strip(),)).fetchone()
             if u:
                 c.execute("INSERT OR IGNORE INTO members VALUES (?,?,?)", (gid, u["id"], "member"))
         g = core.get_group(c, gid)
@@ -398,7 +398,7 @@ async def open_dm(body: DMIn, user: dict = core.Depends(core.current_user)):
         g = c.execute("SELECT * FROM groups WHERE name = ?", (name,)).fetchone()
         if not g:
             prefs = core.ensure_user_settings(c, user["id"])
-            gid = c.execute("INSERT INTO groups (name, kind, created_by, created_at) VALUES (?,?,?,?)",
+            gid = c.execute("INSERT INTO groups (name, kind, created_by, created_at) VALUES (?,?,?,?) RETURNING id",
                             (name, "dm", user["id"], core.now())).lastrowid
             c.execute("UPDATE groups SET disappearing_seconds=? WHERE id=?",
                       (prefs["default_disappearing_seconds"], gid))
@@ -435,7 +435,8 @@ async def set_member(gid: int, uid: int, body: MemberIn, user: dict = core.Depen
             raise core.HTTPException(403, "Only group admins can change members")
         if not c.execute("SELECT 1 FROM users WHERE id = ? AND is_active = 1", (uid,)).fetchone():
             raise core.HTTPException(404, "User not found")
-        c.execute("INSERT OR REPLACE INTO members VALUES (?,?,?)", (gid, uid, body.role))
+        c.execute("INSERT INTO members (group_id,user_id,role) VALUES (?,?,?) "
+            "ON CONFLICT (group_id,user_id) DO UPDATE SET role=excluded.role", (gid, uid, body.role))
         ids = core.member_ids(c, gid)
     await core.hub.send_to_users(ids, {"type": "members_changed", "group_id": gid})
     await core.hub.send_to_users([uid], {"type": "groups_changed"})

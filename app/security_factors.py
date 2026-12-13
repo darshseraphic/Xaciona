@@ -34,7 +34,10 @@ def _totp_fernet() -> core.Fernet:
     path = core.DATA_DIR / "totp.key"
     if not path.exists():
         # Never silently rotate the key when existing authenticator seeds depend on it.
-        if core.DB_PATH.exists():
+        # Check the configured backend, not DB_PATH (which is SQLite-specific).
+        # A PostgreSQL deployment can contain encrypted TOTP seeds even when no
+        # local officechat.db file exists; never generate a replacement key over them.
+        if core.database_health_check():
             with core.db() as probe:
                 columns = core.get_database_backend().table_columns(probe, "users")
                 if "totp_secret_enc" in columns and probe.execute(

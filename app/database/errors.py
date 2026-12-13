@@ -2,7 +2,7 @@
 
 Application code should depend on these errors rather than importing a
 specific database driver's exception classes. Concrete backends register their
-own driver exception types when they are introduced.
+own driver exception types at their lazy driver boundary.
 """
 from __future__ import annotations
 
@@ -78,9 +78,9 @@ def register_database_driver_errors(
 ) -> None:
     """Register exception classes exposed by a database driver.
 
-    A future PostgreSQL backend can register Psycopg's exception classes
-    without making Psycopg a dependency of the current SQLite installation.
-    Re-registering the same class is harmless.
+    The PostgreSQL backend registers Psycopg's exception classes lazily, so
+    SQLite-only installations can still import the database package without
+    importing the PostgreSQL driver. Re-registering the same class is harmless.
     """
     supplied = {
         "integrity": integrity,

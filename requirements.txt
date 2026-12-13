@@ -6,3 +6,5 @@ cryptography>=42      # only used to generate the optional self-signed HTTPS cer
 zeroconf>=0.131       # optional: lets people open http(s)://xaciona.local
 qrcode>=7.4          # required for authenticator-app TOTP QR codes
 psutil>=5.9.8,<8       # server CPU, memory, disk, and network monitoring
+psycopg[binary]>=3.3.10,<3.4  # Psycopg 3 with bundled libpq for Windows
+psycopg_pool>=3.2,<4  # Psycopg 3 synchronous connection pool

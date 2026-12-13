@@ -224,6 +224,40 @@ for _router in (
     app.include_router(_router)
 
 
+# FastAPI 0.137.2+ stores included routers as nested route contexts instead of
+# flattening every APIRoute into app.routes. Use the public iterator when present;
+# fall back to the flat route list on older FastAPI versions.
+try:
+    from fastapi.routing import iter_route_contexts as _iter_route_contexts
+except ImportError:  # FastAPI versions before 0.137.2
+    _iter_route_contexts = None
+
+
+def _effective_http_route_pairs():
+    if _iter_route_contexts is not None:
+        for _context in _iter_route_contexts(app.routes):
+            _route = getattr(_context, "route", None)
+            if _route is None:
+                _route = getattr(_context, "original_route", None)
+            _path = getattr(_context, "path", None) or getattr(_route, "path", None)
+            _methods = (
+                getattr(_context, "methods", None)
+                or getattr(_route, "methods", None)
+                or ()
+            )
+            if _path:
+                for _method in _methods:
+                    yield str(_method).upper(), _path
+        return
+
+    for _route in app.routes:
+        _path = getattr(_route, "path", None)
+        _methods = getattr(_route, "methods", None) or ()
+        if _path:
+            for _method in _methods:
+                yield str(_method).upper(), _path
+
+
 # Fail fast if the poll API is accidentally omitted during route registration.
 # This turns a confusing browser-side 404 into a clear startup error.
 _required_poll_routes = {
@@ -231,11 +265,7 @@ _required_poll_routes = {
     ("GET", "/api/polls/{poll_id}/votes"),
     ("POST", "/api/polls/{poll_id}/vote"),
 }
-_registered_routes = {
-    (method, route.path)
-    for route in app.routes
-    for method in (getattr(route, "methods", None) or set())
-}
+_registered_routes = set(_effective_http_route_pairs())
 _missing_poll_routes = _required_poll_routes - _registered_routes
 if _missing_poll_routes:
     logger.error(

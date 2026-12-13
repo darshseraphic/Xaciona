@@ -220,12 +220,12 @@ restricted to the installing user and SYSTEM, then deleted after the installer
 returns. The installer enables only `server` and `commandlinetools`; pgAdmin
 and StackBuilder are omitted.
 
-The initial defaults are:
+The current canonical defaults (superseding the original PG-2 ProgramData data-directory proposal) are:
 
 | Setting | Value |
 |---|---|
 | Installation directory | `%ProgramFiles%\PostgreSQL\18` |
-| Data directory | `%ProgramData%\XACIONA\PostgreSQL\18\data` |
+| Data directory | `%ProgramFiles%\PostgreSQL\18\data` |
 | Windows service | `XacionaPostgreSQL18` |
 | Windows service account | `xaciona_pgsvc18` |
 | PostgreSQL bootstrap superuser | `postgres` |
