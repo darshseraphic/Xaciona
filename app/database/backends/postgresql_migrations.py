@@ -86,12 +86,46 @@ def _verify_pg33_baseline(connection: DatabaseConnection, backend: Any) -> None:
 
 
 _PG33_BASELINE_CHECKSUM = hashlib.sha256(SCHEMA_SQL.encode("utf-8")).hexdigest()
+
+
+def _apply_pg6_file_poll_workload_indexes(connection: DatabaseConnection, backend: Any) -> None:
+    """Add selective indexes for high-volume file lookups and upload lifecycle queries.
+
+    This is an additive forward-only migration. Existing PG-3.3 baseline DDL and
+    its checksum remain immutable. PG-6 runs it transactionally on the isolated
+    staging database before importing file metadata and blob references.
+    """
+    statements = (
+        "CREATE INDEX IF NOT EXISTS idx_files_group_id ON xaciona.files (group_id)",
+        "CREATE INDEX IF NOT EXISTS idx_files_uploader_id ON xaciona.files (uploader_id)",
+        "CREATE INDEX IF NOT EXISTS idx_uploads_user_created ON xaciona.uploads (user_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_uploads_created ON xaciona.uploads (created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_poll_votes_poll_user ON xaciona.poll_votes (poll_id, user_id)",
+    )
+    for statement in statements:
+        connection.execute(statement)
+
+
+PG6_REQUIRED_INDEXES = (
+    "idx_files_group_id",
+    "idx_files_uploader_id",
+    "idx_uploads_user_created",
+    "idx_uploads_created",
+    "idx_poll_votes_poll_user",
+)
+
 POSTGRESQL_MIGRATIONS: tuple[PostgreSQLMigration, ...] = (
     PostgreSQLMigration(
         version="0001",
         name="postgresql_pg33_application_schema_baseline",
         apply=_verify_pg33_baseline,
         checksum=_PG33_BASELINE_CHECKSUM,
+        transactional=True,
+    ),
+    PostgreSQLMigration(
+        version="0002",
+        name="pg6_file_poll_workload_indexes",
+        apply=_apply_pg6_file_poll_workload_indexes,
         transactional=True,
     ),
 )
@@ -369,6 +403,7 @@ __all__ = [
     "PostgreSQLMigrationRecord",
     "PostgreSQLMigrationStatus",
     "POSTGRESQL_MIGRATIONS",
+    "PG6_REQUIRED_INDEXES",
     "postgresql_migration_status",
     "initialize_postgresql_schema_and_migrations",
 ]

@@ -109,10 +109,12 @@ def test_pg33_baseline_is_recorded_only_after_schema_validation():
 
     status = initialize_postgresql_schema_and_migrations(connection, backend)
 
-    assert status.current_version == "0001"
+    assert status.current_version == "0002"
     assert status.is_up_to_date
-    assert len(status.applied) == 1
+    assert len(status.applied) == 2
     assert status.applied[0].name == "postgresql_pg33_application_schema_baseline"
+    assert status.applied[1].name == "pg6_file_poll_workload_indexes"
+    assert any("CREATE INDEX IF NOT EXISTS idx_files_group_id" in sql for sql, _ in connection.calls)
     assert backend.validated == 1
     assert backend.prepared_users == ["xaciona_owner"]
     assert any("pg_advisory_xact_lock" in sql for sql, _ in connection.calls)
@@ -135,8 +137,8 @@ def test_pg34_baseline_is_idempotent():
     first = initialize_postgresql_schema_and_migrations(connection, backend)
     second = initialize_postgresql_schema_and_migrations(connection, backend)
 
-    assert first.current_version == second.current_version == "0001"
-    assert len(connection.records) == 1
+    assert first.current_version == second.current_version == "0002"
+    assert len(connection.records) == 2
     assert backend.validated == 1
 
 
@@ -203,3 +205,26 @@ def test_registry_rejects_non_transactional_migrations_until_runner_supports_the
     )
     with pytest.raises(DatabaseMigrationError, match="transactional migrations only"):
         _validate_registry((migration,))
+
+
+def test_pg6_file_and_upload_indexes_are_a_forward_only_migration():
+    from app.database.backends.postgresql_migrations import PG6_REQUIRED_INDEXES
+
+    assert tuple(migration.version for migration in POSTGRESQL_MIGRATIONS) == ("0001", "0002")
+    connection = Connection()
+    backend = Backend()
+
+    status = initialize_postgresql_schema_and_migrations(connection, backend)
+
+    executed_indexes = {
+        sql.split("idx_")[1].split()[0]
+        for sql, _ in connection.calls
+        if "CREATE INDEX IF NOT EXISTS idx_" in sql
+    }
+    assert status.current_version == "0002"
+    assert set(PG6_REQUIRED_INDEXES) == {"idx_" + name for name in executed_indexes}
+    assert any("idx_files_group_id" in sql for sql, _ in connection.calls)
+    assert any("idx_files_uploader_id" in sql for sql, _ in connection.calls)
+    assert any("idx_uploads_user_created" in sql for sql, _ in connection.calls)
+    assert any("idx_uploads_created" in sql for sql, _ in connection.calls)
+    assert any("idx_poll_votes_poll_user" in sql for sql, _ in connection.calls)
