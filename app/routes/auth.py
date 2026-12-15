@@ -243,6 +243,7 @@ def login(body: LoginIn, request: core.Request, response: core.Response):
                           "ON CONFLICT (token_hash) DO UPDATE SET user_id=excluded.user_id, "
                           "created_at=excluded.created_at, expires_at=excluded.expires_at, attempts=excluded.attempts",
                           (core.hash_token(challenge), row["id"], core.now(), core.now() + 300))
+                challenge_cache_to_set = (core.hash_token(challenge), int(row["id"]), core.now() + 300)
                 response.delete_cookie(core.COOKIE, path="/")
                 core.clear_csrf_cookie(response, secure=request.url.scheme == "https")
                 response.set_cookie(core.TOTP_CHALLENGE_COOKIE, challenge, max_age=300, httponly=True,
@@ -267,6 +268,8 @@ def login(body: LoginIn, request: core.Request, response: core.Response):
         raise core.HTTPException(401, "Wrong username or password")
     core._clear_failed_verification(failure_rules)
     if requires_2fa:
+        if challenge_cache_to_set is not None:
+            core.cache_login_challenge(*challenge_cache_to_set)
         return {"requires_2fa": True}
     response.delete_cookie(core.TOTP_CHALLENGE_COOKIE, path="/")
     return core.public_user(user)
@@ -285,16 +288,28 @@ def login_two_factor(body: TOTPVerifyIn, request: core.Request, response: core.R
     if bool(body.code) == bool(body.recovery_code):
         raise core.HTTPException(422, "Enter either an authenticator code or a recovery code")
     token_hash_value = core.hash_token(challenge)
+    cached_challenge = core.get_login_challenge_cache(token_hash_value)
     with core.db() as c:
         challenge_row = c.execute(
-            "SELECT lc.user_id,u.is_active,u.totp_enabled FROM login_challenges lc JOIN users u ON u.id=lc.user_id "
+            "SELECT lc.user_id,lc.expires_at,u.is_active,u.totp_enabled FROM login_challenges lc JOIN users u ON u.id=lc.user_id "
             "WHERE lc.token_hash=? AND lc.expires_at>?", (token_hash_value, core.now())
         ).fetchone()
     if not challenge_row or not challenge_row["is_active"] or not challenge_row["totp_enabled"]:
         with core.db() as c:
             c.execute("DELETE FROM login_challenges WHERE token_hash=?", (token_hash_value,))
+        core.clear_login_challenge_cache(token_hash_value)
         response.delete_cookie(core.TOTP_CHALLENGE_COOKIE, path="/")
         raise core.HTTPException(401, "Your sign-in verification expired. Please log in again.")
+    expected_cached_metadata = (int(challenge_row["user_id"]), int(challenge_row["expires_at"]))
+    if cached_challenge is not None and cached_challenge != expected_cached_metadata:
+        # Redis is a disposable cache, never an authentication authority. Drop
+        # stale/corrupt metadata and rehydrate it from the durable challenge row.
+        core.clear_login_challenge_cache(token_hash_value)
+        cached_challenge = None
+    if cached_challenge is None:
+        core.cache_login_challenge(
+            token_hash_value, expected_cached_metadata[0], expected_cached_metadata[1]
+        )
 
     failure_rules = core._totp_failure_rules(core._request_ip(request), int(challenge_row["user_id"]))
     core._check_failure_limit(failure_rules[:1], "Too many verification attempts. Please try signing in again later.")
@@ -351,6 +366,11 @@ def login_two_factor(body: TOTPVerifyIn, request: core.Request, response: core.R
                 core._audit_security_event(c, request, event_type="login_success", result="success",
                                       actor_user_id=int(row["id"]), metadata={"factor": "totp" if body.code else "recovery_code"})
     if invalid_code:
+        redis_attempts = core.record_login_challenge_attempt(token_hash_value)
+        if redis_attempts is not None and redis_attempts >= 5:
+            challenge_exhausted = True
+            with core.db() as c:
+                c.execute("DELETE FROM login_challenges WHERE token_hash=?", (token_hash_value,))
         cooldown = core._record_failed_verification(failure_rules, request, int(challenge_row["user_id"]))
         if challenge_exhausted or cooldown:
             error_status, error_message = 429, "Too many verification attempts. Please log in again later."
@@ -358,11 +378,13 @@ def login_two_factor(body: TOTPVerifyIn, request: core.Request, response: core.R
             error_status, error_message = 401, "That authenticator or recovery code is incorrect, expired, or already used."
     if error_status:
         if error_status == 429 or "expired" in (error_message or ""):
+            core.clear_login_challenge_cache(token_hash_value)
             response.delete_cookie(core.TOTP_CHALLENGE_COOKIE, path="/")
         retry = max(1, cooldown) if error_status == 429 and invalid_code else (60 if error_status == 429 else 0)
         headers = {"Retry-After": str(retry)} if retry else None
         raise core.HTTPException(error_status, error_message, headers=headers)
     core._clear_failed_verification(failure_rules)
+    core.clear_login_challenge_cache(token_hash_value)
     response.delete_cookie(core.TOTP_CHALLENGE_COOKIE, path="/")
     return core.public_user(user)
 

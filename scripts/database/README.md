@@ -4,9 +4,10 @@ This directory contains the PostgreSQL version policy, read-only local-instance
 inventory, secure installer acquisition, unattended Windows installation,
 XACIONA-specific Windows service management, database/role initialization,
 DPAPI credential storage, and the automatic PG-3.3–PG-3.5 preparation runner.
-PostgreSQL is prepared and validated by normal Windows startup, but SQLite
-remains the selected application backend until PG-3.6–PG-3.9 and PG-10
-production acceptance are complete.
+PostgreSQL infrastructure and PG-3 runtime/regression acceptance are complete.
+SQLite remains the selected production/source-of-truth backend through PG-4–PG-9
+and until the PG-10 production cutover gates are formally accepted. PG-4 now
+starts with a read-only authentication/account inventory before any data import.
 
 The normal Windows user entry point is to double-click `start.bat`. It invokes
 `bootstrap-xaciona.ps1`, which prepares Python and dependencies and then calls
@@ -378,11 +379,12 @@ PostgreSQL service/database preparation. The smoke tests use the protected
 remains at the least-privilege preparation baseline and is not used for these
 checks.
 
-**Production cutover is not complete.** PG-3.6 connection pooling, PG-3.7
-permissions, PG-3.8 application integration, PG-3.9 full live runtime
-verification, and PG-10 regression/cutover acceptance must still pass before
-`XACIONA_DB_BACKEND=postgresql` may be selected. SQLite remains the active
-application backend.
+**Production cutover is not complete.** PostgreSQL infrastructure (PG-3.1–PG-3.8)
+and PG-3.9 runtime/regression acceptance are complete for the isolated test
+configuration. SQLite remains the active application backend while PG-4–PG-9
+data migration, PG-11 backup/recovery acceptance, and PG-10 production
+cutover/reconciliation gates remain outstanding. Do not select
+`XACIONA_DB_BACKEND=postgresql` for production until PG-10 is formally accepted.
 
 Focused validation command:
 
@@ -393,3 +395,158 @@ python -m pytest tests/database tests/database_provisioning -q
 The Python tests validate source behavior and contracts. They do not replace a
 real Windows/UAC/DPAPI/EDB installer acceptance run or live PostgreSQL startup
 checks.
+
+## PG-4.1: read-only authentication/account preflight
+
+PG-4.1 does not migrate data. It inventories the configured SQLite
+`officechat.db` in read-only URI mode, enables SQLite `query_only`, and checks
+the PG-4 account-table contract, database integrity, foreign keys, account and
+registration states, sessions, login challenges, privacy relationships, the
+one-way first-administrator bootstrap marker, and the original TOTP key when
+encrypted TOTP data exists. It optionally checks the isolated PostgreSQL target
+using the restricted `xaciona_app` role in a read-only transaction. It verifies that the runtime role cannot create database/schema objects, create temporary DB objects, bypass RLS, inherit elevated role privileges, assume other roles through role membership, or read the schema-migration ledger.
+
+Run from the project root under the Windows profile that owns the existing
+DPAPI PostgreSQL credential:
+
+```powershell
+.\scripts\database\windows\PG4-Run-AuthAccountPreflight.ps1
+```
+
+By default, the PostgreSQL check targets `xaciona_pg39_test`. The wrapper never
+starts/stops PostgreSQL and does not accept passwords on the command line. Use
+`-SkipPostgreSQL` for SQLite-only inventory or `-SQLitePath` to select an
+explicit SQLite source file. Reports are written under
+`%LOCALAPPDATA%\XACIONA\PG41-Preflight` and should remain local.
+
+The Python-only unit suite is:
+
+```powershell
+python -m pytest tests/database_migration/test_pg4_preflight.py -q
+```
+
+Read `docs/PG-4.1-PREFLIGHT.md` before running the tool. Do not proceed to
+PG-4.2 while the preflight is blocked. PG-4.1 never writes to either database,
+never generates/replaces `totp.key`, and never authorizes cutover.
+
+## PG-4.2: user and authentication credential migration
+
+PG-4.2 imports only `users` and the `security_state.bootstrap_completed`
+bootstrap guard. It preserves user IDs, password hashes, encrypted TOTP data,
+replay counters, profile fields, avatar blobs and timestamps. It does not import
+join requests, settings/privacy, sessions/challenges, recovery codes or PG-7
+security/audit records.
+
+Provision a fresh isolated `xaciona_pg42_<suffix>` database with the established
+PG-3 schema/migration baseline. Run PG-4.1 against the same database:
+
+```powershell
+.\scripts\database\windows\PG4-Run-AuthAccountPreflight.ps1 `
+  -PostgreSQLDatabase 'xaciona_pg42_test'
+```
+
+PG-4.2 requires the PG-4.1 report to be no more than 24 hours old and have
+`status=passed` (warnings are not accepted). Then run the dry-run:
+
+```powershell
+.\scripts\database\windows\PG4-Run-UserCredentialMigration.ps1 `
+  -PreflightReport '<path-to-pg41-report.json>'
+```
+
+Only after reviewing `ready_for_apply` should the operator run with `-Apply`.
+Use `-VerifyOnly` after a successful import. The wrapper uses the existing
+DPAPI-protected `xaciona_migrator` credential, target database
+`xaciona_pg42_test` by default, and writes sanitized reports to
+`%LOCALAPPDATA%\XACIONA\PG42-Reports`. See
+`docs/PG-4.2-USER-CREDENTIAL-MIGRATION.md` for complete safeguards and tests.
+
+### Optional Redis runtime service
+
+Redis is optional and disabled by default. PG-4.2 integrates Redis only as a
+disposable secondary layer for login/TOTP request budgets, brute-force cooldowns,
+temporary OTP attempt counters and challenge metadata. PostgreSQL remains the
+source of truth and the actual PostgreSQL challenge record is required to
+complete authentication. Redis outage falls back to durable database-backed
+protections. A Redis operation failure opens a local fallback circuit; restart
+XACIONA after Redis is restored to re-enable the optional service. Install
+`requirements-redis.txt` only when enabling Redis.
+
+All workers sharing the same deployment must use the same protected
+`data/rate_limit.key`; do not rotate it while rate-limit records exist.
+Use a dedicated Redis ACL user (not `default`), an `xaciona:*` key namespace,
+loopback-only `redis://` or verified-TLS `rediss://` for remote connections.
+Supply the URL through protected process-level secret injection; do not commit
+credentials or place them in command-line arguments. User-profile/API-response
+caching and general distributed coordination are deferred to PG-8. See the
+PG-4.2 guide for the minimum ACL command/key permissions and operational policy.
+
+## PG-4.3–PG-4.6: combined account-state migration and acceptance
+
+PG-4.3 through PG-4.6 are delivered through one orchestrated pipeline rather than
+four independent importer runs. PG-4.2 must already be applied and independently
+verified; its `users` rows and `security_state.bootstrap_completed` marker are
+rechecked before this stage. This phase imports only:
+
+- PG-4.3: every `join_requests` row, preserving status, denial counters and
+  `data_purged` semantics. It never restores fields that were already purged.
+- PG-4.4: explicit `user_settings` and `privacy_exceptions` rows. User profile,
+  biography and avatar fields were already copied with `users` in PG-4.2.
+- PG-4.5: unexpired `sessions` and `login_challenges`; expired rows are counted
+  as intentional exclusions and remain untouched in SQLite.
+- PG-4.6: complete digest/FK/bootstrap/sequence reconciliation and an actual
+  application-role session resolver probe through `app.auth_context`.
+
+All five table sets are imported in one PostgreSQL transaction. A failed
+constraint or reconciliation check rolls back the entire import. The wrapper
+then tests a synthetic valid, expired and revoked session using the real
+`xaciona_app` identity and removes all temporary probe rows. This runtime probe
+is not a complete HTTP password/TOTP/browser login test. Redis is not used by
+this data migration and remains non-authoritative.
+
+Run from the project root with the same Windows profile that owns the DPAPI
+credentials. The two prerequisite reports from this host must be less than 24
+hours old and refer to the same SQLite source and `xaciona_pg42_test` database.
+The PG-4.2 prerequisite must be its successful **verify-only** report.
+
+```powershell
+$PG41 = "$env:LOCALAPPDATA\XACIONA\PG41-Preflight\PG41-preflight-20261215-172809-711-82a5b672.json"
+$PG42 = "$env:LOCALAPPDATA\XACIONA\PG42-Reports\PG42-users-20261215-173522-814-bff90422.json"
+
+# 1. Dry-run: no migrated-row writes. Review all counts/exclusions.
+.\scripts\database\windows\PG4-Run-AccountStateMigration.ps1 `
+  -PreflightReport $PG41 `
+  -UserMigrationReport $PG42
+
+# 2. Apply once, only after the dry-run is reviewed.
+.\scripts\database\windows\PG4-Run-AccountStateMigration.ps1 `
+  -PreflightReport $PG41 `
+  -UserMigrationReport $PG42 `
+  -Apply
+
+# 3. Verify the committed data against the original apply report.
+$StateApplyReport = '<full-path-to-original-PG43-46-account-state-apply-report.json>'
+.\scripts\database\windows\PG4-Run-AccountStateMigration.ps1 `
+  -PreflightReport $PG41 `
+  -UserMigrationReport $PG42 `
+  -StateMigrationReport $StateApplyReport `
+  -VerifyOnly
+```
+
+The default mode is dry-run. Apply is one-time; do not repeat it after a
+successful/committed import. If the wrapper reports a PG-4.6 runtime failure
+after data commit, keep the combined apply report and use `-VerifyOnly` after
+resolving the runtime issue. The data report and runtime report are stored under
+`%LOCALAPPDATA%\XACIONA\PG43-46-Reports`; keep them local and do not commit them.
+
+Python unit tests:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q `
+  tests\database_migration\test_pg4_account_state.py `
+  tests\database_migration\test_pg4_accounts.py `
+  tests\database_migration\test_pg4_preflight.py
+```
+
+Read `docs/PG-4.3-4.6-ACCOUNT-STATE-MIGRATION.md` for complete table ownership,
+source-protection, report and acceptance details. Host acceptance is pending
+until the combined command completes on the Windows/PostgreSQL staging host.

@@ -51,6 +51,8 @@ async def lifespan(_: FastAPI):
 
         core.logger.info("XACIONA startup: verifying persistent rate-limit key")
         core.initialize_rate_limit_key()
+        redis_available = core.initialize_redis_ephemeral()
+        core.logger.info("XACIONA Redis ephemeral auth service available=%s", redis_available)
         core._upload_chunk_semaphore = asyncio.Semaphore(core.MAX_CONCURRENT_CHUNK_REQUESTS)
         core._signup_body_semaphore = asyncio.Semaphore(core.MAX_CONCURRENT_SIGNUP_BODIES)
         disable_maintenance = core.os.environ.get("XACIONA_DISABLE_BACKGROUND_MAINTENANCE", "").strip().casefold() in {
@@ -77,6 +79,10 @@ async def lifespan(_: FastAPI):
         finally:
             core._upload_chunk_semaphore = None
             core._signup_body_semaphore = None
+            try:
+                core.close_redis_ephemeral()
+            except Exception:
+                core.logger.exception("XACIONA Redis ephemeral service shutdown failed")
             try:
                 core.close_database_backend()
             except Exception:

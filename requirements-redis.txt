@@ -1,0 +1,2 @@
+# Optional Redis runtime support. Install only when XACIONA_REDIS_ENABLED=1.
+redis>=5,<8

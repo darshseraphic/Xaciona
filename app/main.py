@@ -58,7 +58,8 @@ from .rate_limit import (
     POLICIES as RATE_LIMIT_POLICIES, initialize_key as initialize_rate_limit_key,
     consume_request_budget, check_failure_rules, record_failures, clear_failure_buckets,
     cleanup_rate_limit_data, dashboard_summary as rate_limit_dashboard_summary,
-    mask_address as _mask_security_address,
+    mask_address as _mask_security_address, cache_login_challenge,
+    get_login_challenge_cache, record_login_challenge_attempt, clear_login_challenge_cache,
 )
 from cryptography.fernet import Fernet
 import qrcode
@@ -137,6 +138,7 @@ from .privacy import (
     public_user, VISIBILITY_VALUES, PRIVACY_FIELDS, ensure_user_settings, is_contact,
     can_view_user_field, public_user_for, visible_online_ids, is_blocked_between,
 )
+from .redis_ephemeral import initialize as initialize_redis_ephemeral, close as close_redis_ephemeral
 from .rate_limit_helpers import (
     _rate_limit_reject, _request_budget_or_429, _login_failure_rules, _totp_failure_rules,
     _reauth_failure_rules, _check_failure_limit, _record_failed_verification,

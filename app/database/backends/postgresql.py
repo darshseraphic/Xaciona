@@ -454,7 +454,7 @@ class PostgreSQLBackend:
     def migration_status(self, connection: DatabaseConnection) -> DatabaseMigrationStatus:
         if self.settings.postgres_user != "xaciona_migrator":
             raise DatabaseInitializationError(
-                "PostgreSQL PG-3.3/PG-3.4 migration status requires the controlled "
+                "PostgreSQL migration status requires the controlled "
                 "xaciona_migrator connection; application credentials cannot inspect migration history."
             )
         from .postgresql_migrations import postgresql_migration_status

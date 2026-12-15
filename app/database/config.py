@@ -1,9 +1,9 @@
 """Centralized database configuration.
 
-PG-1 established PostgreSQL connection and pool settings. PG-3.1/PG-3.2 add
-the Psycopg driver boundary and backend connection lifecycle. PostgreSQL
-schema creation, versioned migrations, SQL compatibility and application
-cutover remain separate later phases. SQLite remains the default backend.
+PostgreSQL connectivity, schema, versioned migrations, SQL compatibility,
+connection pooling and application integration are implemented. SQLite remains
+the default/production backend while PG-4–PG-9 data migration and PG-10
+production cutover acceptance remain outstanding.
 """
 from __future__ import annotations
 
@@ -138,8 +138,9 @@ def load_database_settings(
 
     Both ``XACIONA_DB_*`` and the conventional ``DATABASE_*`` names are
     accepted. XACIONA-prefixed names take precedence when both are present.
-    Selecting PostgreSQL constructs its backend adapter; schema initialization
-    remains intentionally unavailable until PG-3.3/PG-3.4 are completed.
+    Selecting PostgreSQL constructs its backend adapter. Schema initialization
+    and versioned migrations are controlled by the dedicated migrator identity;
+    production cutover remains gated by PG-10 acceptance.
     """
     source = os.environ if environ is None else environ
 

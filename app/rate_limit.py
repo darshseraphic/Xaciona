@@ -21,6 +21,7 @@ from typing import Iterable
 from .config import DATA_DIR
 from .db import db, get_database_backend
 from .audit import write_event as _write_audit_event
+from . import redis_ephemeral
 
 log = logging.getLogger("xaciona.security.rate_limit")
 
@@ -187,7 +188,12 @@ def _event(c, scope: str, key_hash: str, event_type: str, retry_after: int,
 
 def consume_request_budget(scope: str, raw_key: str, limit: int, period_seconds: int,
                            *, source_hint: str | None = None, timestamp: int | None = None) -> int:
-    """Consume one token; return 0 when allowed or Retry-After seconds when blocked."""
+    """Consume a durable DB token and an optional Redis auth guard.
+
+    PostgreSQL/SQLite remains authoritative. Redis is an additional
+    cross-worker guard for login and TOTP request budgets; an outage simply
+    falls back to the already-persistent database bucket.
+    """
     if limit < 1 or period_seconds < 1:
         raise ValueError("Rate-limit budgets must have positive limits and periods")
     ts = int(timestamp if timestamp is not None else time.time())
@@ -207,21 +213,23 @@ def consume_request_budget(scope: str, raw_key: str, limit: int, period_seconds:
             updated_at = max(previous_time, ts)
         if tokens >= 1.0:
             tokens -= 1.0
-            c.execute(
-                "INSERT INTO rate_limit_buckets (scope,key_hash,tokens,updated_at,window_started_at,counter,consecutive_failures,blocked_until,penalty_level) "
-                "VALUES (?,?,?, ?,0,0,0,0,0) ON CONFLICT(scope,key_hash) DO UPDATE SET tokens=excluded.tokens,updated_at=excluded.updated_at",
-                (scope, key_hash, tokens, updated_at),
-            )
-            return 0
-        retry_after = max(1, int((1.0 - tokens) / refill_per_second) + 1)
+            database_retry = 0
+        else:
+            database_retry = max(1, int((1.0 - tokens) / refill_per_second) + 1)
         c.execute(
             "INSERT INTO rate_limit_buckets (scope,key_hash,tokens,updated_at,window_started_at,counter,consecutive_failures,blocked_until,penalty_level) "
             "VALUES (?,?,?, ?,0,0,0,0,0) ON CONFLICT(scope,key_hash) DO UPDATE SET tokens=excluded.tokens,updated_at=excluded.updated_at",
             (scope, key_hash, tokens, updated_at),
         )
-        _event(c, scope, key_hash, "request_throttled", retry_after, source_hint,
-               metadata={"limit": limit, "period_seconds": period_seconds}, timestamp=ts)
-        return retry_after
+        if database_retry:
+            _event(c, scope, key_hash, "request_throttled", database_retry, source_hint,
+                   metadata={"limit": limit, "period_seconds": period_seconds}, timestamp=ts)
+
+    redis_retry = 0
+    if scope in {"login_source", "totp_source"}:
+        value = redis_ephemeral.consume_request_budget(key_hash, limit, period_seconds, ts)
+        redis_retry = max(0, int(value or 0))
+    return max(database_retry, redis_retry)
 
 
 def failure_block_remaining(scope: str, raw_key: str, *, timestamp: int | None = None) -> int:
@@ -234,10 +242,14 @@ def failure_block_remaining(scope: str, raw_key: str, *, timestamp: int | None =
 
 
 def check_failure_rules(rules: Iterable[tuple[str, str]], *, timestamp: int | None = None) -> int:
-    """Return the longest active cooldown among (scope, raw_key) failure buckets."""
+    """Return the longest DB or Redis cooldown for the supplied failure buckets."""
+    ts = int(timestamp if timestamp is not None else time.time())
     remaining = 0
     for scope, raw_key in rules:
-        remaining = max(remaining, failure_block_remaining(scope, raw_key, timestamp=timestamp))
+        key_hash = fingerprint(scope, raw_key)
+        remaining = max(remaining, failure_block_remaining(scope, raw_key, timestamp=ts))
+        redis_remaining = redis_ephemeral.check_failure(key_hash, ts)
+        remaining = max(remaining, int(redis_remaining or 0))
     return remaining
 
 
@@ -245,10 +257,11 @@ def record_failures(rules: Iterable[tuple[str, str, int, int]], *, source_hint: 
                     actor_user_id: int | None = None, timestamp: int | None = None) -> int:
     """Atomically record multiple related failures and return the longest cooldown."""
     ts = int(timestamp if timestamp is not None else time.time())
+    rule_list = list(rules)
     remaining = 0
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
-        for scope, raw_key, threshold, window_seconds in rules:
+        for scope, raw_key, threshold, window_seconds in rule_list:
             if threshold < 1 or window_seconds < 1:
                 raise ValueError("Failure thresholds and windows must be positive")
             key_hash = fingerprint(scope, raw_key)
@@ -284,15 +297,43 @@ def record_failures(rules: Iterable[tuple[str, str, int, int]], *, source_hint: 
                 "consecutive_failures=excluded.consecutive_failures,blocked_until=excluded.blocked_until,penalty_level=excluded.penalty_level",
                 (scope, key_hash, ts, window_start, count, count, blocked_until, penalty),
             )
+    # Redis is a separate, disposable cross-worker guard. It never replaces
+    # the persistent cooldown state above and failures fall back to the DB.
+    for scope, raw_key, threshold, window_seconds in rule_list:
+        redis_retry = redis_ephemeral.record_failure(
+            fingerprint(scope, raw_key), threshold, window_seconds, ts
+        )
+        remaining = max(remaining, int(redis_retry or 0))
     return remaining
 
 
 def clear_failure_buckets(rules: Iterable[tuple[str, str]]) -> None:
+    rule_list = list(rules)
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
-        for scope, raw_key in rules:
+        for scope, raw_key in rule_list:
             c.execute("DELETE FROM rate_limit_buckets WHERE scope=? AND key_hash=?",
                       (scope, fingerprint(scope, raw_key)))
+    for scope, raw_key in rule_list:
+        redis_ephemeral.clear_failure(fingerprint(scope, raw_key))
+
+
+def cache_login_challenge(token_hash: str, user_id: int, expires_at: int) -> None:
+    redis_ephemeral.cache_login_challenge(
+        fingerprint("login_challenge_cache", token_hash), user_id, expires_at, int(time.time())
+    )
+
+
+def get_login_challenge_cache(token_hash: str) -> tuple[int, int] | None:
+    return redis_ephemeral.get_login_challenge(fingerprint("login_challenge_cache", token_hash))
+
+
+def record_login_challenge_attempt(token_hash: str) -> int | None:
+    return redis_ephemeral.record_login_challenge_attempt(fingerprint("login_challenge_cache", token_hash))
+
+
+def clear_login_challenge_cache(token_hash: str) -> None:
+    redis_ephemeral.clear_login_challenge(fingerprint("login_challenge_cache", token_hash))
 
 
 def cleanup_rate_limit_data(timestamp: int | None = None) -> tuple[int, int]:

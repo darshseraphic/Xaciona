@@ -1,7 +1,8 @@
 """Current SQLite schema used by the SQLite backend.
 
 This DDL is intentionally kept separate from the application-facing database
-facade. A future PostgreSQL backend will have its own schema definitions.
+facade. The PostgreSQL backend has an independent schema definition and
+migration baseline in the PostgreSQL backend package.
 """
 
 SCHEMA = """

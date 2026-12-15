@@ -1,14 +1,14 @@
 # XACIONA — Codex Project Context and Handoff
 
-> **Last updated:** 2026-12-14 (Asia/Kolkata)
-> **Current workstream:** PostgreSQL migration and runtime verification (PG-3).
-> **Current position:** PG-3.1 through PG-3.9.11 have passed. **Next: PG-3.9.12 (Regression).**
+> **Last updated:** 2026-12-15 (Asia/Kolkata)
+> **Current workstream:** PostgreSQL data migration (PG-4).
+> **Current position:** PG-3.1 through PG-3.9.12 are complete. PG-4.1 passed on the user's Windows host against `xaciona_pg42_test`. PG-4.2 user migration apply and verify-only both passed: 3 users imported and reconciled; SQLite remained read-only. A combined PG-4.3–PG-4.6 migration/orchestration implementation is now present in the working tree and has passed its local synthetic tests; **next: run one combined dry-run, review its five-table inventory, then apply all remaining PG-4 account-state tables in one PostgreSQL transaction and complete the PG-4.6 application-role runtime probe.**
 > **Critical scope rule:** Continue backend-only work. Keep the frontend intact; do not modify `app/static/`, HTML, CSS, browser JavaScript, templates, or frontend behavior unless explicitly requested.
 > **Production cutover rule:** PostgreSQL is being validated in a separate test database. Do not switch normal XACIONA production/application traffic from SQLite to PostgreSQL until the PG-10 cutover gates are formally met.
 
 This document is the persistent handoff for future Codex/ChatGPT sessions. Read it before changing code. It captures the project architecture, authoritative roadmap, host/test environment, completed work, acceptance evidence, known issues, safety boundaries, and the next concrete tasks.
 
-**Evidence boundary:** Runtime facts below are based on the user's PowerShell output and acceptance reports shared in this conversation. The source archive `Xaciona-PG39-Source.zip` was reviewed before the later PG-3.9.5–3.9.10 runtime runs and upload SQL patch. The current live working tree is on the user's Windows machine; a future session must inspect `git status`, current source, and reports before making further edits. This file does not contain credentials or secret values.
+**Evidence boundary:** PG-3.9.12 completion is user-confirmed. The user supplied successful host output for PG-4.1 (report `PG41-preflight-20261215-172809-711-82a5b672.json`) and PG-4.2 apply/verify-only (reports `PG42-users-20261215-173459-258-9633d6fd.json` and `PG42-users-20261215-173522-814-bff90422.json`). These reports remain in the user's local `%LOCALAPPDATA%` evidence directories and are not committed. The production `officechat.db`, `totp.key`, and DPAPI credentials are not included in the source bundle. PG-4.3–PG-4.6 code is not yet host-accepted; local synthetic tests do not replace execution on the user's Windows/PostgreSQL installation. This file contains no credentials or secret values.
 
 ---
 
@@ -18,17 +18,23 @@ This document is the persistent handoff for future Codex/ChatGPT sessions. Read 
 |---|---|---|
 | PG-3.1 to PG-3.8 | **Complete** | Driver, backend, schema, migrations, SQL compatibility, pooling, least-privilege roles, and application integration were implemented and accepted. |
 | PG-3.9.1 to PG-3.9.11 | **Complete** | Live runtime acceptance passed against the isolated PostgreSQL test database. |
-| PG-3.9.12 — Regression | **Next** | Full backend/application regression suite and PostgreSQL-specific regression validation. |
-| PG-4 to PG-12 | **Not started / planned** | See Section 8. These are data migration, cutover, backup/recovery, and optional retirement phases. |
+| PG-3.9.12 — Regression | **Complete (user-confirmed)** | Full regression was completed in the prior conversation; retain its host-generated acceptance evidence locally. |
+| PG-3 | **Complete** | PostgreSQL backend/schema/runtime/regression milestone is closed. SQLite remains production/source-of-truth. |
+| PG-4.1 — Read-only account preflight | **Host accepted** | User ran against the actual SQLite source and `xaciona_pg42_test`; overall and source statuses were `passed`. Report `PG41-preflight-20261215-172809-711-82a5b672.json`. |
+| PG-4.2 — User/authentication credential migration | **Host accepted** | User supplied successful apply and verify-only reports. Three users migrated and reconciled; user IDs/records and bootstrap marker match; identity sequence reset; SQLite unchanged. Reports `PG42-users-20261215-173459-258-9633d6fd.json` and `PG42-users-20261215-173522-814-bff90422.json`. |
+| PG-4.2 Redis ephemeral authentication | **Implemented; Redis host acceptance pending** | Optional secondary login/TOTP rate guard, brute-force cooldown, temporary OTP attempt counter and challenge metadata cache. PostgreSQL remains authoritative. |
+| PG-4.3 to PG-4.6 | **Combined implementation ready; host acceptance pending** | One combined dry-run/apply/verify-only pipeline migrates join requests, settings/privacy, unexpired sessions/challenges, reconciles all data and runs an actual application-role session resolver probe. All imported tables are written atomically in one PostgreSQL transaction. |
 | Frontend | **Frozen for this workstream** | Keep frontend source and behavior unchanged. |
 | Production database cutover | **Not approved** | SQLite remains the production/source-of-truth database until PG-10. |
 
 ### Immediate next steps
 
-1. Run **PG-3.9.12** regression: compile app/tests, run database/backend/contract/schema/migration tests, run the full application suite with SQLite explicitly selected and isolated test data, and run PostgreSQL integration checks against `xaciona_pg39_test`.
-2. Capture exact passed/failed/skipped/warning counts; classify pre-existing/environment failures separately from newly introduced failures.
-3. Verify disposable fixture cleanup and confirm the frontend remains unchanged.
-4. After PG-3.9.12 is accepted, update this file with the final PG-3 status and identify PG-4 as the next planned workstream; do not start data migration/cutover without an explicit plan.
+1. Use the already accepted PG-4.1 report and PG-4.2 verify-only report shown above; rerun either prerequisite only if it is older than 24 hours, the source changes, or the target is changed.
+2. Run the single combined `PG4-Run-AccountStateMigration.ps1` without `-Apply`. Review all five source table counts, especially expired-session/login-challenge exclusions, and confirm `ready_for_apply`.
+3. Only after reviewing the combined dry-run, run the same command with `-Apply`. PG-4.3 through PG-4.5 inserts are one PostgreSQL transaction; if the transaction rolls back, no partial account-state batch is accepted.
+4. The combined wrapper then runs PG-4.6 using `xaciona_app`: actual `auth_context_from_token` resolution for a synthetic valid session, rejection of expired and revoked sessions, application-role account reads, and cleanup verification. Retain both sanitized reports locally.
+5. Run the combined command with `-VerifyOnly` and the original combined apply report after a successful apply to independently reconcile persisted rows against the original import snapshot. Do not rerun `-Apply`.
+6. Redis remains optional and non-authoritative; this migration does not use Redis. Keep profile/API caching deferred to PG-8. Keep SQLite selected for normal production traffic; PG-4 does not authorize production cutover.
 
 ---
 
@@ -36,7 +42,7 @@ This document is the persistent handoff for future Codex/ChatGPT sessions. Read 
 
 XACIONA is a FastAPI messaging and collaboration application. It includes account/authentication, groups and direct conversations, messages, reactions, polls, uploads/attachments, sessions, administrator operations, security controls, audit logging, and a browser UI.
 
-The backend is Python. FastAPI composition and route registration are in `app/main.py`; domain routes are under `app/routes/`. The browser UI is served from `app/static/` and related templates/assets. **The current PG-3 work is backend-only; frontend files must remain untouched.**
+The backend is Python. FastAPI composition and route registration are in `app/main.py`; domain routes are under `app/routes/`. The browser UI is served from `app/static/` and related templates/assets. **The current PostgreSQL data-migration work is backend-only; frontend files must remain untouched.**
 
 ### 1.1 Startup and request lifecycle
 
@@ -194,7 +200,7 @@ Security implementation and PostgreSQL data migration are separate. A layer may 
 
 - Database and schema are separate: test DB `xaciona_pg39_test`; schema `xaciona`.
 - Roles remain separate: `xaciona_owner` (NOLOGIN), `xaciona_migrator` (login; must explicitly `SET ROLE xaciona_owner`), and `xaciona_app` (runtime login).
-- Runtime application role must never own schema objects, create schema objects, read the migration ledger, or run DDL/migrations.
+- Runtime application role must never own schema objects, create schema objects, read the migration ledger, or run DDL/migrations. PG-4.1 also blocks `xaciona_app` if it holds PostgreSQL role memberships that could enable role assumption.
 - PG-3.4 migration `0001` is a baseline registration and does not import SQLite application data.
 - PostgreSQL translation for `BEGIN IMMEDIATE` is a transaction-scoped advisory lock; preserve it in sensitive read/modify/write operations.
 - `INSERT OR REPLACE` must remain rejected unless an individual call site is converted to an explicit reviewed `ON CONFLICT ... DO UPDATE` with correct conflict key/update semantics.
@@ -331,9 +337,9 @@ Focused backend unit tests immediately before live acceptance:
 
 The initial patch distributed with the PG-3.9.11 bundle did not apply because the health-check changes and tests were already present in the user's working tree. The user inspected the source and confirmed `health_check()` has explicit rollback in `finally` and tests for successful probe, failed query and rollback failure. Do not reapply or force-apply `PG39-HealthCheck-Transaction-Return-Fix.patch`.
 
-### 5.12 PG-3.9.12 — Regression: PENDING
+### 5.12 PG-3.9.12 — Regression: USER-CONFIRMED COMPLETE
 
-Not yet run/accepted. This is the only remaining PG-3.9 runtime subphase. See Section 7.2 for the acceptance plan.
+The user confirmed in the prior conversation that the full regression test was completed. The exact consolidated host report is not included in this source bundle; retain it locally and use it as the authoritative detailed evidence.
 
 ### 5.11 SQLite upload regression following the PG-3.9.9 SQL fix: PASSED
 
@@ -399,18 +405,9 @@ All listed shutdown acceptance objectives were met in the user's live three-cycl
 
 The PostgreSQL backend unit tests passed: **44 passed, 1 warning in 0.52s**. Do not reapply the shutdown patch: its changes were already present in the user's working tree and the patch check correctly refused to apply it over modified source.
 
-### 7.2 PG-3.9.12 — Regression
+### 7.2 PG-3.9.12 — Regression: USER-CONFIRMED COMPLETE
 
-Required acceptance:
-
-- Run `python -m compileall -q app tests`.
-- Run database/backend/contract/SQL compatibility/schema/migration tests.
-- Run the full application tests with SQLite explicitly selected and isolated test data, preserving the expected SQLite test semantics.
-- Run PostgreSQL integration/acceptance tests against `xaciona_pg39_test` through DPAPI-based scripts; don't pass passwords in command arguments.
-- Include the focused upload SQL regression test on SQLite and live PG upload acceptance (already passed once; retain as regression coverage).
-- Run the complete suite with a clear report of passed, failed, skipped and warnings. Fix newly introduced failures; separately classify known/pre-existing failures.
-- Ensure no frontend source changes were made. Existing frontend tests may run as regression checks but do not change their assets as part of this backend work.
-- Verify test fixture cleanup and preserve the PG test database/keys/admin DPAPI file.
+The user confirmed that the full regression test was completed in the prior conversation. Treat PG-3.9.12 as complete for roadmap sequencing. The host-generated JSON/report output should remain in the user's local acceptance evidence directory; it was not part of the source ZIP supplied for PG-4.1 implementation. If later troubleshooting requires exact counts, request/inspect the host report rather than inventing counts.
 
 ---
 
@@ -420,7 +417,7 @@ These are data-migration/cutover phases, not automatically completed by PG-3 run
 
 | Phase | Priority | Required work / acceptance intent | Status |
 |---|---|---|---|
-| PG-4 — Authentication/account migration | Critical | Migrate users, join requests, login challenges, profile/account state, password hashes, TOTP fields assigned to PG-4, and account/session lifecycle rows. Preserve IDs, timestamps, constraints and relationships; coordinate with PG-7 to avoid duplicate or omitted security records. Validate authentication and account lifecycle flows. | Not started as a data migration. |
+| PG-4 — Authentication/account migration | Critical | PG-4.1 read-only source inventory/preflight; PG-4.2 user/account/password/TOTP credential import; PG-4.3 join requests; PG-4.4 settings/privacy; PG-4.5 durable sessions/challenges; PG-4.6 reconciliation and application-role runtime acceptance. Preserve IDs, timestamps, constraints and relationships; coordinate with PG-7. | PG-4.1 and PG-4.2 host accepted; combined PG-4.3–PG-4.6 implementation ready, host acceptance pending. Redis is optional and not part of the data import. |
 | PG-5 — Messaging/groups/conversations migration | Critical | Migrate groups, memberships, admin state, conversations, messages, replies/forwards, reactions, stars, reports, per-user hide/delete state and blocked-user relationships. Preserve identities/read states/deletion semantics; verify history, moderation and WebSockets. | Not started as a data migration. |
 | PG-6 — Files/polls/attachments migration | High | Migrate file/upload metadata and physical blobs, attachment links, restricted approvals, polls/options/votes. Verify blob existence/hash/size, safe paths, no orphaned or exposed files. | Not started as a data migration. |
 | PG-7 — Security Layers 2–6 DB migration | Critical | Migrate session revocation, persistent rate-limit buckets/events, TOTP recovery/grants, security state/settings, audit events/checkpoints/chain/alerts. Assign ownership of overlapping data with PG-4/5. Keep HMAC/encryption keys paired with corresponding rows. | Not started as a data migration. |
@@ -430,7 +427,22 @@ These are data-migration/cutover phases, not automatically completed by PG-3 run
 | PG-11 — Backup/recovery | High | Protected scheduled backups, retention, encryption/access controls, integrity checks, restore automation/runbook and tested PITR where supported. Coordinate database backups with application keys. | Not started; restore-tested recovery is a pre-cutover requirement. |
 | PG-12 — SQLite retirement (optional) | Medium | Retire SQLite-only runtime only after stable PostgreSQL production and verified backups, if no rollback/local/test mode depends on it. Preserve archive/export capability. | Not started; optional. |
 
-### 8.1 Data migration invariants
+### 8.1 PG-4 subphase sequence and Redis boundary
+
+| Subphase | Scope | State |
+|---|---|---|
+| PG-4.1 | Read-only SQLite inventory, schema/integrity/FK checks, TOTP-key decryptability, account/session/challenge counts and isolated PostgreSQL readiness. | **Host accepted** against `xaciona_pg42_test`; see report filename above. |
+| PG-4.2 | Migrate `users` and `security_state.bootstrap_completed`, preserving primary IDs, password hashes, TOTP ciphertext, replay counters, profile fields and avatar blobs. | **Host accepted**: 3 users applied and independently reconciled. |
+| PG-4.3 | Migrate every `join_requests` row, including pending/denied/approved state, denial history, hashed request-token value and `data_purged` semantics. Never repopulate fields that SQLite already purged. | Combined implementation ready; host acceptance pending. |
+| PG-4.4 | Migrate explicit `user_settings` and `privacy_exceptions` rows. Core profile/bio/avatar fields were already moved with `users` in PG-4.2; do not duplicate or synthesize missing settings. | Combined implementation ready; host acceptance pending. |
+| PG-4.5 | Migrate unexpired durable sessions and unexpired login challenges. Preserve hashes, IDs, timestamps and attempt counters. Expired records are counted as intentional exclusions and remain untouched in SQLite. | Combined implementation ready; host acceptance pending. |
+| PG-4.6 | Full table/user/bootstrap reconciliation, FK/orphan checks, Argon2id format check, account-query contracts, plus an application-role probe through the actual `auth_context_from_token` function (valid, expired and revoked synthetic sessions). | Combined implementation ready; host acceptance pending. The runtime probe is not a complete HTTP password/TOTP login test. |
+
+**Combined execution:** `scripts/database/windows/PG4-Run-AccountStateMigration.ps1` performs PG-4.3–PG-4.5 as one dry-run/apply/verify-only pipeline. The Apply operation inserts all five table sets in one PostgreSQL transaction and verifies them before commit. The wrapper then launches the PG-4.6 application-role probe; probe rows are synthetic, short-lived and deleted in cleanup. PostgreSQL remains authoritative; SQLite is opened read-only.
+
+**Redis decision:** Redis remains an optional, disposable secondary service for login/TOTP request limiting, brute-force cooldown counters, temporary OTP attempt counters and challenge metadata. It does not authorize logins independently. PG-4.3–PG-4.6 data migration does not connect to or write Redis. PostgreSQL remains authoritative for accounts, passwords, encrypted TOTP secrets, recovery codes, durable sessions/revocation, persistent rate-limit state and audit records. Profile caching, API response caching and general distributed coordination remain deferred to PG-8.
+
+### 8.2 Data migration invariants
 
 - SQLite remains the authoritative production/source database until PG-10 explicitly approves cutover.
 - Never write to, delete, truncate, or silently mutate the SQLite source during migration/rehearsal.
@@ -460,6 +472,26 @@ These are data-migration/cutover phases, not automatically completed by PG-3 run
 | `scripts/database/windows/PG39-Run-RuntimeStages8910.ps1` | PG-3.9.8–3.9.10 Windows runner. |
 | `scripts/database/pg39_runtime_911.py` | PG-3.9.11 shutdown acceptance harness. |
 | `scripts/database/windows/PG39-Run-Shutdown.ps1` | PG-3.9.11 Windows shutdown runner. |
+| `tools/database_migration/pg4_preflight.py` | PG-4.1 read-only SQLite account inventory, TOTP key validation and optional PostgreSQL readiness. |
+| `scripts/database/pg4_preflight.py` | PG-4.1 Python CLI entry point. |
+| `scripts/database/windows/PG4-Run-AuthAccountPreflight.ps1` | PG-4.1 Windows runner using the existing DPAPI-protected `xaciona_app` credential. |
+| `tests/database_migration/test_pg4_preflight.py` | Synthetic SQLite tests for read-only behavior, inventory, TOTP and safety conditions. |
+| `tools/database_migration/pg4_accounts.py` | PG-4.2 transactional core-user and bootstrap-marker importer with dry-run/apply/verify modes. |
+| `scripts/database/pg4_migrate_accounts.py` | PG-4.2 Python CLI entry point. |
+| `scripts/database/windows/PG4-Run-UserCredentialMigration.ps1` | PG-4.2 Windows runner using DPAPI-protected `xaciona_migrator` credentials. |
+| `app/redis_ephemeral.py` | Optional disposable Redis store for secondary authentication throttles and challenge metadata. |
+| `requirements-redis.txt` | Optional Redis client dependency; not part of base runtime installation. |
+| `docs/PG-4.2-USER-CREDENTIAL-MIGRATION.md` | PG-4.2 migration/security/Redis architecture and acceptance guide. |
+| `tests/database_migration/test_pg4_accounts.py` | PG-4.2 synthetic migration/reconciliation/safety tests. |
+| `tools/database_migration/pg4_account_state.py` | Combined PG-4.3–PG-4.6 transactional importer, digests and report generation. |
+| `tools/database_migration/pg4_runtime_acceptance.py` | PG-4.6 temporary-session probe through the actual application auth-context resolver using `xaciona_app`. |
+| `scripts/database/pg4_migrate_account_state.py` | Combined PG-4.3–PG-4.6 Python CLI. |
+| `scripts/database/pg4_runtime_acceptance.py` | PG-4.6 runtime acceptance CLI. |
+| `scripts/database/windows/PG4-Run-AccountStateMigration.ps1` | Single Windows orchestrator for PG-4.3–PG-4.6 dry-run/apply/verify-only and runtime probe. |
+| `tests/database_migration/test_pg4_account_state.py` | Combined importer/preflight/expiry/security/report unit tests. |
+| `docs/PG-4.3-4.6-ACCOUNT-STATE-MIGRATION.md` | PG-4.3–PG-4.6 combined migration design, safety, commands and acceptance. |
+| `tests/test_redis_ephemeral.py` | Redis configuration, key privacy, ephemeral behavior and DB fallback tests. |
+| `docs/PG-4.1-PREFLIGHT.md` | PG-4.1 design, security controls, execution and acceptance criteria. |
 | `docs/PG-3.9.11-SHUTDOWN-ACCEPTANCE.md` | PG-3.9.11 shutdown acceptance scope. |
 | `docs/PG-3.9.5-3.9.7-RUNTIME-ACCEPTANCE.md` | Acceptance scope for PG-3.9.5–3.9.7. |
 | `docs/PG-3.9.8-3.9.10-RUNTIME-ACCEPTANCE.md` | Acceptance scope for PG-3.9.8–3.9.10. |
@@ -467,14 +499,21 @@ These are data-migration/cutover phases, not automatically completed by PG-3 run
 | `tests/test_03_server_uploads.py` | Upload/storage quota regression tests. |
 | `tests/test_17_file_upload_approvals.py` | Restricted file approval tests. |
 
-### 9.2 Latest known acceptance report filenames
+### 9.2 Latest known PG-4 host acceptance evidence (local only)
+
+- PG-4.1 passed: `PG41-preflight-20261215-172809-711-82a5b672.json`.
+- PG-4.2 apply passed (3 users): `PG42-users-20261215-173459-258-9633d6fd.json`.
+- PG-4.2 verify-only passed: `PG42-users-20261215-173522-814-bff90422.json`.
+- PG-4.3–PG-4.6 host acceptance is pending. Keep generated reports under `%LOCALAPPDATA%\XACIONA\PG43-46-Reports`; do not commit reports or source data.
+
+### 9.3 Latest known PG-3 acceptance report filenames
 
 - PG-3.9.5–3.9.7: `PG39-runtime-567-acceptance-20261213-234412.json`
 - PG-3.9.8–3.9.10: `PG39-runtime-8910-acceptance-20261214-002259-624-c0065795.json`
 - PG-3.9.11: `PG39-runtime-911-shutdown-20261214-105347-130-081a9656.json`
 - Earlier PG-3.9.8–3.9.10 attempt that exposed the PostgreSQL `MAX()` incompatibility: `PG39-runtime-8910-acceptance-20261214-001121-847-c1f4d966.json` (failed at PG-3.9.9 before SQL fix; do not treat as final acceptance).
 
-### 9.3 Useful Windows commands
+### 9.4 Useful Windows commands
 
 Run from `C:\Users\Darshvici\StudioProjects\Xaciona`.
 
@@ -521,15 +560,15 @@ Do not invoke the PG-3.9 runtime scripts in parallel. They use the same isolated
 ## 10. Rules for all future Codex/ChatGPT work
 
 1. Read this file first, then inspect the current source files and `git status`. This file is a handoff, not permission to ignore the live working tree or newer reports.
-2. Work on the backend only for the current PG-3 workstream. Keep frontend assets/templates/HTML/CSS/JavaScript and user-facing behavior unchanged.
-3. Separate implementation, local tests, deployment and live acceptance. Passing syntax or mocked tests does not prove live PostgreSQL acceptance.
+2. Work on the backend only for the current PG-4 migration workstream. Keep frontend assets/templates/HTML/CSS/JavaScript and user-facing behavior unchanged.
+3. Separate implementation, local tests, deployment and live acceptance. Passing syntax or mocked tests does not prove live PostgreSQL acceptance or successful source-data migration.
 4. Keep production SQLite active until PG-10 cutover is explicitly accepted. `xaciona_pg39_test` is an isolated verification DB, not a replacement production DB.
 5. Preserve the stable `app.db` facade and database contracts. Do not introduce direct driver connections or an ORM without an explicit architecture decision.
 6. Keep `xaciona_owner`, `xaciona_migrator`, and `xaciona_app` privileges separated. Runtime role must not own schema objects or perform migrations/DDL.
 7. Keep qmark parameter and generated-ID semantics; do not blindly rewrite SQL. No unsafe `INSERT OR REPLACE` translation. Preserve advisory-lock behavior for sensitive transactions.
 8. Maintain SQLite compatibility for portable application SQL. Add regression coverage for both SQLite and PostgreSQL when changing shared SQL (the upload quota `CASE` expression is an example).
 9. Do not suppress the pool `INTRANS` rollback warnings without understanding the source. Inspect transaction/cursor/context-manager lifetimes; ensure deterministic rollback/commit and pool close.
-10. Protect secrets. Never print or commit DB passwords, DPAPI plaintext, `audit.key`, `rate_limit.key`, TOTP seed, recovery-code values, session tokens or sensitive message/file contents. Do not place secret material in codex.md.
+10. Protect secrets. Never print or commit DB passwords, DPAPI plaintext, `audit.key`, `rate_limit.key`, `totp.key` contents, TOTP seeds, recovery-code values, session tokens or sensitive message/file contents. Do not place secret material in codex.md.
 11. Do not regenerate existing keys to bypass integrity checks. Keep each key paired with its DB records.
 12. Verify disposable fixture cleanup from the report before rerunning acceptance harnesses. Do not drop/recreate `xaciona_pg39_test` as a shortcut.
 13. Do not change the frontend as a side effect of backend tasks. A frontend test may run, but frontend modifications require explicit authorization.
@@ -550,6 +589,7 @@ Prefer current source and newest phase-specific reports over older architecture 
 - `docs/PG-3.8-APPLICATION-STARTUP-ADAPTER.md`
 - `docs/PG-3.9.5-3.9.7-RUNTIME-ACCEPTANCE.md`
 - `docs/PG-3.9.8-3.9.10-RUNTIME-ACCEPTANCE.md`
+- `docs/PG-4.1-PREFLIGHT.md` (also records the operator-required Windows ACL review for `totp.key`)
 - `docs/architecture/database-backend-contracts.md`
 - `docs/architecture/database-configuration.md`
 - `docs/architecture/database-dependency-inventory.md`
