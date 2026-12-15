@@ -157,10 +157,17 @@ def test_legacy_attachment_attribution_migrates_and_survives_username_change(adm
     with db() as c:
         c.execute("UPDATE users SET username='boss_renamed' WHERE username='boss'")
 
-    history = admin.get(f"/api/groups/{group_id}/messages").json()["messages"]
-    deleted = next(m for m in history if m["id"] == message["id"])
-    assert deleted["attachment_deletion_source"] == "user"
-    assert deleted["deleted_by_username"] == "boss"
+    # The rename is part of this historical-attribution test, not shared state
+    # for later modules. Restore the session-scoped test admin even if an
+    # assertion fails so poll/account tests continue to see the stable fixture.
+    try:
+        history = admin.get(f"/api/groups/{group_id}/messages").json()["messages"]
+        deleted = next(m for m in history if m["id"] == message["id"])
+        assert deleted["attachment_deletion_source"] == "user"
+        assert deleted["deleted_by_username"] == "boss"
+    finally:
+        with db() as c:
+            c.execute("UPDATE users SET username='boss' WHERE username='boss_renamed'")
 
 
 def test_message_delete_permissions_and_actor_attribution(admin):

@@ -393,6 +393,27 @@ def test_fetchall_returns_contract_rows():
     assert all(isinstance(row, DatabaseRow) for row in rows)
 
 
+def test_cursor_iteration_matches_sqlite_cursor_semantics():
+    raw_cursor = FakeCursor(
+        results=[(1,), (2,)], description=(Column("id"),), rowcount=2
+    )
+    cursor = PostgreSQLCursor(raw_cursor)
+
+    assert [row["id"] for row in cursor] == [1, 2]
+    assert cursor.fetchone() is None
+
+
+def test_cursor_iteration_includes_prefetched_returning_row_once():
+    raw_cursor = FakeCursor(
+        results=[(41,), (42,)], description=(Column("id"),), rowcount=2
+    )
+    cursor = PostgreSQLCursor(raw_cursor, lastrowid_from_returning=True)
+
+    assert cursor.lastrowid == 41
+    assert [row["id"] for row in cursor] == [41, 42]
+    assert cursor.fetchone() is None
+
+
 def test_executemany_translates_positional_placeholders_once_for_all_parameter_sets():
     raw_cursor = FakeCursor()
     connection = PostgreSQLConnection(FakeRawConnection([raw_cursor]))
@@ -481,11 +502,16 @@ def test_table_columns_queries_information_schema_with_bound_identifier(tmp_path
         backend.table_columns(connection, "users; DROP TABLE users")
 
 
-def test_schema_and_migration_methods_fail_closed_until_later_pg3_phases(tmp_path):
+def test_runtime_schema_initialization_is_read_only_and_migration_status_is_migrator_only(tmp_path, monkeypatch):
     backend = PostgreSQLBackend(_settings(tmp_path))
-    with pytest.raises(DatabaseInitializationError, match="PG-3.3/PG-3.4"):
-        backend.initialize_schema(object())
-    with pytest.raises(DatabaseInitializationError, match="PG-3.3/PG-3.4"):
+    validated = []
+    monkeypatch.setattr(backend, "validate_application_schema", lambda connection: validated.append(connection))
+
+    runtime_connection = object()
+    assert backend.initialize_schema(runtime_connection) is None
+    assert validated == [runtime_connection]
+
+    with pytest.raises(DatabaseInitializationError, match="xaciona_migrator"):
         backend.migration_status(object())
 
 
@@ -494,6 +520,33 @@ def test_health_check_returns_true_for_a_successful_select_one(tmp_path, fake_dr
     assert backend.health_check() is True
     assert fake_driver.pool_instances[-1].returns == 1
     assert fake_driver.raw_connection.closed is False
+    # SELECT 1 opens a transaction; health_check must end it before returning
+    # the pooled connection, rather than relying on the pool reset warning.
+    assert fake_driver.raw_connection.rolled_back == 1
+
+
+def test_health_check_rolls_back_when_probe_query_fails(tmp_path, fake_driver):
+    class FailingCursor(FakeCursor):
+        def execute(self, sql, parameters=None, **kwargs):
+            raise FakeOperationalError("health probe failed")
+
+    fake_driver.raw_connection.cursors = [FailingCursor()]
+    backend = PostgreSQLBackend(_settings(tmp_path))
+
+    assert backend.health_check() is False
+    assert fake_driver.raw_connection.rolled_back == 1
+    assert fake_driver.pool_instances[-1].returns == 1
+
+
+def test_health_check_fails_if_read_transaction_cannot_be_rolled_back(tmp_path, fake_driver):
+    def fail_rollback():
+        raise FakeOperationalError("rollback failed")
+
+    fake_driver.raw_connection.rollback = fail_rollback
+    backend = PostgreSQLBackend(_settings(tmp_path))
+
+    assert backend.health_check() is False
+    assert fake_driver.pool_instances[-1].returns == 1
 
 
 def test_health_check_returns_false_for_connection_failure(tmp_path, monkeypatch):

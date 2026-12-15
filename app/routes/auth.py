@@ -19,9 +19,24 @@ def setup_status():
     with core.db() as c:
         user_exists = c.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
         state = c.execute("SELECT value FROM security_state WHERE key='bootstrap_completed'").fetchone()
-        completed = bool(user_exists or (state and state["value"] == "1"))
-        if user_exists and not (state and state["value"] == "1"):
-            c.execute("UPDATE security_state SET value='1',updated_at=? WHERE key='bootstrap_completed'", (core.now(),))
+        if user_exists:
+            # PostgreSQL's schema baseline creates objects, not SQLite's legacy
+            # seed rows. Upsert the one-way marker so the first admin cannot
+            # reopen bootstrap by later deleting every account.
+            c.execute(
+                "INSERT INTO security_state (key,value,updated_at) VALUES ('bootstrap_completed','1',?) "
+                "ON CONFLICT(key) DO UPDATE SET value='1',updated_at=excluded.updated_at",
+                (core.now(),),
+            )
+            completed = True
+        else:
+            if state is None:
+                c.execute(
+                    "INSERT INTO security_state (key,value,updated_at) VALUES ('bootstrap_completed','0',?) "
+                    "ON CONFLICT(key) DO NOTHING",
+                    (core.now(),),
+                )
+            completed = bool(state and state["value"] == "1")
         return {"needs_setup": not completed}
 
 @router.post("/api/setup")
@@ -47,7 +62,11 @@ def setup(body: SetupIn, request: core.Request, response: core.Response):
         if (state and state["value"] == "1") or c.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
             # Commit the one-way marker before returning a conflict. Raising
             # inside the transaction would roll this update back.
-            c.execute("UPDATE security_state SET value='1',updated_at=? WHERE key='bootstrap_completed'", (core.now(),))
+            c.execute(
+                "INSERT INTO security_state (key,value,updated_at) VALUES ('bootstrap_completed','1',?) "
+                "ON CONFLICT(key) DO UPDATE SET value='1',updated_at=excluded.updated_at",
+                (core.now(),),
+            )
             already_completed = True
         else:
             uid = core.create_user(c, body.username, body.password, body.display_name, is_admin=True)
@@ -55,7 +74,11 @@ def setup(body: SetupIn, request: core.Request, response: core.Response):
                             (uid, core.now())).lastrowid
             c.execute("INSERT INTO members (group_id,user_id,role) VALUES (?,?,?) "
                 "ON CONFLICT (group_id,user_id) DO UPDATE SET role=excluded.role", (gid, uid, "admin"))
-            c.execute("UPDATE security_state SET value='1',updated_at=? WHERE key='bootstrap_completed'", (core.now(),))
+            c.execute(
+                "INSERT INTO security_state (key,value,updated_at) VALUES ('bootstrap_completed','1',?) "
+                "ON CONFLICT(key) DO UPDATE SET value='1',updated_at=excluded.updated_at",
+                (core.now(),),
+            )
             core._start_session(c, uid, request, response)
             user = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
             core._audit_security_event(c, request, event_type="first_admin_created", result="success",

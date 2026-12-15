@@ -1,6 +1,7 @@
 """Regression tests for per-user conversation actions and mobile navigation."""
 from __future__ import annotations
 
+import re
 import uuid
 
 from app.db import db
@@ -186,7 +187,7 @@ def test_mobile_bottom_navigation_uses_five_equal_columns_and_chat_actions_are_w
     with TestClient(app) as client:
         page = client.get("/").text
         shell = client.get("/static/app-shell.js?v=chat-actions-2026-12-06-r6").text
-        responsive = client.get("/static/style-workspace-responsive.css?v=chat-actions-regression-fix-2026-12-06-r1").text
+        responsive = client.get("/static/style-workspace-responsive.css?v=media-capsule-filters-2026-12-06-r1").text
     assert "grid-template-columns: repeat(5, minmax(0, 1fr))" in responsive
     assert ".app > .app-nav { display: none !important; }" in responsive
     assert ".app > .app-mobile-nav {" in responsive
@@ -196,7 +197,13 @@ def test_mobile_bottom_navigation_uses_five_equal_columns_and_chat_actions_are_w
     assert "oncontextmenu" in shell and "onpointerdown" in shell
     for label in ("Archive chat", "Pin chat", "Unpin chat", "Mark as unread", "Add to favourites", "Clear chat", "Delete chat", "Exit group"):
         assert label in shell
-    assert "repeat(5, minmax(0, 1fr))" in page or 'style-workspace-responsive.css?v=chat-actions-regression-fix-2026-12-06-r1' in page
+    # The responsive stylesheet version is cache-busted independently of the
+    # feature name; assert that the homepage links a versioned asset instead of
+    # pinning the test to an obsolete query-string value.
+    assert re.search(
+        r'<link\b[^>]*href="/static/style-workspace-responsive\.css\?v=[^"]+"[^>]*>',
+        page,
+    )
 
 
 def test_group_admin_can_clear_for_everyone_only_after_password_step_up(admin):

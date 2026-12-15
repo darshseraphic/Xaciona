@@ -317,3 +317,15 @@ def test_individual_session_revocation_uses_sensitive_request_budget(admin):
     assert int(blocked.headers["Retry-After"]) > 0
 
 
+
+def test_rate_limit_dashboard_reports_selected_database_backend(monkeypatch):
+    from types import SimpleNamespace
+    from app import rate_limit
+
+    monkeypatch.setattr(rate_limit, "get_database_backend", lambda: SimpleNamespace(name="postgresql"))
+    summary = rate_limit.dashboard_summary()
+    assert summary["storage"] == "PostgreSQL"
+
+    monkeypatch.setattr(rate_limit, "get_database_backend", lambda: SimpleNamespace(name="sqlite"))
+    summary = rate_limit.dashboard_summary()
+    assert summary["storage"] == "SQLite"

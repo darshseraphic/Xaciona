@@ -99,9 +99,21 @@ class PostgreSQLSchemaValidation:
 
 def validate_postgresql_schema(connection: Any) -> PostgreSQLSchemaValidation:
     """Inspect the current schema without changing any database objects."""
+    # Use PostgreSQL's system catalogs instead of information_schema. The
+    # runtime xaciona_app role is intentionally denied SELECT on
+    # xaciona_schema_migrations, but must still be able to validate that the
+    # managed ledger table has the expected shape. pg_catalog metadata is
+    # readable without granting access to application data or the ledger rows.
     column_rows = connection.execute(
-        "SELECT table_name, column_name FROM information_schema.columns "
-        "WHERE table_schema = current_schema()"
+        "SELECT relation.relname AS table_name, attribute.attname AS column_name "
+        "FROM pg_catalog.pg_class AS relation "
+        "JOIN pg_catalog.pg_namespace AS namespace "
+        "ON namespace.oid = relation.relnamespace "
+        "JOIN pg_catalog.pg_attribute AS attribute "
+        "ON attribute.attrelid = relation.oid "
+        "WHERE namespace.nspname = current_schema() "
+        "AND relation.relkind IN ('r', 'p') "
+        "AND attribute.attnum > 0 AND NOT attribute.attisdropped"
     ).fetchall()
     columns_by_table: dict[str, set[str]] = {}
     for row in column_rows:
@@ -116,7 +128,16 @@ def validate_postgresql_schema(connection: Any) -> PostgreSQLSchemaValidation:
     )
 
     index_rows = connection.execute(
-        "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()"
+        "SELECT index_relation.relname AS indexname "
+        "FROM pg_catalog.pg_index AS index_entry "
+        "JOIN pg_catalog.pg_class AS table_relation "
+        "ON table_relation.oid = index_entry.indrelid "
+        "JOIN pg_catalog.pg_namespace AS namespace "
+        "ON namespace.oid = table_relation.relnamespace "
+        "JOIN pg_catalog.pg_class AS index_relation "
+        "ON index_relation.oid = index_entry.indexrelid "
+        "WHERE namespace.nspname = current_schema() "
+        "AND index_entry.indisvalid"
     ).fetchall()
     present_indexes = {str(row["indexname"]) for row in index_rows}
     missing_indexes = tuple(sorted(REQUIRED_INDEXES - present_indexes))

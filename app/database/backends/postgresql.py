@@ -2,9 +2,10 @@
 
 PG-3.3 provides the PostgreSQL schema DDL and read-only schema verification.
 PG-3.4 provides the migrator-only versioned migration runner, and PG-3.5
-provides the reviewed application SQL compatibility layer. Automatic
-application startup/cutover remains gated until PG-3.7 permissions, PG-3.8
-service integration, PG-3.9 live runtime verification, and regression acceptance.
+provides the reviewed application SQL compatibility layer. The migrator may
+apply migrations; the normal xaciona_app identity may only validate the
+already-provisioned schema during application startup. Production cutover
+remains gated by PG-3.9 live runtime verification and later regression acceptance.
 """
 from __future__ import annotations
 
@@ -94,6 +95,14 @@ class PostgreSQLCursor:
             values = cursor.fetchone()
             if values is not None:
                 self._prefetched_values = tuple(values)
+
+    def __iter__(self) -> Iterator[DatabaseRow]:
+        """Iterate result rows, matching sqlite3.Cursor iteration semantics."""
+        while True:
+            row = self.fetchone()
+            if row is None:
+                return
+            yield row
 
     @property
     def rowcount(self) -> int:
@@ -421,17 +430,26 @@ class PostgreSQLBackend:
         self.prepare_database(connection)
         return assert_postgresql_schema(connection)
 
-    def initialize_schema(self, connection: DatabaseConnection) -> DatabaseMigrationStatus:
-        if self.settings.postgres_user != "xaciona_migrator":
-            raise DatabaseInitializationError(
-                "PostgreSQL migration and application startup activation remain gated until "
-                "PG-3.3/PG-3.4/PG-3.5 integration and PG-3.7/PG-3.8 permissions are accepted. "
-                "Run scripts/database/windows/apply-postgresql-migrations.ps1 as the "
-                "Windows DPAPI owner; the xaciona_app role must not run DDL."
-            )
-        from .postgresql_migrations import initialize_postgresql_schema_and_migrations
+    def initialize_schema(self, connection: DatabaseConnection) -> DatabaseMigrationStatus | None:
+        """Initialize through the migrator, or validate only for app startup.
 
-        return initialize_postgresql_schema_and_migrations(connection, self)
+        The application role must never inspect migration rows, create schema
+        objects, or apply migrations. It can safely inspect pg_catalog metadata
+        and verify the required managed schema before serving requests.
+        """
+        if self.settings.postgres_user == "xaciona_migrator":
+            from .postgresql_migrations import initialize_postgresql_schema_and_migrations
+
+            return initialize_postgresql_schema_and_migrations(connection, self)
+
+        if self.settings.postgres_user == "xaciona_app":
+            self.validate_application_schema(connection)
+            return None
+
+        raise DatabaseInitializationError(
+            "PostgreSQL initialization requires xaciona_app for read-only runtime "
+            "schema validation or xaciona_migrator for controlled migrations."
+        )
 
     def migration_status(self, connection: DatabaseConnection) -> DatabaseMigrationStatus:
         if self.settings.postgres_user != "xaciona_migrator":
@@ -455,20 +473,33 @@ class PostgreSQLBackend:
 
     def health_check(self) -> bool:
         connection: PostgreSQLConnection | None = None
+        healthy = False
         try:
             connection = self.connect()
             row = connection.execute("SELECT 1").fetchone()
-            return bool(row and row[0] == 1)
+            healthy = bool(row and row[0] == 1)
         except (DatabaseConfigurationError, DatabaseConnectionError):
-            return False
+            healthy = False
         except Exception as exc:
             driver = _DRIVER
             if driver is not None and isinstance(exc, driver.Error):
-                return False
-            raise
+                healthy = False
+            else:
+                raise
         finally:
             if connection is not None:
-                connection.close()
+                # SELECT starts a transaction under Psycopg's default
+                # transaction mode. End it explicitly before returning the
+                # lease so the pool doesn't have to log/reset an INTRANS
+                # connection on every application health check. A failed
+                # rollback also makes this health check unsuccessful.
+                try:
+                    connection.rollback()
+                except Exception:
+                    healthy = False
+                finally:
+                    connection.close()
+        return healthy
 
     def close(self) -> None:
         """Close the pool and its worker threads during application shutdown."""

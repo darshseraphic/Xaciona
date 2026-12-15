@@ -334,13 +334,17 @@ class PostgreSQLManagerIntegrationTests(unittest.TestCase):
         self.assertEqual(translated, "SELECT id FROM users WHERE username = %(username)s")
         self.assertIs(parameters, values)
 
-    def test_schema_initialization_fails_closed_until_pg33_pg34(self) -> None:
-        from app.database.errors import DatabaseInitializationError
+    def test_runtime_schema_initialization_uses_read_only_validation(self) -> None:
+        from dataclasses import replace
 
-        backend = self.manager_module.get_database_backend(self.settings)
+        backend = self.postgresql_module.PostgreSQLBackend(
+            replace(self.settings, postgres_user="xaciona_app")
+        )
+        validation_calls = []
+        backend.validate_application_schema = lambda connection: validation_calls.append(connection)
         with backend.transaction() as connection:
-            with self.assertRaises(DatabaseInitializationError):
-                backend.initialize_schema(connection)
+            self.assertIsNone(backend.initialize_schema(connection))
+        self.assertEqual(len(validation_calls), 1)
 
     def test_backend_close_shuts_down_pool(self) -> None:
         backend = self.manager_module.get_database_backend(self.settings)

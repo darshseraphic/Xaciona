@@ -1,322 +1,559 @@
-# XACIONA — Codex Project Context
+# XACIONA — Codex Project Context and Handoff
 
-> **Purpose:** Persistent project handoff for Codex and future ChatGPT coding sessions. Read this file before changing code. It records the architecture found in the supplied repository snapshot, the PostgreSQL migration plan, the current evidence-based status, and the rules that must be preserved.
->
-> **Last repository review:** 2026-12-12  
-> **Repository snapshot reviewed:** `xiacona.zip` (5391 archive entries; generated `.venv`, Git and pytest-cache content excluded from source review).  
-> **Important boundary:** This file describes the source snapshot and its checked-in documentation/reports. It does **not** prove the state of a live Windows host or PostgreSQL database. The archive does not contain the live `data/` database, Windows DPAPI credential files, or a live PostgreSQL connection result.
+> **Last updated:** 2026-12-14 (Asia/Kolkata)
+> **Current workstream:** PostgreSQL migration and runtime verification (PG-3).
+> **Current position:** PG-3.1 through PG-3.9.11 have passed. **Next: PG-3.9.12 (Regression).**
+> **Critical scope rule:** Continue backend-only work. Keep the frontend intact; do not modify `app/static/`, HTML, CSS, browser JavaScript, templates, or frontend behavior unless explicitly requested.
+> **Production cutover rule:** PostgreSQL is being validated in a separate test database. Do not switch normal XACIONA production/application traffic from SQLite to PostgreSQL until the PG-10 cutover gates are formally met.
+
+This document is the persistent handoff for future Codex/ChatGPT sessions. Read it before changing code. It captures the project architecture, authoritative roadmap, host/test environment, completed work, acceptance evidence, known issues, safety boundaries, and the next concrete tasks.
+
+**Evidence boundary:** Runtime facts below are based on the user's PowerShell output and acceptance reports shared in this conversation. The source archive `Xaciona-PG39-Source.zip` was reviewed before the later PG-3.9.5–3.9.10 runtime runs and upload SQL patch. The current live working tree is on the user's Windows machine; a future session must inspect `git status`, current source, and reports before making further edits. This file does not contain credentials or secret values.
 
 ---
 
-## 1. Project purpose and current architecture
+## 0. Current status at a glance
 
-XACIONA is a FastAPI-based messaging and collaboration application. It includes user accounts and authentication, groups and direct conversations, messages, reactions, polls, attachments/uploads, account/session controls, administrator settings, security controls, an audit console, and a browser-based UI.
+| Area | Status | Notes |
+|---|---|---|
+| PG-3.1 to PG-3.8 | **Complete** | Driver, backend, schema, migrations, SQL compatibility, pooling, least-privilege roles, and application integration were implemented and accepted. |
+| PG-3.9.1 to PG-3.9.11 | **Complete** | Live runtime acceptance passed against the isolated PostgreSQL test database. |
+| PG-3.9.12 — Regression | **Next** | Full backend/application regression suite and PostgreSQL-specific regression validation. |
+| PG-4 to PG-12 | **Not started / planned** | See Section 8. These are data migration, cutover, backup/recovery, and optional retirement phases. |
+| Frontend | **Frozen for this workstream** | Keep frontend source and behavior unchanged. |
+| Production database cutover | **Not approved** | SQLite remains the production/source-of-truth database until PG-10. |
 
-The backend is Python. The application UI is served from `app/static/` and consists of HTML, CSS, and JavaScript assets. The server is composed in `app/main.py`; domain API routes are split into `app/routes/`. The application has a backend-neutral database boundary, but **SQLite is still the active application database in this snapshot**.
+### Immediate next steps
+
+1. Run **PG-3.9.12** regression: compile app/tests, run database/backend/contract/schema/migration tests, run the full application suite with SQLite explicitly selected and isolated test data, and run PostgreSQL integration checks against `xaciona_pg39_test`.
+2. Capture exact passed/failed/skipped/warning counts; classify pre-existing/environment failures separately from newly introduced failures.
+3. Verify disposable fixture cleanup and confirm the frontend remains unchanged.
+4. After PG-3.9.12 is accepted, update this file with the final PG-3 status and identify PG-4 as the next planned workstream; do not start data migration/cutover without an explicit plan.
+
+---
+
+## 1. Project purpose and architecture
+
+XACIONA is a FastAPI messaging and collaboration application. It includes account/authentication, groups and direct conversations, messages, reactions, polls, uploads/attachments, sessions, administrator operations, security controls, audit logging, and a browser UI.
+
+The backend is Python. FastAPI composition and route registration are in `app/main.py`; domain routes are under `app/routes/`. The browser UI is served from `app/static/` and related templates/assets. **The current PG-3 work is backend-only; frontend files must remain untouched.**
 
 ### 1.1 Startup and request lifecycle
 
-- `run.py` — command-line/server launcher, initial database setup, and first-run setup flow.
-- `start.bat` — Windows entry point. Normal startup invokes the PowerShell bootstrap/preparation workflow. `start.bat --sqlite-only` explicitly skips PostgreSQL preparation and sets `XACIONA_DB_BACKEND=sqlite`.
-- `start.sh` — non-Windows shell launcher.
-- `scripts/bootstrap/windows/bootstrap-xaciona.ps1` — prepares Python/venv/dependencies and rejects PostgreSQL as the application backend until PG-3.6 through PG-3.9 and PG-10 acceptance are complete.
-- `app/main.py` — creates the FastAPI app, mounts `/static`, imports and registers the API routers, and composes shared application helpers.
-- `app/lifecycle.py` — FastAPI lifespan. Initializes the selected DB and health check; initializes audit/rate-limit key state; starts maintenance; closes sockets and backend resources at shutdown.
+- `run.py` — command-line/server launcher and initial setup flow.
+- `start.bat` — Windows entry point; its bootstrap path has PostgreSQL cutover guards. `start.bat --sqlite-only` explicitly chooses SQLite.
+- `start.sh` — non-Windows launcher.
+- `scripts/bootstrap/windows/bootstrap-xaciona.ps1` — Windows bootstrap/preparation workflow. Its PostgreSQL guard must not be removed merely because the isolated PG-3 runtime tests pass; production cutover is still reserved for PG-10.
+- `app/main.py` — creates FastAPI, mounts static assets, imports/registers API routers, and composes application services.
+- `app/lifecycle.py` — FastAPI lifespan: initializes DB/health, audit key and chain, rate-limit key, background maintenance/semaphores; on shutdown cancels maintenance, closes hub connections, resets resources, and closes the selected database backend/pool.
 - `app/hub.py` — WebSocket connection/session hub.
 
-### 1.2 Application modules
+### 1.2 Relevant backend modules
 
 | Path | Responsibility |
 |---|---|
-| `app/config.py` | Application limits and resolved DB/data-directory settings. |
-| `app/db.py` | **Stable database facade** used by application code (`db()`, `init_db()`, health/status/close helpers). Keep this interface stable. |
-| `app/chat_services.py` | Shared messaging/conversation services used by routes. |
-| `app/auth_context.py` | Resolves authenticated user/session context and request identity. |
+| `app/db.py` | Stable database facade (`db()`, initialization, health/status, close). Keep this interface stable. |
+| `app/chat_services.py` | Shared messaging/conversation services. |
+| `app/auth_context.py` | Authenticated user/session resolution. |
 | `app/security.py` | Password/token hashing and verification helpers. |
-| `app/security_factors.py` | TOTP, recovery codes, and action-scoped verification grants. |
-| `app/request_security.py` | Host/origin/CSRF and first-run setup security primitives. |
-| `app/middleware.py` | Request/security middleware integration. |
+| `app/security_factors.py` | TOTP, recovery codes, action-scoped verification grants. |
+| `app/request_security.py` | Host/origin/CSRF and first-run setup security. |
+| `app/middleware.py` | Request/security middleware. |
 | `app/rate_limit.py`, `app/rate_limit_helpers.py` | Persistent rate limiting and brute-force protection. |
-| `app/audit.py` | Central structured audit writer, HMAC chain/checkpoints, integrity and retention helpers. |
-| `app/file_policy.py` | File-name/extension policy for Layer 7 approval workflow. |
-| `app/privacy.py` | Privacy/account-data helpers. |
+| `app/audit.py` | Structured audit writer, HMAC chain/checkpoints, integrity and retention. |
+| `app/file_policy.py` | File-name/extension policy and restricted-file preapproval. |
 | `app/server_monitor.py` | Server/admin monitoring and storage metrics. |
-| `app/sql.py` | Shared SQL update helper(s); retain backend-neutral connection use. |
-| `app/routes/` | API routers (see below). |
-| `app/static/` | Browser HTML/CSS/JavaScript assets. |
-
-Route map:
-
-- `auth.py` — login, registration/join requests, account authentication.
-- `security.py` — TOTP and security verification flows.
-- `account_sessions.py` — active sessions and revocation.
-- `account_profile.py`, `account_lifecycle.py` — profile and account lifecycle actions.
-- `admin_accounts.py`, `admin_join_requests.py`, `admin_server.py` — administrative account, join-request, and server operations.
-- `groups.py` — groups, membership, and group administration.
-- `messages.py` — messaging and conversation operations.
-- `polls.py` — poll creation/voting/results.
-- `uploads.py` — upload preflight/start/chunk/finalize/download and cleanup.
-- `file_approvals.py` — restricted file pre-approval workflow (Layer 7.2).
-- `websocket.py` — WebSocket authentication and messaging connection handling.
-- `audit.py` — administrator audit and personal security activity API.
+| `app/sql.py` | Shared SQL update helpers. |
+| `app/routes/account_sessions.py` | Session listing, logout, and revocation. |
+| `app/routes/messages.py`, `groups.py`, `polls.py` | Messaging, groups, membership, polls and voting. |
+| `app/routes/uploads.py`, `file_approvals.py` | Uploads, file access and restricted-file approvals. |
+| `app/routes/security.py`, `auth.py`, `audit.py` | Authentication/security/audit APIs. |
+| `app/routes/websocket.py` | WebSocket authentication and message handling. |
 
 ### 1.3 Database package
 
-`app/database/` owns database configuration, contracts, error normalization, backend selection, and backend-specific implementations.
+`app/database/` owns backend selection, settings, contracts, normalized errors, and backend-specific implementations.
 
 | Path | Responsibility |
 |---|---|
-| `app/database/config.py` | Parses `XACIONA_DB_*` settings (with `DATABASE_*` aliases), data directory, DB name/host/user, SSL mode, and pool-size configuration. Default backend is `sqlite`. |
-| `app/database/contracts.py` | Structural protocols for row, cursor, connection, transaction, migration status, and backend. |
-| `app/database/errors.py` | Backend-neutral database exceptions and driver-error normalization. |
-| `app/database/manager.py` | Caches/selects `SQLiteBackend` or `PostgreSQLBackend`. |
-| `app/database/backends/sqlite.py` | Active SQLite connection/transaction adapter; foreign keys and WAL behavior. |
-| `app/database/backends/sqlite_schema.py` | SQLite schema definition. |
-| `app/database/backends/sqlite_migrations.py` | Existing SQLite forward migrations and migration ledger. |
-| `app/database/backends/postgresql.py` | Psycopg 3 PostgreSQL connection/cursor/row adapter and backend. |
-| `app/database/backends/postgresql_schema.sql` | PostgreSQL DDL for the XACIONA schema. |
-| `app/database/backends/postgresql_schema.py` | Required table/column/index inventory and read-only schema validator. |
-| `app/database/backends/postgresql_migrations.py` | PG-3.4 versioned migration registry/runner. |
-| `app/database/backends/postgresql_sql.py` | Reviewed SQLite-to-PostgreSQL SQL compatibility translation. |
-| `app/database/backends/postgresql_runtime_check.py` | Live PG schema and transactional compatibility smoke-check CLI. |
-
-The application has no ORM and no general-purpose repository layer. Most SQL remains inline in routes/services and is executed through the shared database facade.
+| `app/database/config.py` | `load_database_settings()`; reads `XACIONA_DB_*` and `DATABASE_*` aliases. Default backend remains SQLite. |
+| `app/database/contracts.py` | Shared row/cursor/connection/transaction/backend contracts. |
+| `app/database/errors.py` | Backend-neutral DB exceptions and driver error normalization. |
+| `app/database/manager.py` | Selects/caches SQLite or PostgreSQL backend. |
+| `app/database/backends/sqlite.py` | SQLite adapter, transaction behavior, WAL/foreign keys. |
+| `app/database/backends/sqlite_schema.py`, `sqlite_migrations.py` | SQLite schema and forward migrations. |
+| `app/database/backends/postgresql.py` | Psycopg 3 adapter, cursor/row wrappers, connection pool, PostgreSQL backend. |
+| `app/database/backends/postgresql_schema.sql`, `postgresql_schema.py` | PostgreSQL DDL and schema validator. |
+| `app/database/backends/postgresql_migrations.py` | Versioned, checksummed, migrator-only PG migration runner. |
+| `app/database/backends/postgresql_sql.py` | Reviewed SQLite-to-PostgreSQL SQL compatibility adapter. |
+| `app/database/backends/postgresql_runtime_check.py` | Live schema/transaction compatibility smoke-check CLI. |
 
 ### 1.4 Database access rule
 
-Application services/routes should use:
+Application routes/services must use the stable facade:
 
 ```python
 from app.db import db
 
 with db() as connection:
-    row = connection.execute("SELECT ... WHERE id=?", (record_id,)).fetchone()
+    row = connection.execute(
+        "SELECT ... WHERE id=?", (record_id,)
+    ).fetchone()
 ```
 
-Do not introduce new direct `sqlite3.connect()` calls, PRAGMA usage, or PostgreSQL driver calls in route/service code. Backend-specific behavior belongs under `app/database/backends/`. Keep application SQL and call sites compatible with the common `DatabaseConnection`/cursor/row contracts.
+Do not add direct `sqlite3.connect()`, PRAGMA calls, or raw Psycopg usage in route/service code. Backend-specific behavior belongs under `app/database/backends/`. Keep SQL compatible with the common cursor/connection contracts.
 
-### 1.5 Configuration and active backend
+### 1.5 Configuration and active backend boundary
 
-- `app/database/config.py` sets `_DEFAULT_BACKEND = "sqlite"`.
-- XACIONA-prefixed settings take precedence over standard aliases: `XACIONA_DB_BACKEND`, `XACIONA_DB_HOST`, `XACIONA_DB_PORT`, `XACIONA_DB_NAME`, `XACIONA_DB_USER`, `XACIONA_DB_PASSWORD`, `XACIONA_DB_POOL_MIN`, `XACIONA_DB_POOL_MAX`, and `XACIONA_DB_SSL_MODE`.
-- `XACIONACHAT_DATA` is preferred for data storage; `XACIONA_DATA` remains supported; `OFFICECHAT_DATA` remains as a deprecated compatibility fallback.
-- SQLite file path resolves to `<DATA_DIR>/officechat.db`.
-- `scripts/bootstrap/windows/bootstrap-xaciona.ps1` explicitly refuses `XACIONA_DB_BACKEND=postgresql` before PG-3.6–PG-3.9 and PG-10 acceptance.
-- **Do not switch production application traffic to PostgreSQL yet.** Keep SQLite active until all explicit cutover gates below are satisfied.
-
----
-
-## 2. Security Layers 1–10: implementation status
-
-Security implementation and database migration are separate concerns. A layer may be implemented against SQLite while its persisted state still needs to be migrated to PostgreSQL later (especially PG-7).
-
-| Layer | Scope | Status in this repository snapshot | Evidence / remaining work |
-|---|---|---|---|
-| 1 | Upload limits, streaming validation, storage quotas | **Implemented in code** | `app/config.py`, `app/routes/uploads.py`, server/storage helpers, and `tests/test_03_server_uploads.py`. Includes file-size/chunk limits, streamed byte bounds, active-upload limits, server storage quota and reserve handling. No standalone `security-layer-1.md` was present in `docs/`. |
-| 2 | WebSocket session revocation and account session management | **Implemented** | `docs/security/security-layer-2.md`; `app/routes/account_sessions.py`, `app/routes/websocket.py`, session/auth helpers, and `tests/test_04_sessions.py`. Session state remains persisted in the selected DB (currently SQLite). |
-| 3 | Persistent rate limiting and brute-force protection | **Implemented** | `docs/security/security-layer-3.md`; `app/rate_limit.py`, `app/rate_limit_helpers.py`, rate-limit tables and `tests/test_05_rate_limits.py`. Persistent state currently resides in SQLite. |
-| 4 | Mandatory administrator 2FA and sensitive-action verification | **Implemented** | `docs/security/security-layer-4.md`; `app/security_factors.py`, `app/routes/security.py`, account/auth flows, and `tests/test_06_admin_2fa.py`. TOTP/recovery/grant state must be preserved in the DB migration. |
-| 5 | First-run setup and CSRF/Host protection | **Implemented** | `docs/security/security-layer-5.md`; `app/request_security.py`, `app/middleware.py`, `run.py`, WebSocket checks, and `tests/test_08_host_csrf.py` / `tests/test_09_first_run_setup.py`. |
-| 6 | Security audit logging | **Partially implemented; hardening/coverage still in progress** | `docs/security/security-layer-6.md` explicitly says initial implementation delivered, coverage expansion and operational hardening remain. `app/audit.py`, `app/routes/audit.py`, audit tables, HMAC key/checkpoints/alerts. Missing exhaustive event coverage and remote/immutable forwarding; do not call the layer fully complete yet. |
-| 7 | File validation and malware protection | **In progress; only Phase 7.2 delivered** | `docs/security/security-layer-7.md`, `app/file_policy.py`, `app/routes/file_approvals.py`, `app/routes/uploads.py`, `app/static/app-uploads.js`, `tests/test_17_file_upload_approvals.py`. 7.2 adds metadata-only preflight and administrator approval for restricted extensions. Actual signature/content validation (7.3), quarantine (7.4), malware scanning (7.5), archive inspection/expansion limits (7.6), and secure release/download plus broader avatar validation (7.7) remain. Approval is not a malware verdict. |
-| 8 | Database encryption and protected backups | **Not implemented as a complete layer** | Existing key protection and encrypted TOTP secret handling do not equal database-at-rest encryption plus tested protected backup/restore. Planned work. |
-| 9 | Dependency pinning and automated vulnerability scanning | **Not complete** | `requirements.txt` contains version ranges (for example, Psycopg is constrained to `>=3.3.10,<3.4`, not an exact lock); no complete automated dependency vulnerability scanning workflow was identified in the reviewed tree. |
-| 10 | End-to-end encryption | **Not implemented; major architectural upgrade** | Layer 6 documentation explicitly notes that XACIONA remains server-readable and is not an end-to-end encrypted messenger. |
-
-**Security target:** Finish Layers 1–7. Layers 1–5 have implementation documentation/status as delivered, Layer 6 still needs coverage/hardening, and Layer 7 still needs content validation/quarantine/scanning. Separately migrate all relevant persisted state to PostgreSQL and prove the same security behavior after the DB cutover.
+- `app/database/config.py` defaults to SQLite (`_DEFAULT_BACKEND = "sqlite"`).
+- XACIONA-prefixed variables take precedence over standard aliases. Relevant settings: `XACIONA_DB_BACKEND`, `XACIONA_DB_HOST`, `XACIONA_DB_PORT`, `XACIONA_DB_NAME`, `XACIONA_DB_USER`, `XACIONA_DB_PASSWORD`, `XACIONA_DB_POOL_MIN`, `XACIONA_DB_POOL_MAX`, `XACIONA_DB_POOL_TIMEOUT`, `XACIONA_DB_SSL_MODE`.
+- Data directory resolution: `XACIONACHAT_DATA`, then `XACIONA_DATA`, then legacy `OFFICECHAT_DATA`.
+- SQLite DB file is `<DATA_DIR>/officechat.db`.
+- **Do not change the SQLite default or remove bootstrap/cutover guards during PG-3.** The test harness explicitly overrides process environment for the isolated PG-3.9 test database and restores it afterward.
 
 ---
 
-## 3. PostgreSQL migration: current evidence-based status
+## 2. PostgreSQL host, roles, and isolated PG-3.9 test environment
 
-The PG-3 subphases are the current critical workstream. The code has made substantial progress, but **PG-3 is not complete**. In particular, connection pooling, application-role grants, full application integration, and live runtime acceptance remain gates.
+The following values describe the user's Windows test host and are not application secrets.
 
-### 3.1 PG-3.1–PG-3.9 status
-
-| Subphase | Required outcome | Status | Evidence and precise boundary |
-|---|---|---|---|
-| PG-3.1 | PostgreSQL Python driver | **Implemented** | `requirements.txt` includes `psycopg[binary]>=3.3.10,<3.4`; `app/database/backends/postgresql.py` lazy-loads Psycopg 3. SQLite startup does not require importing the driver. |
-| PG-3.2 | PostgreSQL backend implementing existing DB contracts | **Implemented in source; offline tested** | `PostgreSQLBackend`, row/cursor wrappers, connection/transaction lifecycle, health/error handling and manager selection exist. `docs/PG-3.2-INTEGRATION-REPORT.md` describes this scope. `tests/test_pg32_database_integration.py` provides fake-driver/offline contract tests; it is not proof of live DB connectivity. |
-| PG-3.3 | PostgreSQL schema for XACIONA | **DDL and validation implemented; prior deployment is reported, but revalidate live** | `postgresql_schema.sql` and `postgresql_schema.py` define and validate 33 application tables plus `xaciona_schema_migrations` (34 total) and 28 required indexes per the PG-3.3 report. `docs/PG-3.3-SCHEMA-REPORT.md` records a matching deployed-schema checksum from the prior workflow, but this archive contains no fresh live database output. Re-run schema validation on the actual host. |
-| PG-3.4 | Versioned PostgreSQL migration engine | **Implementation delivered; live baseline application not evidenced** | `postgresql_migrations.py` implements a migrator-only, forward-only, checksummed runner. Its current registry has migration `0001`, `postgresql_pg33_application_schema_baseline`; this validates the PG-3.3 schema and records the baseline. It does **not** copy SQLite application data. `docs/PG-3.4-3.5-IMPLEMENTATION-REPORT.md` explicitly says the runner had not yet been executed against the live Windows PostgreSQL service from the build environment. |
-| PG-3.5 | SQL compatibility | **Source implementation delivered; real PostgreSQL smoke result still needs confirmation** | `postgresql_sql.py` handles reviewed qmark binds, `BEGIN IMMEDIATE` via a transaction advisory lock, `INSERT OR IGNORE`, ASCII `COLLATE NOCASE`, and generated IDs through `RETURNING id`; unsafe `INSERT OR REPLACE` is rejected. Shared inserts are adapted for SQLite by `sqlite.py`. Offline tests pass. The live smoke CLI exists at `postgresql_runtime_check.py`; no successful live result is included in this archive. |
-| PG-3.6 | Connection pooling | **Not implemented** | PostgreSQL currently opens a physical connection for each transaction and closes it. `PostgreSQLBackend.close()` is a no-op. Pool min/max settings exist in config but no `psycopg_pool` lifecycle is wired in. |
-| PG-3.7 | Security and permissions | **Partially scaffolded; not complete** | PG-2 provisions role separation: `xaciona_owner` (NOLOGIN), `xaciona_migrator` (login, can explicitly `SET ROLE xaciona_owner`), and `xaciona_app` (login). The PG-2 documentation says `xaciona_app` currently receives database `CONNECT` only, with no schema/table/sequence privileges. PG-3.4 runner enforces migrator-only DDL. PG-3.7 must grant and test only the required application privileges while keeping DDL/migration privileges separated. |
-| PG-3.8 | Application integration | **Partial / cutover blocked** | The stable `app.db` facade and database manager can select PostgreSQL, and the adapter implements the connection contract. However, the runtime application role does not yet have schema/table privileges, the Windows bootstrap rejects selecting PostgreSQL, and full XACIONA service execution against PostgreSQL has not been accepted. |
-| PG-3.9 | Runtime verification | **Test tooling exists; live acceptance not evidenced** | `postgresql_runtime_check.py` can check schema and run transactional compatibility smoke tests. Real PostgreSQL multi-connection/concurrency and full service checks remain unverified in this snapshot. |
-
-### 3.2 Important PostgreSQL design facts
-
-- The PostgreSQL schema is named `xaciona`; the database is `xaciona` in the current provisioning design.
-- The owner/migrator/application identities are intentionally distinct:
-  - `xaciona_owner`: non-login database/schema owner.
-  - `xaciona_migrator`: login used only for DDL/migrations; it must explicitly `SET ROLE xaciona_owner`.
-  - `xaciona_app`: runtime application login; it must not own schema objects or run migrations.
-- The migration runner checks `session_user = xaciona_migrator`, then assumes `xaciona_owner` inside the migration transaction. Do not weaken this boundary.
-- PG-3.4 migration `0001` is a **baseline ledger registration**, not a SQLite-to-PostgreSQL data import and not a rerun of all schema DDL.
-- PG-3.5 compatibility deliberately refuses automatic `INSERT OR REPLACE`; each such use needs an explicit, reviewed `ON CONFLICT ... DO UPDATE` with the intended conflict key and update columns.
-- `BEGIN IMMEDIATE` had SQLite database-wide writer-reservation semantics. Its PostgreSQL translation is a specific transaction-scoped advisory lock. Do not mechanically replace it with plain `BEGIN` or remove it from sensitive read/modify/write flows. PG-3.9 must exercise concurrency-critical flows with multiple real connections.
-- SQLite `NOCASE` behavior is ASCII-oriented in this application. Avoid broad case-folding rewrites that change semantics.
-- The PostgreSQL row/cursor wrappers preserve existing named and positional row access and generated-ID call-site behavior.
-- The current PG schema maps legacy integer IDs to `BIGINT GENERATED BY DEFAULT AS IDENTITY`, epoch timestamps to integer values, BLOBs to `BYTEA`, and keeps audit JSON-like payloads as `TEXT` per the PG-3.3 report.
-
-### 3.3 PG-3 completion checklist
-
-Do not mark PG-3 complete until all of the following have evidence:
-
-1. PG-3.3 schema validator returns `Valid` on the intended PostgreSQL database: no missing tables, columns, or indexes.
-2. PG-3.4 migration runner records version `0001` once and returns `UpToDate`/no pending migrations on a repeat run. The expected baseline checksum in the supplied PG-3.4 docs is `641f6278c9d337d666b83055910b2e7ed57280c7789407b831886a274432dfeb`; confirm the current source's checksum before comparing.
-3. PG-3.5 live compatibility smoke passes for qmark parameters, `executemany`, `RETURNING id`/`.lastrowid`, `INSERT OR IGNORE`, ASCII `COLLATE NOCASE`, rejection of `INSERT OR REPLACE`, and transaction cleanup.
-4. PG-3.6 adds a real bounded Psycopg pool, with timeout/retry/shutdown behavior and safe pool use across the FastAPI lifespan.
-5. PG-3.7 grants `xaciona_app` the minimum schema/table/sequence privileges needed for normal runtime, verifies denied DDL/migration actions, and verifies `xaciona_migrator` can migrate only through the approved owner-role assumption.
-6. PG-3.8 runs all XACIONA services/routes on PostgreSQL using the runtime application role. Remove/fix any remaining direct SQLite assumptions in runtime paths.
-7. PG-3.9 runs live PostgreSQL integration tests, especially concurrency and transaction cases: rate-limit buckets, TOTP replay prevention, one-use verification grants, first-run bootstrap, polls/voting, audit-chain append, session revocation and uploads/approvals.
-8. The app remains on SQLite until PG-10 cutover acceptance, backup/restore and rollback rehearsal are complete.
-
-**Credential safety:** Use the existing Windows DPAPI credential modules/wrappers for `xaciona_app` and `xaciona_migrator`. Never put passwords in command lines, plaintext SQL files, logs, screenshots, Codex prompts, or this document.
-
----
-
-## 4. Work after PG-3: PG-4 through PG-12 roadmap
-
-These phases are planned unless marked otherwise. Do not claim they are done merely because their tables already exist in the PG-3.3 schema. A table definition is not migrated data and is not proof of runtime integration.
-
-| Phase | Priority | Required work / acceptance intent | Current status in snapshot |
-|---|---|---|---|
-| PG-4 — Authentication and account management migration | Critical | Migrate account/authentication domain records without changing identity semantics: users, join requests, login challenges, account state/profile fields, password hashes, TOTP enrollment fields as assigned, and session/account lifecycle data. Preserve IDs, constraints, timestamps and relationships; reconcile overlapping security data with PG-7 so every row is copied exactly once. Validate login, logout, password changes/resets, account disable/deactivate/delete, recovery and admin flows on PostgreSQL. | **Not started as a data migration.** |
-| PG-5 — Messaging, groups and conversation migration | Critical | Migrate groups, memberships, group-admin state, conversation user state, membership events, messages, replies/forwards, reactions, stars, reports, per-user hides/deletions and blocked-user relationships. Preserve message/group/user IDs, foreign keys, read/unread/favorite/archive/pin state and deletion/expiry semantics. Verify DM/group authorization, history, moderation and WebSocket behavior. | **Not started as a data migration.** |
-| PG-6 — File management, polls and attachment migration | High | Migrate upload/file metadata and physical file references safely, attachment relationships, restricted-upload approval records, polls/options/votes and relevant file state. Verify every referenced blob exists and hashes/sizes match; ensure paths are safe and no attachment is orphaned or exposed. Test upload/download, quota, approval, media library and poll behavior. | **Not started as a data migration.** |
-| PG-7 — Security Layers 2–6 database migration | Critical | Migrate and validate persisted security state not already transferred by PG-4/PG-5: session-revocation state, persistent rate-limit buckets/events, TOTP recovery records and verification grants, security state/settings, and central audit events/checkpoints/chain state/alerts as applicable. Define ownership for cross-cutting rows (e.g. sessions/TOTP fields) so PG-4 and PG-7 do not duplicate or omit records. Verify session revocation, rate-limit continuity, 2FA enforcement, one-use grants, audit-chain integrity and retention after migration. Keep signing/HMAC keys and database records paired. | **Not started as a PostgreSQL data migration.** Security layers are implemented/partially implemented against SQLite as documented above. |
-| PG-8 — Connection pooling and database optimization | High | Tune and validate the PG-3.6 pool under representative concurrent traffic. Add sensible pool sizing, connection checkout timeout, health/recycle handling, transaction lifecycle guarantees, query/index analysis and observability. Do not hide transaction leaks or stale connections. | **Not started.** Initial pool implementation belongs to PG-3.6. |
-| PG-9 — SQLite-to-PostgreSQL migration utility | Critical | Build a repeatable, dry-run-capable and auditable importer. Validate SQLite integrity and source counts; take a consistent source snapshot; migrate in dependency order; preserve primary keys; handle identity sequences; transform types safely; copy/verify blobs and keys; record counts/checksums; support safe resume/idempotence or an explicit restart strategy; never delete or mutate the SQLite source. Provide a complete migration report and failure/rollback behavior. | **Not started.** PG-3.4 is not this utility. |
-| PG-10 — Full regression testing and production cutover | Critical | Run the entire Python and UI suite, live PostgreSQL integration, security and concurrency tests, data reconciliation, performance checks, backup/restore test, rollback rehearsal and controlled maintenance-window cutover. Define a go/no-go checklist and rollback trigger. Switch `XACIONA_DB_BACKEND` only here, after every previous gate is green. | **Not started.** |
-| PG-11 — PostgreSQL backup and recovery management | High | Implement protected scheduled backups, retention, encryption/access control, integrity checks, restore automation/runbook and tested point-in-time recovery where supported. Back up and restore database plus separately stored application keys/secrets as a coordinated set. Test recovery, not just backup creation. | **Not started.** Must be ready and restore-tested before irreversible production cutover even though it is listed after PG-10 in the roadmap. |
-| PG-12 — SQLite legacy-mode retirement (optional) | Medium | After a stable PostgreSQL production period and verified backups, remove SQLite-only runtime paths only when no supported rollback or local/test mode depends on them. Preserve archival/export capability and document the retirement decision. | **Not started; optional.** |
-
-### 4.1 Data migration invariants
-
-- SQLite is the authoritative production source until PG-10 explicitly approves cutover.
-- Never write to, delete, truncate, or silently modify the SQLite source during migration.
-- Use a consistent SQLite snapshot/backup as the input to PG-9.
-- Preserve primary keys and dependent references. Reset PostgreSQL identity sequences after explicit ID loads.
-- Reconcile row counts and deterministic checksums by table; verify foreign keys/orphans and selected business invariants.
-- Keep uploaded file blobs and key material coordinated with database metadata. Do not treat copied rows as sufficient if referenced files are missing.
-- Migrate audit records and their signing/checkpoint state with their matching `data/audit.key`. The key is separate from other key files (including TOTP/rate-limit keys); keep each key paired with the data it authenticates/encrypts.
-- Do not include passwords, DPAPI plaintext, private keys, auth tokens, recovery-code plaintext, or message bodies in migration logs/reports.
-- Prefer staged rehearsal against a copy of the source DB and disposable PostgreSQL. Do not rehearse destructive actions on the only production copy.
-
----
-
-## 5. PostgreSQL provisioning and operational files
-
-| Path | Use |
+| Setting | Value |
 |---|---|
-| `scripts/database/README.md` | Current provisioning architecture, roles, credentials and PG-3 preparation notes. |
-| `scripts/database/windows/ensure-postgresql.ps1` and `ensure-postgresql-stack.ps1` | PostgreSQL service/stack orchestration. |
-| `scripts/database/windows/install-postgresql.ps1`, `resolve-installer.ps1`, `detect-postgresql.ps1` | Verified PostgreSQL installer acquisition and service detection. |
-| `scripts/database/windows/initialize-xaciona-database.ps1` | Database and role initialization, DPAPI-protected role credentials and permission checks. |
-| `scripts/database/windows/Xaciona.PostgreSQLCredentials.psm1` | Windows DPAPI credential handling. |
-| `scripts/database/windows/Xaciona.PostgreSQLProvisioning.psm1` | Provisioning helper functions. |
-| `scripts/database/windows/apply-postgresql-migrations.ps1` | Runs PG-3.4 migration runner using the DPAPI-protected migrator credential. |
-| `scripts/database/common/installer-manifest.json` | PostgreSQL installer manifest/pinning metadata. |
-| `scripts/bootstrap/` | Python/bootstrap runtime setup. |
-| `tests/windows/Invoke-PG2Acceptance.ps1` | Windows PG-2.9/PG-2.10 acceptance harness. |
-| `tests/windows/reports/*.json` | Checked-in Windows acceptance execution records; check dates and statuses before asserting acceptance. |
+| Project directory | `C:\Users\Darshvici\StudioProjects\Xaciona` |
+| Shell | Windows PowerShell 5.1 |
+| Python | 3.14.11 in project `.venv` |
+| Psycopg | 3.3.10 |
+| psycopg_pool | 3.3.4 |
+| PostgreSQL | 18.7 (Windows service-managed installation) |
+| Windows service | `postgresql-x64-18` |
+| PostgreSQL install | `C:\Program Files\PostgreSQL\18` |
+| PostgreSQL data dir | `C:\Program Files\PostgreSQL\18\data` |
+| Endpoint | `127.0.0.1:5432` |
+| Isolated PG-3.9 DB | `xaciona_pg39_test` |
+| Schema | `xaciona` |
+| Runtime role | `xaciona_app` |
+| Migrator role | `xaciona_migrator` |
+| Object owner role | `xaciona_owner` |
+| PG-3.9 test data dir | `C:\Users\Darshvici\AppData\Local\XACIONA\PG39-TestData` |
+| Acceptance pool | min 2, max 4, timeout 3 seconds |
 
-The Windows orchestrator documentation describes automatic PG-3.3 schema validation/deployment, PG-3.4 baseline registration and PG-3.5 smoke tests during preparation, while the runtime application stays on SQLite. Treat this as the intended workflow, not as proof that the host run succeeded; inspect the latest acceptance report and obtain actual command output.
+### 2.1 Live test database facts verified by the user
+
+- `xaciona_pg39_test` connects successfully as `xaciona_app`.
+- Schema `xaciona` contains 34 base/application tables (33 application tables plus migration ledger).
+- Migration ledger relation `xaciona.xaciona_schema_migrations` exists. Runtime `xaciona_app` cannot SELECT it.
+- `xaciona_app` has schema USAGE but not schema CREATE.
+- The earlier read-only inventory found one test administrator account.
+- `security_state` has columns `key`, `value`, `updated_at`; `server_settings` has `key`, `value`, `updated_at`, `updated_by_user_id`.
+- Test `audit.key` and `rate_limit.key` each exist and are 32 bytes.
+- Test admin DPAPI file is `%LOCALAPPDATA%\XACIONA\PG39-TestData\pg39-admin-credential.json`. It contains DPAPI-protected password and (after PG-3.9.8) recovery-code data. Never print/decrypt these values in logs or put them in this document.
+- PG-3.9 runtime scripts use Windows DPAPI CurrentUser credential loading for the existing `xaciona_app` password.
+- The original project SQLite data/security keys and PostgreSQL database `xaciona` must remain untouched during PG-3.9 testing.
+
+### 2.2 PostgreSQL service interruption noted 2026-12-13
+
+The service `postgresql-x64-18` was found stopped. PostgreSQL log showed the previous process interrupted after a successful checkpoint; automatic crash recovery completed successfully after the service was started. `pg_isready -h 127.0.0.1 -p 5432` then reported accepting connections. The precise cause of the unexpected stop was not established. Do not interpret this as proof of corruption; do monitor Windows service events/logs if it recurs. Use the Windows service (`Start-Service`/`Get-Service`) to manage this installation, not a second independent `pg_ctl start` process.
 
 ---
 
-## 6. Tests and current verification evidence
+## 3. Security Layers 1–10: implementation status
 
-### 6.1 Test layout
+Security implementation and PostgreSQL data migration are separate. A layer may operate on the current backend while its persisted data still requires formal migration/reconciliation in PG-7.
 
-- `tests/database/` — database contracts, backend selection, SQLite migrations, PostgreSQL adapter, SQL compatibility, and migration engine.
-- `tests/database_provisioning/` — Windows bootstrap/provisioning source and orchestration tests.
-- `tests/test_01_accounts.py` through `tests/test_17_file_upload_approvals.py` — application/account/messaging/security/uploads/polls/audit/UI regression coverage.
-- `tests/test_pg32_database_integration.py` — offline fake-Psycopg integration/contract checks.
-- `tests/test_postgresql_schema.py` — PG-3.3 DDL/schema inventory checks.
-- `tests/windows/` — Windows acceptance harness and JSON execution reports.
+| Layer | Scope | Current status | Evidence / remaining work |
+|---|---|---|---|
+| 1 | Upload limits, streaming validation, storage quotas | Implemented in code | `app/config.py`, `app/routes/uploads.py`, monitoring helpers, `tests/test_03_server_uploads.py`. Includes size/chunk limits, streamed byte bounds, active upload caps and storage reservations. Malware/content validation remains under Layer 7. |
+| 2 | WebSocket session revocation and account session management | Implemented | `docs/security/security-layer-2.md`, `app/routes/account_sessions.py`, `app/routes/websocket.py`, session/auth helpers. |
+| 3 | Persistent rate limiting and brute-force protection | Implemented | `docs/security/security-layer-3.md`, `app/rate_limit.py`, `app/rate_limit_helpers.py`. |
+| 4 | Mandatory administrator 2FA and sensitive-action verification | Implemented | `docs/security/security-layer-4.md`, `app/security_factors.py`, `app/routes/security.py`. |
+| 5 | First-run setup and CSRF/Host protection | Implemented | `docs/security/security-layer-5.md`, `app/request_security.py`, `app/middleware.py`, setup flows. |
+| 6 | Security audit logging | Partially implemented; hardening/coverage remains | Initial HMAC audit chain, events and checkpoints operate and have PG runtime acceptance. Exhaustive event coverage, remote/immutable forwarding and operational hardening are not thereby complete. |
+| 7 | File validation and malware protection | In progress; Phase 7.2 delivered | Restricted-extension metadata preapproval exists in `app/file_policy.py`, `app/routes/file_approvals.py`, `app/routes/uploads.py`. Content/signature validation, quarantine, malware scanning, archive inspection/expansion limits, secure release/download and broader avatar validation remain. Approval is not a malware verdict. |
+| 8 | Database encryption and protected backups | Not complete | DPAPI-protected role/admin credential files and encrypted TOTP material do not equal full DB-at-rest encryption plus tested encrypted backup/restore. |
+| 9 | Dependency pinning and automated vulnerability scanning | Not complete | Review requirements/lock files and introduce scanning workflow. |
+| 10 | End-to-end encryption | Not implemented; architectural upgrade | XACIONA remains server-readable; do not describe it as E2EE. |
 
-### 6.2 Commands
+---
 
-From repository root:
+## 4. PostgreSQL PG-3.1–PG-3.8 implementation and acceptance
 
-```bash
-python -m compileall -q app tests
-python -m pytest -q tests/database tests/test_pg32_database_integration.py tests/test_postgresql_schema.py
-python -m pytest -q
+**All PG-3.1 through PG-3.8 subphases are accepted based on the implementation/test evidence and the user's live Windows outputs shared in the project conversation.** This does not approve production cutover.
+
+| Subphase | Scope | Accepted evidence / boundary |
+|---|---|---|
+| PG-3.1 | PostgreSQL Python driver | Psycopg 3 driver installed and used from the project virtual environment; `psycopg[binary]` dependency constrained to the 3.3 line. |
+| PG-3.2 | PostgreSQL backend and contracts | PostgreSQL adapter implements the shared DB contracts. Fake-driver/backend tests were run; cursor-iteration fix was required for audit legacy-digest iteration. The user's focused PostgreSQL/backend suite later reported 154 passed (one Starlette/httpx deprecation warning). |
+| PG-3.3 | PostgreSQL schema | Live schema inventory validated: 34 tables including migration ledger and 28 indexes. No application rows were imported in the initial baseline test DB. |
+| PG-3.4 | Versioned migration engine | Baseline migration `0001` registered; repeat status was UpToDate/no pending versions. Checksum observed: `641f6278c9d337d666b83055910b2e7ed57280c7789407b831886a274432dfeb`. This is a schema baseline only, not SQLite data migration. |
+| PG-3.5 | SQL compatibility | Live smoke checks passed for advisory-lock translation of `BEGIN IMMEDIATE`, transactional temp-table cleanup, qmark parameters and generated IDs/RETURNING, executemany, `INSERT OR IGNORE` conflict behavior, ASCII NOCASE ordering, and rejection of unsafe `INSERT OR REPLACE` semantics. |
+| PG-3.6 | Connection pooling | Live acceptance passed with bounded pool (min 2, max 4), max waiting 8, checkout timeout 3 seconds, concurrent reads, multiple backend PIDs, timeout behavior and shutdown. The health-check read transaction now explicitly rolls back before pool return; PG-3.9.11 observed zero `INTRANS` return warnings across three cycles. |
+| PG-3.7 | Security and permissions | `xaciona_migrator` authenticated as session user and assumed `xaciona_owner` as current user. `xaciona_app` received CRUD on 33 application tables and USAGE/SELECT on 12 sequences; no TRUNCATE, no ledger SELECT, no schema CREATE, no DB CREATE/TEMP. Default privileges configured. |
+| PG-3.8 | Application integration | Live read-only verifier used actual FastAPI app/route wiring against PostgreSQL: DB init/health, HTTP health 200, setup status 200 with `needs_setup=true`, role denied migration-ledger SELECT and schema DDL, poll routes registered. Full startup/lifespan tests were completed later as PG-3.9.1. |
+
+### Important PostgreSQL design constraints
+
+- Database and schema are separate: test DB `xaciona_pg39_test`; schema `xaciona`.
+- Roles remain separate: `xaciona_owner` (NOLOGIN), `xaciona_migrator` (login; must explicitly `SET ROLE xaciona_owner`), and `xaciona_app` (runtime login).
+- Runtime application role must never own schema objects, create schema objects, read the migration ledger, or run DDL/migrations.
+- PG-3.4 migration `0001` is a baseline registration and does not import SQLite application data.
+- PostgreSQL translation for `BEGIN IMMEDIATE` is a transaction-scoped advisory lock; preserve it in sensitive read/modify/write operations.
+- `INSERT OR REPLACE` must remain rejected unless an individual call site is converted to an explicit reviewed `ON CONFLICT ... DO UPDATE` with correct conflict key/update semantics.
+- Preserve existing row and generated-ID behavior (`RETURNING id`/adapter `.lastrowid` where required).
+
+---
+
+## 5. PG-3.9 runtime acceptance — completed stages and reports
+
+The user explicitly provided live Windows PowerShell output for each group below. The tests use the isolated DB `xaciona_pg39_test` and the `xaciona_app` runtime role. These results are not a production cutover approval and do not imply SQLite data has been migrated.
+
+### 5.1 PG-3.9.1 — Full application startup: PASSED
+
+- Full FastAPI lifespan started against isolated PostgreSQL.
+- `/healthz` returned HTTP 200.
+- `/api/setup-status` returned HTTP 200 and `needs_setup: true` at the time of the initial empty-database test.
+- Database identity verified as `xaciona_app` / `xaciona_pg39_test` / schema `xaciona`.
+- Audit and rate-limit integrity markers were initialized; isolated `audit.key` and `rate_limit.key` were each 32 bytes.
+- Shutdown released the backend pool reference.
+- Original SQLite files/keys were not accessed.
+- Do not use the original `data/audit.key` with the isolated test database; keep each HMAC key paired with its own records.
+
+### 5.2 PG-3.9.2 — Audit initialization and operations: PASSED
+
+- Audit chain initialization and verification passed.
+- Event append/retrieval, metadata redaction/source masking, concurrent appends with unique IDs, transaction rollback, simulated tamper detection and post-rollback verification passed.
+- Subsequent combined 3.9.8–3.9.10 run also verified audit integrity following security and concurrency tests.
+
+### 5.3 PG-3.9.3 — Persistent rate limiting: PASSED
+
+- HMAC bucket identity, allow/deny behavior, throttling, raw-key non-persistence, IP masking, progressive cooldown, concurrent serialization, dashboard backend reporting, persistence across restart and cooldown escalation passed.
+
+### 5.4 PG-3.9.4 — Administrator setup and authentication: PASSED
+
+- Invalid setup token rejected.
+- First administrator created, bootstrap marker changed from incomplete to complete, setup endpoint closed, duplicate setup rejected.
+- Administrator and General group membership created.
+- Mandatory 2FA gate enforced; TOTP enrollment and password-plus-TOTP authentication passed; password-only bypass rejected.
+- Admin dashboard returned HTTP 200 and reported PostgreSQL storage.
+- Recovery-code DPAPI backup initially failed in the first wrapper after DB-side enrollment. This was later remediated under PG-3.9.8 by generating a replacement set after fresh password+TOTP verification and storing it in the existing CurrentUser-DPAPI administrator credential file. The current backup was subsequently detected and verified; do not regenerate it unless a future explicit recovery workflow requires it.
+
+### 5.5 PG-3.9.5 — Sessions: PASSED
+
+Acceptance report:
+
+`%LOCALAPPDATA%\XACIONA\PG39-TestData\reports\PG39-runtime-567-acceptance-20261213-234412.json`
+
+Checks passed:
+- Login creates persistent owner-scoped sessions (four active test sessions observed).
+- Session revocation and cross-account isolation.
+- Logout revokes server-side session.
+- Expired sessions rejected by DB-backed authenticator.
+- Session remains valid across FastAPI shutdown/restart.
+- Logout after restart succeeds.
+
+### 5.6 PG-3.9.6 — Messaging: PASSED
+
+Same PG-3.9.5–3.9.7 report. Checks passed:
+- Direct conversation creation and reuse.
+- Three messages persisted through tested write/transaction/recipient visibility flows.
+- Message history ordering and cursor pagination.
+- Non-member conversation history access denied.
+
+### 5.7 PG-3.9.7 — Groups and polls: PASSED
+
+Same PG-3.9.5–3.9.7 report. Checks passed:
+- Group creation, membership persistence and non-member denial.
+- Membership role updates and visibility.
+- Read-only authorization and membership revocation.
+- Invalid poll input rejected without partial DB writes.
+- Single-choice voting, vote replacement and aggregation.
+- Multiple-choice vote-set persistence.
+- Anonymous vote identity protection and non-member voting denial.
+
+### 5.8 PG-3.9.8 — Security: PASSED
+
+Acceptance report:
+
+`%LOCALAPPDATA%\XACIONA\PG39-TestData\reports\PG39-runtime-8910-acceptance-20261214-002259-624-c0065795.json`
+
+Checks passed:
+- Existing administrator's mandatory TOTP enrollment healthy.
+- Administrator recovery-code backup was initially absent because a previous wrapper failed after codes were created. The PG-3.9.8 runner performed fresh password+TOTP step-up, regenerated one replacement set of 12 one-time codes, handed them to PowerShell, and the wrapper protected them using Windows CurrentUser DPAPI. It confirmed 12 unique codes were protected. Later run confirmed the encrypted backup was present and did not rotate it again.
+- Disposable-account TOTP enrollment and 12 recovery-code hashes persisted.
+- Incorrect password, invalid TOTP and unsupported action scopes rejected.
+- Step-up grants bound to session/action, one-use, replay protected; TOTP replay rejected.
+- Recovery codes hashed, one-use and replay protected.
+- Expired grants rejected.
+- Mandatory administrator TOTP could not be disabled.
+- Security events persisted; HMAC audit chain verified (67 events in first successful 3.9.8 run, 91 in the later combined run).
+
+### 5.9 PG-3.9.9 — File operations: PASSED
+
+Checks passed in the combined report:
+- Upload reservation/ownership/offset checks/finalization/metadata/private file access.
+- Upload cancellation removed DB reservation and temporary blob.
+- Restricted upload approval was metadata-only, step-up protected, exact-match and single-use.
+- Rejected restricted-file requests could not reserve or transfer bytes.
+
+### 5.10 PG-3.9.10 — Concurrency: PASSED
+
+Checks passed in the combined report:
+- PostgreSQL advisory-lock serialization of competing pooled transactions.
+- Concurrent single-choice vote replacement remained transactionally consistent: four simultaneous sessions produced exactly one final vote row.
+- Concurrent upload reservations enforced per-user active-upload cap: three accepted and two rejected at configured cap 3.
+- Audit-chain integrity remained valid after concurrency tests (113 events checked).
+
+The combined PG-3.9.8–3.9.10 run reported disposable fixture cleanup and absence verification as passed.
+
+### 5.11 PG-3.9.11 — Shutdown: PASSED
+
+Acceptance report:
+
+`%LOCALAPPDATA%\XACIONA\PG39-TestData\reports\PG39-runtime-911-shutdown-20261214-105347-130-081a9656.json`
+
+The user ran `scripts/database/windows/PG39-Run-Shutdown.ps1` after the 44-test backend unit suite passed. PowerShell execution was enabled only for the current process (`Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`); no persistent execution-policy change was made.
+
+All three FastAPI lifespan startup/shutdown cycles passed. Per cycle:
+- Fresh PostgreSQL pool initialized (pool size 2, idle 2, waiting 0).
+- DB transaction contexts returned pool connections idle (2/2 available).
+- Audit chain remained valid (113 events checked).
+- In-memory WebSocket hub probe was registered and closed with code 1001; hub indexes ended empty. No real client or DB row was created by this probe.
+- Maintenance task was cancelled and joined; no named maintenance task remained.
+- WebSocket hub and runtime semaphores were cleaned/reset.
+- PostgreSQL pool was closed (`pool.closed=True`), backend pool reference was cleared (`backend._pool=None`), and backend manager cache was empty.
+- `pg_stat_activity` showed zero `xaciona_app` connections with `application_name=xaciona` after shutdown.
+- Sessions, security state, audit state and rate-limit state remained unchanged across restart: sessions=5, audit_events=113, rate_limit_buckets=14.
+
+Final check passed: no Psycopg pool `INTRANS` return warnings during startup, DB probes or shutdown. The PostgreSQL backend health check explicitly rolls back its read transaction before returning the pooled lease.
+
+Focused backend unit tests immediately before live acceptance:
+
+`python -m pytest -q tests/database/test_postgresql_backend.py` → **44 passed, 1 warning in 0.52s**. The warning is the existing Starlette/httpx TestClient deprecation warning.
+
+The initial patch distributed with the PG-3.9.11 bundle did not apply because the health-check changes and tests were already present in the user's working tree. The user inspected the source and confirmed `health_check()` has explicit rollback in `finally` and tests for successful probe, failed query and rollback failure. Do not reapply or force-apply `PG39-HealthCheck-Transaction-Return-Fix.patch`.
+
+### 5.12 PG-3.9.12 — Regression: PENDING
+
+Not yet run/accepted. This is the only remaining PG-3.9 runtime subphase. See Section 7.2 for the acceptance plan.
+
+### 5.11 SQLite upload regression following the PG-3.9.9 SQL fix: PASSED
+
+The targeted test command was run with the SQLite backend explicitly selected after an earlier attempt failed during fixture setup because a test process selected PostgreSQL without a configured host. The final targeted run reported:
+
+`8 passed, 1 warning in 9.24s`
+
+Command scope:
+
+```powershell
+python -m pytest -q tests/test_03_server_uploads.py tests/test_17_file_upload_approvals.py
 ```
 
-On Windows, the PG-2 provisioning tests also require the supported PowerShell/Pester environment. The live PG migration and compatibility checks must run on the host with the provisioned PostgreSQL service and DPAPI identity; fake-driver tests are not a substitute.
-
-### 6.3 Verification performed while preparing this file (2026-12-12)
-
-- `python -m compileall -q app tests` — **passed**.
-- `python -m pytest -q tests/database tests/test_pg32_database_integration.py tests/test_postgresql_schema.py` — **145 passed**.
-- Full `python -m pytest -q` — **did not complete** within the review command window (it reached roughly 53% and showed failure markers before timing out). Do not label the full suite green.
-- Focused `tests/test_02_messaging.py tests/test_10_static_delivery.py tests/test_16_conversation_actions.py` — **21 passed, 3 failed**:
-  1. `test_02_messaging.py::test_moderated_message_notice_cannot_be_deleted_again` — expected Alice login HTTP 200, received 401.
-  2. `test_10_static_delivery.py::test_homepage_links_split_stylesheets_directly_in_cascade_order` — test expects stale stylesheet asset/version strings not found in current HTML.
-  3. `test_16_conversation_actions.py::test_mobile_bottom_navigation_uses_five_equal_columns_and_chat_actions_are_wired` — test expects a previous responsive CSS version reference in current homepage HTML (or embedded grid markup); current CSS source itself contains the five-column rule, but test's homepage asset expectation fails.
-- A larger selected security test batch started but did not finish before the review command timed out; it emitted a failure marker but no complete result. Re-run it in smaller independent groups before making a pass/fail claim.
-- Checked-in Windows PG-2 acceptance reports: the 2026-12-08 report records Pester 36/0, Python tests passed and startup smoke passed, but PostgreSQL was not installed and status was `AutomatedTestsPassed_RuntimeAcceptancePending`. The newest checked-in reports dated 2026-12-11 are `Failed` because the PowerShell/Pester provisioning suite did not pass every discovered test. No checked-in report proves successful full live PG-3.3–PG-3.5 acceptance or production provisioning.
-
-### 6.4 Test hygiene before PG-10
-
-Fix the authentication fixture/order or test-data issue behind the Alice 401. Update the static-delivery tests to match the actual current versioned assets, or update the asset references if the current HTML is wrong. Run tests independently and in the complete suite to catch fixture leakage. Record the known baseline and demonstrate that new failures are not introduced by PostgreSQL work.
+The one warning is the existing Starlette deprecation warning from `starlette.testclient` using `httpx`; it is not a test failure. The earlier eight setup errors (`DATABASE_HOST must be configured`) were test-environment configuration errors, not eight failing application assertions.
 
 ---
 
-## 7. Current project position and immediate goal
+## 6. PG-3.9 backend test tools and source changes
 
-**Current position:** PG-3.1 and PG-3.2 are implemented; PG-3.3 schema source/validator is implemented and prior deployment is reported in the project docs; PG-3.4 and PG-3.5 source implementations are delivered, but live migration-ledger and compatibility-smoke output still need confirmation. PG-3.6 is not implemented, PG-3.7 is only scaffolded (the app role still has CONNECT-only privileges), PG-3.8 is blocked, and PG-3.9 has tooling but no live acceptance evidence. Therefore PG-3 is still open. PG-4 through PG-12 data migration/cutover phases have not begun in this snapshot.
+### 6.1 Acceptance harnesses added to the user's working tree
 
-**Immediate goal — finish PG-3 safely, without switching application traffic yet:**
+The user extracted the backend-only acceptance bundles into the project. Verify the files exist in the current checkout before reuse:
 
-1. Obtain fresh live PG-3.3 schema validation output from the intended Windows PostgreSQL database.
-2. Run the PG-3.4 DPAPI migration wrapper and confirm the `0001` baseline is registered and idempotent.
-3. Run the live PG-3.5 compatibility smoke checks and retain the sanitized JSON output.
-4. Implement PG-3.6 pooling and PG-3.7 minimum runtime grants/role-separation tests.
-5. Complete PG-3.8 application/service integration using `xaciona_app` and PG-3.9 live runtime/concurrency verification.
-6. Keep SQLite as the active production backend until PG-4 through PG-9 migration work and PG-10/PG-11 cutover/recovery gates are satisfied.
+- `scripts/database/pg39_runtime_567.py`
+- `scripts/database/windows/PG39-Run-RuntimeStages567.ps1`
+- `docs/PG-3.9.5-3.9.7-RUNTIME-ACCEPTANCE.md`
+- `scripts/database/pg39_runtime_8910.py`
+- `scripts/database/windows/PG39-Run-RuntimeStages8910.ps1`
+- `docs/PG-3.9.8-3.9.10-RUNTIME-ACCEPTANCE.md`
 
-In parallel, continue the unfinished Security Layer 6 coverage/hardening and Security Layer 7 phases 7.3–7.7. Do not claim Security Layers 1–7 complete while Layers 6 and 7 remain in progress.
+The Windows runners validate the isolated PostgreSQL database/role and use the DPAPI credential module. They create disposable test fixtures and verify cleanup. They restore prior process environment and clear sensitive in-memory references. Do not blindly rerun an acceptance runner if the previous report did not confirm cleanup.
+
+### 6.2 PostgreSQL-portable upload reservation SQL fix
+
+The PG-3.9.9 runtime harness found a genuine PostgreSQL incompatibility: SQLite's scalar two-argument `MAX(size-received,0)` was treated by PostgreSQL as an invalid aggregate call (`function max(bigint, integer) does not exist`). A patch was applied to:
+
+- `app/routes/uploads.py`
+- `app/server_monitor.py`
+- `tests/test_03_server_uploads.py`
+
+The expression was changed to a portable CASE form:
+
+```sql
+SUM(CASE WHEN size > received THEN size - received ELSE 0 END)
+```
+
+The regression test checks that the reservation amount tracks received bytes and that the admin dashboard reports pending upload bytes. The focused SQLite upload/approval group subsequently passed: **8 passed, 1 warning**. Live PG-3.9.9 then passed, confirming the PostgreSQL runtime path also worked.
+
+### 6.3 Known warnings and investigation results
+
+- Starlette emits a deprecation warning because `starlette.testclient` currently imports/uses `httpx` and advises installing `httpx2`. The PostgreSQL backend unit suite (44 passed) and SQLite upload regression suite (8 passed) each reported this warning. It is non-failing; review compatibility before changing dependencies and do not update packages blindly.
+- The earlier Psycopg pool `rolling back returned connection: <... [INTRANS] ...>` messages were addressed for the health-check path by explicitly rolling back the `SELECT 1` read transaction before returning the connection. PG-3.9.11 live acceptance recorded **zero** `INTRANS` pool-return warnings across three lifecycle cycles. Continue preserving explicit transaction completion; investigate if this warning recurs from another path.
+- An earlier failed runner emitted `PythonFinalizationError: cannot join thread at interpreter shutdown` while the pool was being finalized. PG-3.9.11 now verifies explicit pool closure and worker cleanup in three cycles; no such finalizer failure was reported in the accepted run.
+- A `git diff --check` attempt failed only because the then-current generated `codex.md` had trailing whitespace on its metadata lines 3–6. This refreshed handoff removes trailing whitespace; rerun `git diff --check` before commit to confirm the working tree as a whole (other source files may independently contain whitespace issues).
 
 ---
 
-## 8. Rules for future Codex/ChatGPT work
+## 7. PG-3.9.11 and PG-3.9.12 acceptance plan
 
-1. **Read this file first, then verify the relevant source files.** This document is a handoff, not permission to ignore code or newer reports. Update the status section when implementation or verification changes.
-2. **Separate implementation, deployment and live acceptance.** A Python module and passing fake-driver tests do not prove the Windows PostgreSQL service is reachable or deployed correctly.
-3. **Do not mark a phase complete from schema presence alone.** PG-3.3 creates structure; PG-3.4 registers a baseline; neither migrates SQLite rows.
-4. **Do not select PostgreSQL for normal application traffic** until PG-3.6–PG-3.9, data migration, full regression, backup/restore and the PG-10 go/no-go are accepted.
-5. **Preserve the DB facade and contracts.** New service code uses `app.db.db()` and qmark-bound parameters. Do not introduce a second database manager or ORM without an explicit architecture decision.
-6. **Keep SQL semantics reviewed.** No blind `?` replacement, no global `LIKE`/case-fold rewrite, no unsafe `INSERT OR REPLACE` translation, and no removal of sensitive transaction serialization. Use `RETURNING id` where required by the PostgreSQL adapter.
-7. **Keep owner/migrator/app roles separate.** Application runtime must not own schema objects or run migrations. Migration code must verify the migrator login and explicitly assume the owner role.
-8. **Design data migrations as non-destructive and verifiable.** Keep SQLite untouched; stage, count, checksum, reconcile, and test resume/rollback behavior.
-9. **Protect secrets and keys.** Never log or commit DB passwords, DPAPI plaintext, audit/TOTP/rate-limit keys, session tokens, CSRF/setup tokens, recovery codes, or private message/file contents.
-10. **Update tests with behavior changes.** Add focused backend and SQLite-regression tests; run the broad suite before declaring completion. Document existing failures separately from new failures.
-11. **Respect the documented security boundary.** A Layer 7 administrator approval is not content validation or malware clearance. A tamper-evident audit chain is not protection from an attacker who controls the host, database and HMAC key. The existing product is not end-to-end encrypted.
-12. **Keep this file current.** When a phase changes, update the status table, evidence (test command/report/date), remaining gates, and immediate next goal. Do not leave contradictory progress statements in this file.
+### 7.1 PG-3.9.11 — Shutdown: ACCEPTED
+
+All listed shutdown acceptance objectives were met in the user's live three-cycle run, documented in Section 5.11 and report `PG39-runtime-911-shutdown-20261214-105347-130-081a9656.json`. The health-check transaction was explicitly rolled back before pool return; zero `INTRANS` return warnings were observed. Pool closure, manager-cache clearing, background task cancellation, WebSocket cleanup, zero remaining application pool connections, and persistence checks all passed in each cycle.
+
+The PostgreSQL backend unit tests passed: **44 passed, 1 warning in 0.52s**. Do not reapply the shutdown patch: its changes were already present in the user's working tree and the patch check correctly refused to apply it over modified source.
+
+### 7.2 PG-3.9.12 — Regression
+
+Required acceptance:
+
+- Run `python -m compileall -q app tests`.
+- Run database/backend/contract/SQL compatibility/schema/migration tests.
+- Run the full application tests with SQLite explicitly selected and isolated test data, preserving the expected SQLite test semantics.
+- Run PostgreSQL integration/acceptance tests against `xaciona_pg39_test` through DPAPI-based scripts; don't pass passwords in command arguments.
+- Include the focused upload SQL regression test on SQLite and live PG upload acceptance (already passed once; retain as regression coverage).
+- Run the complete suite with a clear report of passed, failed, skipped and warnings. Fix newly introduced failures; separately classify known/pre-existing failures.
+- Ensure no frontend source changes were made. Existing frontend tests may run as regression checks but do not change their assets as part of this backend work.
+- Verify test fixture cleanup and preserve the PG test database/keys/admin DPAPI file.
 
 ---
 
-## 9. Repository documents to consult
+## 8. Work after PG-3: PG-4 through PG-12 roadmap
 
-Prefer the newest phase-specific reports and code over older foundational descriptions when they differ. Important references:
+These are data-migration/cutover phases, not automatically completed by PG-3 runtime operation. Tables existing in the PG schema do not prove data has been migrated.
+
+| Phase | Priority | Required work / acceptance intent | Status |
+|---|---|---|---|
+| PG-4 — Authentication/account migration | Critical | Migrate users, join requests, login challenges, profile/account state, password hashes, TOTP fields assigned to PG-4, and account/session lifecycle rows. Preserve IDs, timestamps, constraints and relationships; coordinate with PG-7 to avoid duplicate or omitted security records. Validate authentication and account lifecycle flows. | Not started as a data migration. |
+| PG-5 — Messaging/groups/conversations migration | Critical | Migrate groups, memberships, admin state, conversations, messages, replies/forwards, reactions, stars, reports, per-user hide/delete state and blocked-user relationships. Preserve identities/read states/deletion semantics; verify history, moderation and WebSockets. | Not started as a data migration. |
+| PG-6 — Files/polls/attachments migration | High | Migrate file/upload metadata and physical blobs, attachment links, restricted approvals, polls/options/votes. Verify blob existence/hash/size, safe paths, no orphaned or exposed files. | Not started as a data migration. |
+| PG-7 — Security Layers 2–6 DB migration | Critical | Migrate session revocation, persistent rate-limit buckets/events, TOTP recovery/grants, security state/settings, audit events/checkpoints/chain/alerts. Assign ownership of overlapping data with PG-4/5. Keep HMAC/encryption keys paired with corresponding rows. | Not started as a data migration. |
+| PG-8 — Pooling/optimization | High | Optimize pool size/timeout, transaction lifecycle, health/recycle, query/index performance and observability under representative traffic. Pool foundation was delivered in PG-3.6; optimization/deeper lifecycle review remains. | Foundation accepted; optimization/open-transaction investigation remains. |
+| PG-9 — SQLite-to-PostgreSQL migration utility | Critical | Repeatable, dry-run, auditable importer. SQLite integrity/snapshot, dependency-order copy, ID/sequence preservation, type conversion, file/key copy, row counts/checksums, resume/idempotency and rollback plan. Never modify/delete SQLite source. | Not started. |
+| PG-10 — Full regression and production cutover | Critical | Full Python/UI regression, live PG integration, reconciliation, performance, backup/restore, rollback rehearsal, maintenance window, go/no-go and rollback triggers. Change production backend only after gates green. | Not started. |
+| PG-11 — Backup/recovery | High | Protected scheduled backups, retention, encryption/access controls, integrity checks, restore automation/runbook and tested PITR where supported. Coordinate database backups with application keys. | Not started; restore-tested recovery is a pre-cutover requirement. |
+| PG-12 — SQLite retirement (optional) | Medium | Retire SQLite-only runtime only after stable PostgreSQL production and verified backups, if no rollback/local/test mode depends on it. Preserve archive/export capability. | Not started; optional. |
+
+### 8.1 Data migration invariants
+
+- SQLite remains the authoritative production/source database until PG-10 explicitly approves cutover.
+- Never write to, delete, truncate, or silently mutate the SQLite source during migration/rehearsal.
+- Use a consistent SQLite backup/snapshot for PG-9; retain rollback source.
+- Preserve primary keys and relationships; reset identity sequences after explicit ID loads.
+- Reconcile row counts, deterministic checksums, foreign keys/orphans and business invariants.
+- Coordinate blob storage and key material with DB metadata.
+- Migrate audit records and HMAC state alongside the matching `audit.key`. `audit.key`, `rate_limit.key`, TOTP encryption material and other keys are distinct; never substitute/regenerate keys to resolve mismatches.
+- Never put DB passwords, DPAPI plaintext, TOTP seeds, recovery-code plaintext, session tokens, CSRF/setup tokens, private keys, or message/file contents in logs, reports, commits or this document.
+- Rehearse on copies/disposable DBs, never on the only production copy.
+
+---
+
+## 9. Operational paths, commands, and reports
+
+### 9.1 Important paths
+
+| Path | Purpose |
+|---|---|
+| `scripts/database/README.md` | PostgreSQL provisioning/roles/migration documentation. |
+| `scripts/database/windows/Xaciona.PostgreSQLCredentials.psm1` / `.psd1` | DPAPI-protected PostgreSQL role credentials. |
+| `scripts/database/windows/Xaciona.PostgreSQLProvisioning.psm1` | Provisioning helpers. |
+| `scripts/database/windows/apply-postgresql-migrations.ps1` | PG-3.4 migration runner wrapper. |
+| `scripts/database/pg39_runtime_567.py` | PG-3.9.5–3.9.7 acceptance harness. |
+| `scripts/database/windows/PG39-Run-RuntimeStages567.ps1` | PG-3.9.5–3.9.7 Windows runner. |
+| `scripts/database/pg39_runtime_8910.py` | PG-3.9.8–3.9.10 acceptance harness. |
+| `scripts/database/windows/PG39-Run-RuntimeStages8910.ps1` | PG-3.9.8–3.9.10 Windows runner. |
+| `scripts/database/pg39_runtime_911.py` | PG-3.9.11 shutdown acceptance harness. |
+| `scripts/database/windows/PG39-Run-Shutdown.ps1` | PG-3.9.11 Windows shutdown runner. |
+| `docs/PG-3.9.11-SHUTDOWN-ACCEPTANCE.md` | PG-3.9.11 shutdown acceptance scope. |
+| `docs/PG-3.9.5-3.9.7-RUNTIME-ACCEPTANCE.md` | Acceptance scope for PG-3.9.5–3.9.7. |
+| `docs/PG-3.9.8-3.9.10-RUNTIME-ACCEPTANCE.md` | Acceptance scope for PG-3.9.8–3.9.10. |
+| `%LOCALAPPDATA%\XACIONA\PG39-TestData\reports` | Live PG-3.9 JSON acceptance reports. |
+| `tests/test_03_server_uploads.py` | Upload/storage quota regression tests. |
+| `tests/test_17_file_upload_approvals.py` | Restricted file approval tests. |
+
+### 9.2 Latest known acceptance report filenames
+
+- PG-3.9.5–3.9.7: `PG39-runtime-567-acceptance-20261213-234412.json`
+- PG-3.9.8–3.9.10: `PG39-runtime-8910-acceptance-20261214-002259-624-c0065795.json`
+- PG-3.9.11: `PG39-runtime-911-shutdown-20261214-105347-130-081a9656.json`
+- Earlier PG-3.9.8–3.9.10 attempt that exposed the PostgreSQL `MAX()` incompatibility: `PG39-runtime-8910-acceptance-20261214-001121-847-c1f4d966.json` (failed at PG-3.9.9 before SQL fix; do not treat as final acceptance).
+
+### 9.3 Useful Windows commands
+
+Run from `C:\Users\Darshvici\StudioProjects\Xaciona`.
+
+Compile app/tests:
+
+```powershell
+& ".\.venv\Scripts\python.exe" -m compileall -q app tests
+```
+
+Run database/backend test group (ensure the intended environment is selected; no implicit PostgreSQL selection with empty `DATABASE_HOST`):
+
+```powershell
+& ".\.venv\Scripts\python.exe" -m pytest -q tests/database tests/test_pg32_database_integration.py tests/test_postgresql_schema.py
+```
+
+Run upload/approval regression with SQLite explicitly selected and isolated test data where supported by the test configuration:
+
+```powershell
+$oldXaciona = $env:XACIONA_DB_BACKEND
+$oldDatabase = $env:DATABASE_BACKEND
+try {
+    $env:XACIONA_DB_BACKEND = 'sqlite'
+    $env:DATABASE_BACKEND = 'sqlite'
+    & ".\.venv\Scripts\python.exe" -m pytest -q tests/test_03_server_uploads.py tests/test_17_file_upload_approvals.py
+    if ($LASTEXITCODE -ne 0) { throw 'SQLite upload/approval regression failed.' }
+}
+finally {
+    $env:XACIONA_DB_BACKEND = $oldXaciona
+    $env:DATABASE_BACKEND = $oldDatabase
+}
+```
+
+Check PostgreSQL Windows service/readiness:
+
+```powershell
+Get-Service -Name 'postgresql-x64-18'
+& 'C:\Program Files\PostgreSQL\18\bin\pg_isready.exe' -h 127.0.0.1 -p 5432
+```
+
+Do not invoke the PG-3.9 runtime scripts in parallel. They use the same isolated DB, test key directory, administrator and DPAPI file.
+
+---
+
+## 10. Rules for all future Codex/ChatGPT work
+
+1. Read this file first, then inspect the current source files and `git status`. This file is a handoff, not permission to ignore the live working tree or newer reports.
+2. Work on the backend only for the current PG-3 workstream. Keep frontend assets/templates/HTML/CSS/JavaScript and user-facing behavior unchanged.
+3. Separate implementation, local tests, deployment and live acceptance. Passing syntax or mocked tests does not prove live PostgreSQL acceptance.
+4. Keep production SQLite active until PG-10 cutover is explicitly accepted. `xaciona_pg39_test` is an isolated verification DB, not a replacement production DB.
+5. Preserve the stable `app.db` facade and database contracts. Do not introduce direct driver connections or an ORM without an explicit architecture decision.
+6. Keep `xaciona_owner`, `xaciona_migrator`, and `xaciona_app` privileges separated. Runtime role must not own schema objects or perform migrations/DDL.
+7. Keep qmark parameter and generated-ID semantics; do not blindly rewrite SQL. No unsafe `INSERT OR REPLACE` translation. Preserve advisory-lock behavior for sensitive transactions.
+8. Maintain SQLite compatibility for portable application SQL. Add regression coverage for both SQLite and PostgreSQL when changing shared SQL (the upload quota `CASE` expression is an example).
+9. Do not suppress the pool `INTRANS` rollback warnings without understanding the source. Inspect transaction/cursor/context-manager lifetimes; ensure deterministic rollback/commit and pool close.
+10. Protect secrets. Never print or commit DB passwords, DPAPI plaintext, `audit.key`, `rate_limit.key`, TOTP seed, recovery-code values, session tokens or sensitive message/file contents. Do not place secret material in codex.md.
+11. Do not regenerate existing keys to bypass integrity checks. Keep each key paired with its DB records.
+12. Verify disposable fixture cleanup from the report before rerunning acceptance harnesses. Do not drop/recreate `xaciona_pg39_test` as a shortcut.
+13. Do not change the frontend as a side effect of backend tasks. A frontend test may run, but frontend modifications require explicit authorization.
+14. Update this file after each accepted milestone with date, exact test command/report, pass/fail counts, warnings and remaining blockers. Keep status statements consistent throughout the file.
+15. Distinguish known baseline failures from newly introduced failures; never describe a test group as passing if it only collected or started.
+16. A Layer 7 approval is not malware clearance. A tamper-evident audit chain is not protection against an attacker who controls the host, DB and HMAC key. XACIONA is not currently end-to-end encrypted.
+
+---
+
+## 11. Further documentation to consult
+
+Prefer current source and newest phase-specific reports over older architecture docs when descriptions conflict. Key references include:
 
 - `docs/PG-3.2-INTEGRATION-REPORT.md`
 - `docs/PG-3.3-SCHEMA-REPORT.md`
 - `docs/PG-3.4-3.5-IMPLEMENTATION-REPORT.md`
 - `docs/PG-3.4-3.5-APPLY-INSTRUCTIONS.md`
-- `docs/PG-3.4-SEARCH-PATH-ROLE-ORDER-FIX.md`
-- `docs/PG-ONE-CLICK-STARTUP.md`
+- `docs/PG-3.8-APPLICATION-STARTUP-ADAPTER.md`
+- `docs/PG-3.9.5-3.9.7-RUNTIME-ACCEPTANCE.md`
+- `docs/PG-3.9.8-3.9.10-RUNTIME-ACCEPTANCE.md`
 - `docs/architecture/database-backend-contracts.md`
 - `docs/architecture/database-configuration.md`
 - `docs/architecture/database-dependency-inventory.md`
-- `docs/architecture/database-modernization-phase-2-9-10.md`
 - `scripts/database/README.md`
 - `docs/security/security-layer-2.md` through `security-layer-7.md`
 
-Some architecture docs describe earlier PG-1/PG-2 states and are historically useful but stale for current implementation status. Check current code and the latest PG-3 reports before relying on old statements such as “SQLite only” or “PostgreSQL not yet implemented.”
+Older PG-1/PG-2 documents may describe historical states (for example, app role CONNECT-only or PostgreSQL unavailable). Do not apply those statements to the current host without checking the PG-3 acceptance evidence above.

@@ -32,7 +32,7 @@ class CatalogConnection:
         self.calls.append(sql)
         if "current_schema()" in sql and "SELECT current_schema()" in sql:
             return CatalogCursor([("xaciona",)])
-        if "information_schema.columns" in sql:
+        if "pg_catalog.pg_attribute" in sql:
             rows = []
             for table, columns in REQUIRED_TABLE_COLUMNS.items():
                 if table == self.missing_table:
@@ -40,7 +40,7 @@ class CatalogConnection:
                 for column in columns:
                     rows.append(Row(table_name=table, column_name=column))
             return CatalogCursor(rows)
-        if "FROM pg_indexes" in sql:
+        if "pg_catalog.pg_index" in sql:
             rows = [Row(indexname=name) for name in REQUIRED_INDEXES if name != self.missing_index]
             return CatalogCursor(rows)
         raise AssertionError(f"Unexpected SQL in test: {sql}")
@@ -194,7 +194,7 @@ def test_backend_schema_validation_uses_managed_schema_and_fails_with_clear_diag
         backend.validate_application_schema(incomplete_connection)
 
 
-def test_normal_application_schema_initialization_remains_fail_closed(tmp_path):
+def test_runtime_application_role_validates_schema_without_migration_access(tmp_path):
     from app.database.backends.postgresql import PostgreSQLBackend
     from app.database.config import load_database_settings
 
@@ -208,8 +208,33 @@ def test_normal_application_schema_initialization_remains_fail_closed(tmp_path):
         }
     )
     backend = PostgreSQLBackend(settings)
-    with pytest.raises(DatabaseInitializationError, match="PG-3.3/PG-3.4"):
-        backend.initialize_schema(object())
+    connection = CatalogConnection()
+
+    # App startup performs metadata validation only; it does not invoke the
+    # migration runner or query/read the migration ledger contents.
+    assert backend.initialize_schema(connection) is None
+    assert connection.calls[0] == "SELECT current_schema()"
+    assert any("pg_catalog.pg_attribute" in call for call in connection.calls)
+    assert any("pg_catalog.pg_index" in call for call in connection.calls)
+    assert not any("SELECT version, name, checksum" in call for call in connection.calls)
+
+
+def test_runtime_application_schema_initialization_rejects_missing_schema_objects(tmp_path):
+    from app.database.backends.postgresql import PostgreSQLBackend
+    from app.database.config import load_database_settings
+
+    settings = load_database_settings(
+        {
+            "XACIONA_DB_BACKEND": "postgresql",
+            "XACIONA_DB_HOST": "127.0.0.1",
+            "XACIONA_DB_USER": "xaciona_app",
+            "XACIONA_DB_NAME": "xaciona",
+            "XACIONACHAT_DATA": str(tmp_path),
+        }
+    )
+    backend = PostgreSQLBackend(settings)
+    with pytest.raises(DatabaseInitializationError, match="missing tables: users"):
+        backend.initialize_schema(CatalogConnection(missing_table="users"))
 
 
 def test_schema_sql_is_read_from_the_adjacent_source_file():

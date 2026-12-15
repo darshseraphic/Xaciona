@@ -1,4 +1,4 @@
-"""Persistent, SQLite-backed rate limiting for XACIONA.
+"""Persistent, database-backed rate limiting for XACIONA.
 
 The service intentionally stores only HMAC fingerprints for limiter keys. Raw
 credentials, cookies, TOTP codes, and full IP addresses are never written to
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .config import DATA_DIR
-from .db import db
+from .db import db, get_database_backend
 from .audit import write_event as _write_audit_event
 
 log = logging.getLogger("xaciona.security.rate_limit")
@@ -372,7 +372,7 @@ def dashboard_summary(timestamp: int | None = None) -> dict:
                               "penalty_level": int(row["penalty_level"] or 0)})
     return {
         "protection_active": True,
-        "storage": "SQLite",
+        "storage": "PostgreSQL" if get_database_backend().name == "postgresql" else "SQLite",
         "active_cooldowns": active,
         "events_1h": counts(one_hour),
         "events_24h": counts(one_day),

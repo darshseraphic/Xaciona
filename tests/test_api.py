@@ -6,42 +6,11 @@ import pytest
 
 os.environ["XACIONACHAT_DATA"] = tempfile.mkdtemp(prefix="xaciona-test-")
 
-from fastapi.testclient import TestClient as _FastAPITestClient  # noqa: E402
+from tests.helpers import TestClient as _FastAPITestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
 
 PW = "correct horse battery"
-
-
-def _layer4_scope(method: str, path: str) -> str | None:
-    method, path = method.upper(), path.split("?", 1)[0]
-    exact = {
-        ("POST", "/api/me/password"): "account.password.change",
-        ("POST", "/api/me/delete"): "account.delete",
-        ("POST", "/api/me/deactivate"): "account.deactivate",
-        ("POST", "/api/me/sessions/revoke-others"): "account.sessions.revoke_others",
-        ("POST", "/api/me/totp/disable"): "account.totp.disable",
-        ("POST", "/api/me/totp/recovery-codes/regenerate"): "account.totp.recovery.regenerate",
-        ("POST", "/api/admin/users"): "admin.account.create",
-        ("POST", "/api/admin/server/settings"): "admin.server.settings.update",
-        ("PATCH", "/api/admin/server/settings"): "admin.server.settings.update",
-        ("POST", "/api/groups"): "admin.group.create",
-    }
-    if (method, path) in exact:
-        return exact[(method, path)]
-    import re
-    patterns = (
-        (r"/api/admin/join-requests/(\d+)/decision", "admin.join_request.decide"),
-        (r"/api/admin/accounts/(\d+)", "admin.account.delete"),
-        (r"/api/admin/users/(\d+)", "admin.account.update"),
-        (r"/api/groups/(\d+)", "admin.group.delete"),
-    )
-    for pattern, prefix in patterns:
-        match = re.fullmatch(pattern, path)
-        if match and method in ({"POST"} if prefix == "admin.join_request.decide" else
-                                {"DELETE"} if prefix in {"admin.account.delete", "admin.group.delete"} else {"PATCH"}):
-            return f"{prefix}:{int(match.group(1))}"
-    return None
 
 
 def _test_totp_code(user_id: int) -> str:
@@ -62,61 +31,8 @@ def _test_totp_code(user_id: int) -> str:
 
 
 class TestClient(_FastAPITestClient):
-    """Test client that transparently supplies step-up grants for legacy integration cases."""
-    def request(self, method, url, **kwargs):
-        from urllib.parse import urlsplit
-        path = urlsplit(str(url)).path
-        scope = _layer4_scope(method, path)
-        headers = dict(kwargs.get("headers") or {})
-        if scope and not headers.get("X-Xaciona-Step-Up"):
-            raw_body = kwargs.get("json") or {}
-            if (path == "/api/admin/users" and isinstance(raw_body, dict)
-                    and (len(str(raw_body.get("password", ""))) < 8
-                         or len(str(raw_body.get("username", ""))) < 3)):
-                return super().request(method, url, **kwargs)
-            token = self.cookies.get("oc_session")
-            if not token:
-                cookie_header = next((v for k, v in headers.items() if k.lower() == "cookie"), "")
-                token = next((part.split("=", 1)[1] for part in cookie_header.split(";")
-                              if part.strip().startswith("oc_session=")), None)
-            if token:
-                from app import main as main_module
-                context = main_module.auth_context_from_token(token, touch=False)
-                if context:
-                    user = context["user"]
-                    is_admin_scope = scope.startswith("admin.")
-                    if not is_admin_scope or user.get("is_admin"):
-                        body = kwargs.get("json") or {}
-                        if not isinstance(body, dict):
-                            body = {}
-                        # Preserve explicit legacy credentials in tests. For an
-                        # enrolled member, a missing factor must remain missing
-                        # in the dedicated verification tests below.
-                        explicit_password = body.get("old_password", body.get("password"))
-                        if user.get("is_admin"):
-                            password = explicit_password or PW
-                        else:
-                            password = explicit_password or PW
-                        verify_payload = {"password": password, "action_scope": scope}
-                        if body.get("code"):
-                            verify_payload["code"] = body["code"]
-                        elif body.get("recovery_code"):
-                            verify_payload["recovery_code"] = body["recovery_code"]
-                        elif user.get("totp_enabled"):
-                            if not user.get("is_admin") and explicit_password is not None:
-                                # These legacy test calls deliberately assert
-                                # that password-only verification is inadequate.
-                                verify_payload["code"] = None
-                            else:
-                                verify_payload["code"] = _test_totp_code(int(user["id"]))
-                        verify_headers = {k: v for k, v in headers.items() if k.lower() == "cookie"}
-                        grant_response = super().request("POST", "/api/me/security/verify", json=verify_payload,
-                                                          headers=verify_headers)
-                        if grant_response.status_code != 200:
-                            return grant_response
-                        headers["X-Xaciona-Step-Up"] = grant_response.json()["grant"]
-                        kwargs["headers"] = headers
-        return super().request(method, url, **kwargs)
+    """Use shared browser security and current step-up behavior in API tests."""
+    pass
 
 
 @pytest.fixture(autouse=True)
@@ -148,7 +64,7 @@ def admin():
         from app.main import _totp_code, now
         enabled = c.post("/api/me/totp/enable", json={"code": _totp_code(setup.json()["secret"], now() // 30)})
         assert enabled.status_code == 200, enabled.text
-        assert len(enabled.json()["recovery_codes"]) == 10
+        assert len(enabled.json()["recovery_codes"]) == 12
         yield c
 
 
@@ -785,14 +701,22 @@ def test_legacy_attachment_attribution_migrates_and_survives_username_change(adm
             "UPDATE messages SET attachment_deleted_by_user_id=NULL, "
             "attachment_deleted_by_username=NULL, attachment_deleted_at=NULL, "
             "attachment_deletion_source=NULL WHERE id=?", (message["id"],))
+        # A pre-ledger installation has no migration history. Removing only
+        # this metadata table models that legacy state without changing data.
+        c.execute("DROP TABLE IF EXISTS xaciona_schema_migrations")
     init_db()
     with db() as c:
         c.execute("UPDATE users SET username='boss_renamed' WHERE username='boss'")
 
-    history = admin.get(f"/api/groups/{group_id}/messages").json()["messages"]
-    deleted = next(m for m in history if m["id"] == message["id"])
-    assert deleted["attachment_deletion_source"] == "user"
-    assert deleted["deleted_by_username"] == "boss"
+    # Keep the shared module administrator stable for later API tests.
+    try:
+        history = admin.get(f"/api/groups/{group_id}/messages").json()["messages"]
+        deleted = next(m for m in history if m["id"] == message["id"])
+        assert deleted["attachment_deletion_source"] == "user"
+        assert deleted["deleted_by_username"] == "boss"
+    finally:
+        with db() as c:
+            c.execute("UPDATE users SET username='boss' WHERE username='boss_renamed'")
 
 
 def test_message_delete_permissions_and_actor_attribution(admin):
@@ -1000,7 +924,7 @@ def test_upload_chunk_has_hard_actual_size_limit(admin):
 
     general_id = next(g["id"] for g in admin.get("/api/groups").json() if g["name"] == "General")
     started = admin.post("/api/uploads", json={
-        "group_id": general_id, "name": "chunk-limit.bin", "size": UPLOAD_CHUNK_BYTES + 1,
+        "group_id": general_id, "name": "chunk-limit.pdf", "size": UPLOAD_CHUNK_BYTES + 1,
     })
     assert started.status_code == 200
     upload_id = started.json()["id"]
@@ -1227,8 +1151,30 @@ def test_revoke_other_sessions_requires_fresh_totp_when_enabled(admin, monkeypat
 def test_password_rotation_closes_all_pre_rotation_websockets(admin):
     assert admin.post("/api/admin/users", json={"username": "ws_password_rotate", "password": PW}).status_code == 200
     current, current_login = login("ws_password_rotate")
+    assert current_login.status_code == 200
+
+    # Enrolling TOTP rotates the current session and revokes all other sessions.
+    # Complete enrollment before creating the second device session so both
+    # WebSockets below are genuinely live immediately before password rotation.
+    setup = current.post("/api/me/totp/setup", json={"password": PW})
+    assert setup.status_code == 200, setup.text
+    from app.main import _totp_code, now
+    secret = setup.json()["secret"]
+    enabled = current.post("/api/me/totp/enable", json={
+        "code": _totp_code(secret, now() // 30),
+    })
+    assert enabled.status_code == 200, enabled.text
+
     remote, remote_login = login("ws_password_rotate")
-    assert current_login.status_code == remote_login.status_code == 200
+    assert remote_login.status_code == 200, remote_login.text
+    if remote_login.json().get("requires_2fa"):
+        # Enrollment already consumed the current time-step code; use the next
+        # valid step so the replay-protection counter remains enforced.
+        remote_login = remote.post("/api/login/2fa", json={
+            "code": _totp_code(secret, now() // 30 + 1),
+        })
+        assert remote_login.status_code == 200, remote_login.text
+
     current_cookie = {"Cookie": f"oc_session={current.cookies.get('oc_session')}"}
     remote_cookie = {"Cookie": f"oc_session={remote.cookies.get('oc_session')}"}
 
@@ -1745,7 +1691,7 @@ def test_legacy_global_admin_is_restricted_until_totp_enrollment(admin):
     enabled = client.post("/api/me/totp/enable", json={"code": _totp_code(secret, now() // 30)})
     assert enabled.status_code == 200, enabled.text
     assert enabled.headers.get("cache-control") == "no-store"
-    assert len(enabled.json()["recovery_codes"]) == 10
+    assert len(enabled.json()["recovery_codes"]) == 12
     assert client.get("/api/groups").status_code == 200
 
 
@@ -1823,7 +1769,7 @@ def test_member_recovery_code_login_is_single_use(admin):
     with db() as conn:
         rows = conn.execute("SELECT code_hash FROM totp_recovery_codes WHERE user_id=(SELECT id FROM users WHERE username='recovery_once_l4')").fetchall()
         stored_hashes = {row["code_hash"] for row in rows}
-        assert len(rows) == 10 and all(len(value) == 64 for value in stored_hashes)
+        assert len(rows) == 12 and all(len(value) == 64 for value in stored_hashes)
         assert _recovery_code_hash(recovery) in stored_hashes
         assert recovery.replace("-", "").upper() not in stored_hashes
     rejected_regeneration = member.post("/api/me/security/verify", json={

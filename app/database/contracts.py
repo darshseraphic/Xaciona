@@ -8,7 +8,7 @@ details are not forced into a common implementation.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import TracebackType
 from typing import Any, Protocol, runtime_checkable
 
@@ -39,6 +39,8 @@ class DatabaseCursor(Protocol):
     def fetchone(self) -> DatabaseRow | None: ...
 
     def fetchall(self) -> Sequence[DatabaseRow]: ...
+
+    def __iter__(self) -> Iterator[DatabaseRow]: ...
 
 
 DatabaseParameters = Sequence[Any] | Mapping[str, Any]
@@ -125,8 +127,14 @@ class DatabaseBackend(Protocol):
         """Execute a schema script using the backend's native DDL mechanism."""
         ...
 
-    def initialize_schema(self, connection: DatabaseConnection) -> DatabaseMigrationStatus:
-        """Apply this backend's schema and pending migrations."""
+    def initialize_schema(
+        self, connection: DatabaseConnection
+    ) -> DatabaseMigrationStatus | None:
+        """Apply or validate schema according to the configured database identity.
+
+        Runtime-only identities may validate an already-migrated schema without
+        being granted access to migration history or DDL privileges.
+        """
         ...
 
     def migration_status(self, connection: DatabaseConnection) -> DatabaseMigrationStatus:

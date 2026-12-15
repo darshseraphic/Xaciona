@@ -98,3 +98,51 @@ def test_upload_chunk_has_hard_actual_size_limit(admin):
         admin.delete(f"/api/uploads/{upload_id}")
 
 
+
+
+def test_upload_remaining_reservation_is_portable_and_tracks_received_bytes(admin):
+    """Storage reservation SQL must work on SQLite and PostgreSQL."""
+    from app.db import db
+
+    general_id = next(
+        group["id"]
+        for group in admin.get("/api/groups").json()
+        if group["name"] == "General"
+    )
+    declared_size = 17
+    payload = b"bytes"
+
+    started = admin.post("/api/uploads", json={
+        "group_id": general_id,
+        "name": "remaining-reservation-regression.pdf",
+        "size": declared_size,
+    })
+    assert started.status_code == 200, started.text
+    upload_id = started.json()["id"]
+
+    try:
+        # This request exercises app/routes/uploads.py's disk-reservation query.
+        with db() as conn:
+            reservation = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN size > received "
+                "THEN size - received ELSE 0 END),0) FROM uploads"
+            ).fetchone()[0]
+            assert int(reservation or 0) >= declared_size
+
+        # The admin dashboard exercises app/server_monitor.py's aggregate.
+        before = admin.get("/api/admin/server/dashboard")
+        assert before.status_code == 200, before.text
+        assert before.json()["storage"]["pending_upload_remaining_bytes"] >= declared_size
+
+        chunk = admin.put(
+            f"/api/uploads/{upload_id}?offset=0",
+            content=payload,
+        )
+        assert chunk.status_code == 200, chunk.text
+
+        after = admin.get("/api/admin/server/dashboard")
+        assert after.status_code == 200, after.text
+        remaining = after.json()["storage"]["pending_upload_remaining_bytes"]
+        assert remaining <= before.json()["storage"]["pending_upload_remaining_bytes"] - len(payload)
+    finally:
+        admin.delete(f"/api/uploads/{upload_id}")

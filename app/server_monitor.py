@@ -28,7 +28,7 @@ def _storage_limit_bytes(c) -> int:
 def _storage_snapshot(c) -> dict:
     file_row = c.execute("SELECT COALESCE(SUM(size),0) AS bytes, COUNT(*) AS count FROM files").fetchone()
     upload_row = c.execute(
-        "SELECT COALESCE(SUM(size),0) AS reserved, COALESCE(SUM(MAX(size-received,0)),0) AS remaining, "
+        "SELECT COALESCE(SUM(size),0) AS reserved, COALESCE(SUM(CASE WHEN size > received THEN size - received ELSE 0 END),0) AS remaining, "
         "COUNT(*) AS count FROM uploads"
     ).fetchone()
     file_bytes = int(file_row["bytes"] or 0)

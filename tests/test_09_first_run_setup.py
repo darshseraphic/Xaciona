@@ -30,7 +30,17 @@ def test_api_first_run_setup_requires_one_time_secret_and_never_reopens(tmp_path
     monkeypatch.setenv("XACIONA_SETUP_ALLOW_REMOTE", "true")
 
     with TestClient(app) as client:
+        # Simulate the PostgreSQL PG-3.3 schema baseline, which creates the
+        # security_state table but intentionally does not import SQLite seed rows.
+        with db_module.db() as conn:
+            conn.execute("DELETE FROM security_state WHERE key='bootstrap_completed'")
+
         assert client.get("/api/setup-status").json() == {"needs_setup": True}
+        with db_module.db() as conn:
+            bootstrap_state = conn.execute(
+                "SELECT value FROM security_state WHERE key='bootstrap_completed'"
+            ).fetchone()
+        assert bootstrap_state and bootstrap_state["value"] == "0"
 
         missing = client.post("/api/setup", headers={"X-Xaciona-Setup-Token": ""}, json={
             "username": "firstadmin", "password": "correct horse battery", "display_name": "First Admin",
@@ -61,6 +71,11 @@ def test_api_first_run_setup_requires_one_time_secret_and_never_reopens(tmp_path
         assert created.status_code == 200, created.text
         assert created.json()["is_admin"] is True
         assert client.get("/api/setup-status").json() == {"needs_setup": False}
+        with db_module.db() as conn:
+            bootstrap_state = conn.execute(
+                "SELECT value FROM security_state WHERE key='bootstrap_completed'"
+            ).fetchone()
+        assert bootstrap_state and bootstrap_state["value"] == "1"
         assert client.cookies.get("oc_session")
         assert client.cookies.get("oc_csrf")
 

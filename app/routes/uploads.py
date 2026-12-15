@@ -88,7 +88,7 @@ def start_upload(body: UploadIn, request: core.Request, user: dict = core.Depend
         # Include the unwritten portions of all active uploads in the physical
         # disk reservation check. This keeps parallel sessions from promising
         # more bytes than the host disk can accept.
-        pending = c.execute("SELECT COALESCE(SUM(MAX(size-received,0)),0) FROM uploads").fetchone()[0] or 0
+        pending = c.execute("SELECT COALESCE(SUM(CASE WHEN size > received THEN size - received ELSE 0 END),0) FROM uploads").fetchone()[0] or 0
         free = core.shutil.disk_usage(core.DATA_DIR).free
         if body.size > max(0, free - int(pending) - core.MIN_FREE_DISK_BYTES):
             raise core.HTTPException(507, "The host disk does not have enough free space for this upload")

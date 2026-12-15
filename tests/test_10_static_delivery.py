@@ -17,7 +17,7 @@ def test_homepage_links_split_stylesheets_directly_in_cascade_order():
         "/static/style-settings.css?v=poll-feature-2026-12-06-r8",
         "/static/style-account-controls.css?v=poll-feature-2026-12-06-r8",
         "/static/style-security.css?v=login-twofactor-centered-2026-12-06-r1",
-        "/static/style-panels.css?v=security-layer-6-2026-12-06-r1",
+        "/static/style-panels.css?v=identity-dialog-centered-2026-12-06-r1",
     ]
     positions = [html.index(url) for url in expected]
     assert positions == sorted(positions)

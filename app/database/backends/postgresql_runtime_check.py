@@ -131,7 +131,7 @@ def check_compatibility() -> dict[str, Any]:
     }
 
 
-def main(argv: list[str] | None = None) -> int:
+def runtime_check_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run read-only schema or transactional PG-3.5 smoke verification.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--schema-check", action="store_true")
@@ -162,4 +162,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(runtime_check_main())
