@@ -76,6 +76,8 @@ def initialize_key() -> None:
                     f"The XACIONA rate-limit key at {KEY_PATH} is invalid. Restore the original 32-byte key from backup; do not replace it while rate-limit state exists."
                 )
         else:
+            if getattr(get_database_backend(), "name", "") == "postgresql":
+                raise RuntimeError("The staged PostgreSQL rate-limit key is missing; automatic key generation is disabled for PG-7.")
             with db() as conn:
                 bucket_count = int(conn.execute("SELECT COUNT(*) FROM rate_limit_buckets").fetchone()[0])
                 marker = conn.execute("SELECT value FROM server_settings WHERE key='rate_limit_key_check'").fetchone()
@@ -118,6 +120,8 @@ def initialize_key() -> None:
                     "The XACIONA rate-limit key does not match this database. Restore data/rate_limit.key and the database from the same backup; refusing to reset persistent protection state."
                 )
             if not marker:
+                if getattr(get_database_backend(), "name", "") == "postgresql":
+                    raise RuntimeError("The PostgreSQL rate-limit integrity marker is missing; run the controlled PG-7.2 marker bootstrap.")
                 conn.execute(
                     "INSERT INTO server_settings (key,value,updated_at,updated_by_user_id) VALUES ('rate_limit_key_check',?,?,NULL)",
                     (expected_marker, int(time.time())),
@@ -186,6 +190,34 @@ def _event(c, scope: str, key_hash: str, event_type: str, retry_after: int,
     )
 
 
+def _lock_rate_limit_bucket(conn, scope: str, key_hash: str) -> None:
+    """Serialize mutations of one durable bucket on PostgreSQL.
+
+    The primary key protects duplicate rows but does not prevent two concurrent
+    readers from both observing the same token balance before an UPSERT. A
+    transaction-scoped advisory lock makes the read/compute/write operation
+    serial for the exact (scope, fingerprint) pair without blocking unrelated
+    buckets. SQLite already serializes writers through BEGIN IMMEDIATE.
+    """
+    try:
+        if getattr(get_database_backend(), "name", "") == "postgresql":
+            # PostgreSQL text values cannot contain NUL bytes.  The previous
+            # delimiter used ``\0`` which psycopg rejects with DataError
+            # before the login endpoint can issue its TOTP challenge.  Encode
+            # the scope as hexadecimal and keep the fixed-width HMAC fingerprint
+            # separate, producing an unambiguous ASCII lock key without NULs.
+            scope_component = scope.encode("utf-8").hex()
+            lock_key = f"xaciona-rate-limit-v1:{scope_component}:{key_hash}"
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                (lock_key,),
+            )
+    except AttributeError:
+        # Lightweight test doubles without a backend manager keep the original
+        # SQLite-style behavior; production uses the real backend contract.
+        return
+
+
 def consume_request_budget(scope: str, raw_key: str, limit: int, period_seconds: int,
                            *, source_hint: str | None = None, timestamp: int | None = None) -> int:
     """Consume a durable DB token and an optional Redis auth guard.
@@ -201,6 +233,7 @@ def consume_request_budget(scope: str, raw_key: str, limit: int, period_seconds:
     refill_per_second = float(limit) / float(period_seconds)
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
+        _lock_rate_limit_bucket(c, scope, key_hash)
         row = c.execute("SELECT tokens,updated_at FROM rate_limit_buckets WHERE scope=? AND key_hash=?",
                         (scope, key_hash)).fetchone()
         if row is None:
@@ -265,6 +298,7 @@ def record_failures(rules: Iterable[tuple[str, str, int, int]], *, source_hint: 
             if threshold < 1 or window_seconds < 1:
                 raise ValueError("Failure thresholds and windows must be positive")
             key_hash = fingerprint(scope, raw_key)
+            _lock_rate_limit_bucket(c, scope, key_hash)
             row = c.execute(
                 "SELECT window_started_at,counter,blocked_until,penalty_level FROM rate_limit_buckets WHERE scope=? AND key_hash=?",
                 (scope, key_hash),
@@ -368,11 +402,14 @@ def cleanup_rate_limit_data(timestamp: int | None = None) -> tuple[int, int]:
             events = len(stale_event_ids)
         else:
             events = 0
-        c.execute(
-            "INSERT INTO server_settings (key,value,updated_at,updated_by_user_id) VALUES ('rate_limit_last_cleanup_at',?,?,NULL) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at,updated_by_user_id=NULL",
-            (str(ts), ts),
-        )
+        if getattr(get_database_backend(), "name", "") == "postgresql":
+            c.execute("SELECT xaciona.pg7_set_rate_limit_cleanup_at(?,?)", (str(ts), ts))
+        else:
+            c.execute(
+                "INSERT INTO server_settings (key,value,updated_at,updated_by_user_id) VALUES ('rate_limit_last_cleanup_at',?,?,NULL) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at,updated_by_user_id=NULL",
+                (str(ts), ts),
+            )
     return int(buckets or 0), int(events or 0)
 
 

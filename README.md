@@ -5,9 +5,9 @@
 XACIONA is a Python/FastAPI application intended to be operated by the server owner. It combines a browser-based collaboration interface with a backend that manages identity, sessions, conversations, messages, uploads, polls, server administration, and security records.
 
 > [!IMPORTANT]
-> **Database migration status (16 December 2026):** PostgreSQL infrastructure and the PG-4, PG-5, and PG-6 data migrations have passed their reported staging acceptance. PG-6 was accepted with an explicit exclusion for five unavailable historical file payloads; their metadata and message relationships were preserved. **SQLite remains the production application database. PostgreSQL is the isolated migration/validation target, and production cutover is not authorized.** PG-7 security and audit migration is the next planned phase; it has not started.
+> **Database migration status (24 December 2026):** PostgreSQL infrastructure and the PG-4, PG-5, PG-6, and PG-7 migrations have passed their reported staging acceptance. PG-6 was accepted with an explicit exclusion for five unavailable historical file payloads; their metadata and message relationships were preserved. PG-7 security and audit acceptance includes the signed startup-release check, schema migrations 0003 and 0004, real application runtime, concurrency validation, and backup/restore and cleanup checks. PG-8 is in progress, and the PG-8.1 read-only PostgreSQL performance baseline has passed. **SQLite remains the production application database. PostgreSQL is the isolated migration/validation target, and production cutover is not authorized.** PG-8.2 connection-pool configuration is the next planned phase.
 
-
+---
 
 ## Contents
 
@@ -25,7 +25,7 @@ Use this index to jump directly to a topic.
 5. [System architecture](#5-system-architecture)
 6. [Database architecture and data ownership](#6-database-architecture-and-data-ownership)
 7. [PostgreSQL modernization roadmap](#7-postgresql-modernization-roadmap)
-8. [Current migration state and PG-6 scope exclusion](#8-current-migration-state-and-pg-6-scope-exclusion)
+8. [Current migration status and PG-6 scope exclusion](#8-current-migration-status-and-pg-6-scope-exclusion)
 9. [Security model](#9-security-model)
 10. [Runtime data, files, and secrets](#10-runtime-data-files-and-secrets)
 11. [Install and run XACIONA](#11-install-and-run-xaciona)
@@ -260,9 +260,9 @@ The PG labels are project migration milestones, not application security-layer n
 | PG-4 | Users, authentication records, join requests, user settings, sessions, and account state | **Complete and accepted.** |
 | PG-5 | Groups, memberships, conversations, messages, reactions, and message-level user state | **Complete and accepted.** |
 | PG-6 | File metadata, uploads, approvals, polls, options, and votes | **Complete with an explicit legacy-blob scope exclusion.** |
-| PG-7 | Security state, rate limits, recovery state, cryptographic continuity, and audit history | **Planned; not started.** |
-| PG-8 | Remaining application persistence/runtime migration work as defined by the project roadmap | **Pending detailed phase plan.** |
-| PG-9 | Final cross-system acceptance, operational readiness, and migration closure work as defined by the project roadmap | **Pending detailed phase plan.** |
+| PG-7 | Security state, rate limits, recovery state, cryptographic continuity, and audit history | **Complete; staging acceptance passed.** |
+| PG-8 | PostgreSQL performance, connection-pool configuration, lifecycle, health/recovery, observability, query/index review, and load validation | **In progress; PG-8.1 read-only baseline passed.** |
+| PG-9 | Final cross-system acceptance, operational readiness, and migration closure | **Not started; planned after PG-8.** |
 | PG-10 | Controlled production cutover | **Not authorized.** |
 
 ### PG-3 — PostgreSQL infrastructure
@@ -283,25 +283,23 @@ Migrated file metadata, upload/approval table state, polls, poll options, and vo
 
 **Explicit PG-6 exclusion:** five historical file payloads were absent from the source filesystem. Their metadata and existing PG-5 message references were preserved, but their physical contents were not transferred. PG-6.3 was recorded as `waived_by_operator`; the successful status is `passed_with_scope_exclusions`, not a claim that those historical blobs were migrated. A request for one of those unavailable legacy payloads returns HTTP 404. New upload/download behavior passed the staging runtime tests.
 
-### PG-7 — Security and audit (planned)
+### PG-7 — Security and audit
 
-The planned scope is a read-only security preflight followed by controlled key continuity, rate-limit/security telemetry, TOTP recovery state, central audit history/checkpoints/chain state, least-privilege PostgreSQL permissions, runtime security tests, and backup/restore verification. PG-7 must preserve existing cryptographic semantics and must not silently create a new audit key or chain over imported history. See the phase plan agreed before PG-7.1; implementation and acceptance have not started.
+Completed the security and audit migration through controlled key continuity, rate-limit state reconciliation, TOTP recovery state, central audit history/checkpoints/chain state, least-privilege PostgreSQL permissions, runtime security validation, concurrency checks, and backup/restore verification. The reported PG-7.5 through PG-7.8 acceptance passed, including the signed startup-release check, schema migrations 0003 and 0004 with VerifyOnly validation, real application runtime, concurrency, backup/restore, and cleanup. Existing cryptographic continuity and imported audit history were preserved; no replacement audit chain was generated over the imported history.
 
-## 8. Current migration state and PG-6 scope exclusion
+## 8. Current migration status and PG-6 scope exclusion
 
-The latest user-confirmed PG-6 acceptance output reports:
+The current migration status is based on the reported phase acceptance results:
 
-- PG-6.1 preflight passed.
-- PG-6.2 file metadata passed; five file metadata records matched their source snapshot.
-- PG-6.3 historical blob transfer was explicitly waived by the operator.
-- PG-6.4 uploads and approvals passed; the source inventory contained zero upload rows and zero approval-request rows.
-- PG-6.5 polls, options, and votes passed; the source inventory contained one poll, three options, and one vote.
-- PG-6.6 relationships, sequences, and runtime privileges passed.
-- PG-6.7 runtime acceptance passed.
+- **PG-3 through PG-6:** staging acceptance passed. PG-6 retains the explicit historical file-payload exclusion described below.
+- **PG-7:** security and audit migration staging acceptance passed. The acceptance run covered the signed startup-release check, schema migrations 0003 and 0004, real application runtime, concurrency, backup/restore, and cleanup.
+- **PG-8.1:** the read-only PostgreSQL performance baseline passed on 24 December 2026. Its report was recorded under `%LOCALAPPDATA%\XACIONA\PG8-Reports`.
+- **PG-8.2:** configurable and validated PostgreSQL connection-pool settings are the next planned phase. The remaining PG-8 work has not yet been accepted.
+- **PG-9 and PG-10:** remain future gates; production cutover is not authorized.
 
-The runtime report included successful checks for application-role identity, PostgreSQL PG-6 table queries, chunked upload, upload completion, file-download integrity, 404 for missing historical payloads, denial of unauthenticated and non-member downloads, and fixture cleanup. It also confirmed that temporary rate-limit rows, sessions, uploads, test blobs, and test records were removed.
+**Explicit PG-6 exclusion:** five historical file payloads were absent from the source filesystem. Their metadata and existing PG-5 message references were preserved, but their physical contents were not transferred. PG-6.3 was recorded as `waived_by_operator`; the successful status is `passed_with_scope_exclusions`, not a claim that those historical blobs were migrated. A request for one of those unavailable legacy payloads returns HTTP 404. New upload/download behavior passed the staging runtime tests.
 
-**The acceptance summary is a staging migration result, not production cutover approval.** Keep the original per-run reports locally for future audits and do not commit reports containing environment details. The user's report directory is normally under `%LOCALAPPDATA%\XACIONA\PG6-Reports`.
+**Staging acceptance is not production cutover approval.** Keep the original per-run reports locally for future audits and do not commit reports containing environment details. PG-6 reports are normally under `%LOCALAPPDATA%\XACIONA\PG6-Reports`, and PG-8 reports are under `%LOCALAPPDATA%\XACIONA\PG8-Reports`.
 
 ## 9. Security model
 
@@ -399,7 +397,7 @@ Physical file bytes are separate from database metadata. Back up `files/` and an
 The supported one-click Windows path uses 64-bit Windows and Windows PowerShell 5.1.
 
 1. Install/extract the project so `start.bat`, `run.py`, `app/`, `scripts/`, and `requirements.txt` are in the same project root.
-2. Run `start.bat`.
+2. Double-click `start.bat` (or run it from PowerShell).
 3. Allow the bootstrap to create/use the project-local Python environment and install declared dependencies.
 4. If PostgreSQL preparation is required by the bootstrap, review its installer/service/database/role/schema checks. A UAC prompt may appear during PostgreSQL service setup or repair.
 5. The launcher starts XACIONA after required preparation succeeds.
@@ -425,7 +423,7 @@ By default, the launcher uses HTTPS and the default local port is `8484`. A loca
 | `--prepare-postgresql` | Runs PostgreSQL preparation without starting the application. |
 | `--sqlite-only` | Explicitly skips PostgreSQL preparation and starts XACIONA with the SQLite backend. |
 
-The regular bootstrap prepares PostgreSQL infrastructure but does not by itself migrate application records or switch normal application traffic to PostgreSQL. The current application database backend defaults to SQLite. Keep the distinction between “PostgreSQL is installed/prepared” and “PostgreSQL is the selected production backend.”
+The regular bootstrap automatically detects and prepares PostgreSQL 18 unless `--sqlite-only` is explicitly requested. It does not add Python to the machine-wide `PATH`. PostgreSQL preparation does not by itself migrate application records or switch normal application traffic. The application remains on SQLite until the PostgreSQL migration and cutover acceptance phases are complete. Keep the distinction between “PostgreSQL is installed/prepared” and “PostgreSQL is the selected production backend.”
 
 ### 11.3 Manual and other-platform startup
 
@@ -672,7 +670,7 @@ Redis is optional. Confirm that `XACIONA_REDIS_ENABLED` was intentionally set, t
 - **Local audit key trust boundary:** the HMAC audit chain is tamper-evident, but an attacker controlling both the host and the audit key may be able to defeat local verification. Consider protected/off-host backup and independent monitoring for stronger assurance.
 - **Historical PG-6 attachment exclusion:** five legacy file payloads were missing and explicitly excluded from migration. Metadata was preserved; content was not. The migration report records this scope exclusion.
 - **Redis is optional and non-authoritative:** Redis outages must not remove durable database protections or records.
-- **Production migration is not complete:** PG-3 through PG-6 staging acceptance does not authorize a production database switch. PG-7 and later work, operational acceptance, backup/restore, load validation, and PG-10 authorization remain separate gates.
+- **Production migration is not complete:** PG-7 staging acceptance and the PG-8.1 baseline do not authorize a production database switch. PG-8 work, PG-9 cross-system and operational acceptance, and the separate PG-10 authorization gate remain outstanding.
 - **No malware-scanning guarantee:** restricted-file approval is a policy workflow, not proof that an uploaded file is safe.
 
 ## 19. Contributing

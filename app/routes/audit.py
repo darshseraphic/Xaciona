@@ -185,12 +185,16 @@ def security_audit_integrity(request: core.Request, response: core.Response, adm
                 (f"Audit integrity verification failed: {reason}",),
             ).fetchone()
             if not exists:
-                conn.execute(
-                    "INSERT INTO security_audit_alerts (created_at,severity,title,event_id,status,details_json) "
-                    "VALUES (?, 'critical', ?, NULL, 'open', ?)",
-                    (core.now(), f"Audit integrity verification failed: {reason}",
-                     json.dumps({"reason": reason}, separators=(",", ":"))),
-                )
+                title = f"Audit integrity verification failed: {reason}"
+                details = json.dumps({"reason": reason}, separators=(",", ":"))
+                if core.get_database_backend().name == "postgresql":
+                    conn.execute("SELECT xaciona.pg7_record_audit_integrity_alert(?,?,?)", (core.now(), title, details))
+                else:
+                    conn.execute(
+                        "INSERT INTO security_audit_alerts (created_at,severity,title,event_id,status,details_json) "
+                        "VALUES (?, 'critical', ?, NULL, 'open', ?)",
+                        (core.now(), title, details),
+                    )
         if verification.get("status") == "verified":
             _record_admin_read(
                 conn, request, admin, event_type="audit_integrity_checked",
@@ -250,10 +254,18 @@ def acknowledge_security_audit_alert(
         if not row:
             raise core.HTTPException(404, "Security alert not found")
         if row["status"] == "open":
-            conn.execute(
-                "UPDATE security_audit_alerts SET status='acknowledged',acknowledged_at=?,acknowledged_by_user_id=? WHERE id=? AND status='open'",
-                (core.now(), admin["id"], alert_id),
-            )
+            if core.get_database_backend().name == "postgresql":
+                updated = conn.execute(
+                    "SELECT xaciona.pg7_ack_audit_alert(?,?,?) AS acknowledged",
+                    (alert_id, core.now(), int(admin["id"])),
+                ).fetchone()
+                if not bool(updated["acknowledged"] if hasattr(updated, "keys") else updated[0]):
+                    raise core.HTTPException(409, "Security alert state changed; refresh and retry")
+            else:
+                conn.execute(
+                    "UPDATE security_audit_alerts SET status='acknowledged',acknowledged_at=?,acknowledged_by_user_id=? WHERE id=? AND status='open'",
+                    (core.now(), admin["id"], alert_id),
+                )
             core._audit_security_event(
                 conn, request, event_type="audit_alert_acknowledged", result="success",
                 actor_user_id=int(admin["id"]), action_scope="admin.security.audit.alert.acknowledge",

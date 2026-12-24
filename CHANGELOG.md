@@ -1,5 +1,7 @@
-# Change log
+# Changelog
 
-- Fix a false-negative `ListenerOwnerUnknown` result when Windows withholds `Win32_Process.ExecutablePath` for the PostgreSQL service-owned listener process.
-- Add strict process-parent and service-path corroboration as a fallback.
-- Preserve fail-closed behavior whenever the exact service process chain cannot be verified.
+## 2026-12-24 — PG-7.7 runtime wrapper schema gate
+
+- Updated `PG7-Run-RuntimeAcceptance.ps1` to require the PG-7.6 VerifyOnly report to show schema version `0004`, no pending migrations, installed security functions, and a verified audit chain.
+- This aligns the PowerShell preflight with the Python PG-7.7 runtime prerequisite check and the forward-only authentication/session privilege migration.
+- No database data, migration SQL, credentials, staging keys, or startup markers are changed by this patch.

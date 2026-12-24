@@ -19,10 +19,15 @@ def setup_status():
     with core.db() as c:
         user_exists = c.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
         state = c.execute("SELECT value FROM security_state WHERE key='bootstrap_completed'").fetchone()
-        if user_exists:
-            # PostgreSQL's schema baseline creates objects, not SQLite's legacy
-            # seed rows. Upsert the one-way marker so the first admin cannot
-            # reopen bootstrap by later deleting every account.
+        if core.get_database_backend().name == "postgresql":
+            # PG-7.6 deliberately removes direct application DML on security_state.
+            # PostgreSQL bootstrap state is a one-way migration/bootstrap fact:
+            # the application may verify it, but must never repair or rewrite it.
+            if user_exists and (state is None or str(state["value"]) != "1"):
+                raise core.HTTPException(503, "PostgreSQL bootstrap state is inconsistent. Contact the server administrator.")
+            completed = bool(state and str(state["value"]) == "1")
+        elif user_exists:
+            # Preserve the legacy SQLite one-way bootstrap repair behavior.
             c.execute(
                 "INSERT INTO security_state (key,value,updated_at) VALUES ('bootstrap_completed','1',?) "
                 "ON CONFLICT(key) DO UPDATE SET value='1',updated_at=excluded.updated_at",
@@ -59,7 +64,16 @@ def setup(body: SetupIn, request: core.Request, response: core.Response):
     with core.db() as c:
         c.execute("BEGIN IMMEDIATE")
         state = c.execute("SELECT value FROM security_state WHERE key='bootstrap_completed'").fetchone()
-        if (state and state["value"] == "1") or c.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
+        if core.get_database_backend().name == "postgresql":
+            # Browser bootstrap is not an application-role write path on the
+            # PostgreSQL security target. Provisioning must use the controlled
+            # migrator workflow; an existing bootstrap marker is read-only.
+            user_count = int(c.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+            if (state and str(state["value"]) == "1") or user_count > 0:
+                already_completed = True
+            else:
+                raise core.HTTPException(503, "PostgreSQL first-admin bootstrap must use the controlled server provisioning workflow.")
+        elif (state and state["value"] == "1") or c.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
             # Commit the one-way marker before returning a conflict. Raising
             # inside the transaction would roll this update back.
             c.execute(

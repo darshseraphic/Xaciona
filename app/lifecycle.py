@@ -43,6 +43,9 @@ async def lifespan(_: FastAPI):
             raise RuntimeError("The configured XACIONA database failed its startup health check.")
         core.logger.info("XACIONA startup: database initialization and health check completed")
 
+        from .pg7_startup_guard import assert_pg7_audit_chain_ready
+        assert_pg7_audit_chain_ready(core)
+
         core.logger.info("XACIONA startup: initializing tamper-evident security audit logging")
         with core.db() as audit_conn:
             audit_conn.execute("BEGIN IMMEDIATE")

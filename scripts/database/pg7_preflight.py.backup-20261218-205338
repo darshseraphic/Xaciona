@@ -1,0 +1,5 @@
+"""Command-line entry point for PG-7.1 security preflight."""
+from tools.database_migration.pg7_preflight import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

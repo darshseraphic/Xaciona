@@ -1,0 +1,188 @@
+﻿[CmdletBinding()]
+param(
+    [ValidatePattern('^xaciona_pg42_[a-z0-9_]+$')]
+    [string]$PostgreSQLDatabase = 'xaciona_pg42_test',
+    [string]$SQLitePath,
+    [string]$SourceDataDirectory,
+    [string]$StagingDataDirectory,
+    [string]$PG71Report,
+    [string]$PG72ApplyReport,
+    [string]$DryRunReport,
+    [string]$StateMigrationReport,
+    [string]$ReportPath,
+    [switch]$Apply,
+    [switch]$VerifyOnly
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+if ($Apply -and $VerifyOnly) { throw 'Choose only -Apply or -VerifyOnly.' }
+if ($Apply -and [string]::IsNullOrWhiteSpace($DryRunReport)) { throw '-Apply requires -DryRunReport from a successful PG-7.2 staging-key dry-run.' }
+if ($VerifyOnly -and [string]::IsNullOrWhiteSpace($StateMigrationReport)) { throw '-VerifyOnly requires the original PG-7.2 staging-key Apply report.' }
+if ($env:OS -ne 'Windows_NT' -or [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { throw 'PG-7.2 key provisioning requires Windows and CurrentUser DPAPI credentials.' }
+
+$ProjectRoot = [System.IO.Path]::GetFullPath((Get-Location).Path)
+$Python = Join-Path $ProjectRoot '.venv\Scripts\python.exe'
+$Cli = Join-Path $ProjectRoot 'scripts\database\pg7_key_provision.py'
+$Helper = Join-Path $ProjectRoot 'app\pg7_startup_guard.py'
+$Lifecycle = Join-Path $ProjectRoot 'app\lifecycle.py'
+$CredentialManifest = Join-Path $ProjectRoot 'scripts\database\windows\Xaciona.PostgreSQLCredentials.psd1'
+$ProvisioningManifest = Join-Path $ProjectRoot 'scripts\database\windows\Xaciona.PostgreSQLProvisioning.psd1'
+foreach ($Required in @($Python, $Cli, $Helper, $Lifecycle, $CredentialManifest, $ProvisioningManifest)) {
+    if (-not (Test-Path -LiteralPath $Required -PathType Leaf)) { throw "Required PG-7.2 provisioning file missing: $Required" }
+}
+if (-not ([System.IO.File]::ReadAllText($Lifecycle).Contains('assert_pg7_audit_chain_ready(core)'))) {
+    throw 'Install the PG-7 startup guard first with PG7-Install-StartupGuard.ps1.'
+}
+
+if ([string]::IsNullOrWhiteSpace($SourceDataDirectory)) { $SourceDataDirectory = Join-Path $ProjectRoot 'data' }
+$SourceDataDirectory = [System.IO.Path]::GetFullPath($SourceDataDirectory)
+if ([string]::IsNullOrWhiteSpace($SQLitePath)) { $SQLitePath = Join-Path $SourceDataDirectory 'officechat.db' }
+$SQLitePath = [System.IO.Path]::GetFullPath($SQLitePath)
+if ([string]::IsNullOrWhiteSpace($StagingDataDirectory)) {
+    $StagingDataDirectory = Join-Path $env:LOCALAPPDATA 'XACIONA\PG6-Staging-Storage'
+}
+$StagingDataDirectory = [System.IO.Path]::GetFullPath($StagingDataDirectory)
+$XacionaLocalRoot = [System.IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'XACIONA'))
+if (-not $StagingDataDirectory.StartsWith($XacionaLocalRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Staging data directory must be an isolated child of %LOCALAPPDATA%\XACIONA.'
+}
+if ($SourceDataDirectory -eq $StagingDataDirectory) { throw 'Source and staging data directories must be different.' }
+foreach ($Path in @($SourceDataDirectory, $SQLitePath, $StagingDataDirectory)) {
+    if (-not (Test-Path -LiteralPath $Path)) { throw "Required source/staging path missing: $Path" }
+}
+$SourceDataItem = Get-Item -LiteralPath $SourceDataDirectory -Force
+if (($SourceDataItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Original source data directory is a reparse point.' }
+foreach ($KeyName in @('audit.key', 'rate_limit.key', 'totp.key')) {
+    $SourceKey = Join-Path $SourceDataDirectory $KeyName
+    if (-not (Test-Path -LiteralPath $SourceKey -PathType Leaf)) { throw "Original key missing: $KeyName" }
+    $SourceItem = Get-Item -LiteralPath $SourceKey -Force
+    if (($SourceItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Original key is a reparse point: $KeyName" }
+}
+
+$CurrentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+# The staging directory may legitimately be owned by BUILTIN\Administrators.
+# Its protected DACL must still grant FullControl only to the current user and SYSTEM
+# (an explicit Administrators ACE is tolerated only when it is also FullControl).
+$TrustedOwnerSids = @($CurrentSid, 'S-1-5-18', 'S-1-5-32-544')
+$AllowedSids = @($CurrentSid, 'S-1-5-18', 'S-1-5-32-544')
+$RequiredAceSids = @($CurrentSid, 'S-1-5-18')
+function Assert-PG7PrivatePath([string]$Path, [bool]$IsDirectory) {
+    $Item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "PG-7 staging path is a reparse point: $Path" }
+    if ($IsDirectory -and -not $Item.PSIsContainer) { throw "PG-7 staging path is not a directory: $Path" }
+    $Acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    if ($IsDirectory -and -not $Acl.AreAccessRulesProtected) { throw "PG-7 staging directory inherits permissions: $Path" }
+    $OwnerSid = [System.Security.Principal.NTAccount]::new([string]$Acl.Owner).Translate(
+        [System.Security.Principal.SecurityIdentifier]
+    ).Value
+    if ($OwnerSid -notin $TrustedOwnerSids) { throw "PG-7 staging path has an untrusted owner: $Path" }
+    $Rules = $Acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    foreach ($Rule in $Rules) {
+        if ($Rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { throw "Unexpected deny ACE on protected staging path: $Path" }
+        if ($Rule.IdentityReference.Value -notin $AllowedSids) { throw "Unexpected staging-path principal: $Path" }
+        $Full = [int][System.Security.AccessControl.FileSystemRights]::FullControl
+        if (([int]$Rule.FileSystemRights -band $Full) -ne $Full) { throw "Insufficient FullControl entry on staging path: $Path" }
+    }
+    foreach ($Sid in $RequiredAceSids) {
+        if (-not ($Rules | Where-Object { $_.IdentityReference.Value -eq $Sid -and $_.AccessControlType -eq 'Allow' })) {
+            throw "Required principal missing from staging path ACL: $Path"
+        }
+    }
+}
+Assert-PG7PrivatePath $StagingDataDirectory $true
+foreach ($Child in @('files', 'uploads_tmp')) {
+    $ChildPath = Join-Path $StagingDataDirectory $Child
+    if (-not (Test-Path -LiteralPath $ChildPath -PathType Container)) { throw "PG-6 staging storage directory missing: $Child" }
+    Assert-PG7PrivatePath $ChildPath $true
+}
+
+$ReportDirectory = Join-Path $env:LOCALAPPDATA 'XACIONA\PG7-Reports'
+if (-not (Test-Path $ReportDirectory -PathType Container)) { throw 'PG-7 reports directory missing; run PG-7.1 first.' }
+$PG71Directory = $ReportDirectory
+if ([string]::IsNullOrWhiteSpace($PG71Report)) {
+    $Latest = Get-ChildItem $PG71Directory -Filter 'PG71-security-preflight-*.json' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $Latest) { throw 'Accepted PG-7.1 report not found.' }
+    $PG71Report = $Latest.FullName
+}
+if ([string]::IsNullOrWhiteSpace($PG72ApplyReport)) {
+    $Latest = Get-ChildItem $PG71Directory -Filter 'PG72-key-continuity-apply-*.json' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $Latest) { throw 'Successful PG-7.2 marker Apply report not found.' }
+    $PG72ApplyReport = $Latest.FullName
+}
+foreach ($Path in @($PG71Report, $PG72ApplyReport)) { if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Required PG-7 report not found: $Path" } }
+
+if ($Apply) {
+    $DryPayload = Get-Content -LiteralPath $DryRunReport -Raw | ConvertFrom-Json
+    if ($DryPayload.phase -ne 'PG-7.2-key-provisioning' -or $DryPayload.mode -ne 'dry_run' -or $DryPayload.status -ne 'ready_for_apply' -or
+        $DryPayload.writes_performed -ne $false -or $DryPayload.sqlite_source_modified -ne $false -or $DryPayload.postgresql_data_modified -ne $false -or
+        $DryPayload.production_cutover_authorized -ne $false -or $DryPayload.target.database -ne $PostgreSQLDatabase -or
+        [IO.Path]::GetFileName($DryPayload.target.staging_data_directory_name) -ne [IO.Path]::GetFileName($StagingDataDirectory)) {
+        throw 'PG-7.2 key-provisioning dry-run report is not an accepted report for this target.'
+    }
+    $Age = [DateTime]::UtcNow - ([DateTimeOffset]::Parse([string]$DryPayload.generated_at).UtcDateTime)
+    if ($Age.TotalHours -gt 24 -or $Age.TotalMinutes -lt -5) { throw 'PG-7.2 staging-key dry-run is older than 24 hours or has a future timestamp.' }
+}
+if ($VerifyOnly) {
+    $ApplyPayload = Get-Content -LiteralPath $StateMigrationReport -Raw | ConvertFrom-Json
+    if ($ApplyPayload.phase -ne 'PG-7.2-key-provisioning' -or $ApplyPayload.mode -ne 'apply' -or $ApplyPayload.status -ne 'passed' -or
+        $ApplyPayload.target.database -ne $PostgreSQLDatabase -or $ApplyPayload.sqlite_source_modified -ne $false -or
+        $ApplyPayload.production_cutover_authorized -ne $false) { throw 'PG-7.2 staging-key Apply report is not accepted.' }
+}
+
+$CredentialModule = Import-Module -Name $CredentialManifest -Force -DisableNameChecking -PassThru -ErrorAction Stop
+$ProvisioningModule = Import-Module -Name $ProvisioningManifest -Force -DisableNameChecking -PassThru -ErrorAction Stop
+$CredentialPath = Join-Path $env:LOCALAPPDATA 'XACIONA\Secrets\postgresql-xaciona-migrator.dpapi'
+$Secure = $null; $Password = $null; $Bstr = [IntPtr]::Zero; $ProtectedText = $null
+$EnvNames = @('XACIONA_DB_BACKEND','XACIONA_DB_HOST','XACIONA_DB_PORT','XACIONA_DB_NAME','XACIONA_DB_USER','XACIONA_DB_PASSWORD','XACIONA_DB_POOL_MIN','XACIONA_DB_POOL_MAX','XACIONA_DB_POOL_TIMEOUT','XACIONACHAT_DATA')
+$Previous = @{}; foreach ($Name in $EnvNames) { $Previous[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process') }
+$Mode = if ($Apply) { 'apply' } elseif ($VerifyOnly) { 'verify-only' } else { 'dry-run' }
+$Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'; $Nonce = [guid]::NewGuid().ToString('N').Substring(0,8)
+if ([string]::IsNullOrWhiteSpace($ReportPath)) { $ReportPath = Join-Path $ReportDirectory "PG72-key-provision-$Mode-$Timestamp-$Nonce.json" }
+else { $ReportPath = [IO.Path]::GetFullPath($ReportPath) }
+try {
+    $ProtectedText = [IO.File]::ReadAllText($CredentialPath).Trim()
+    $Secure = Microsoft.PowerShell.Security\ConvertTo-SecureString -String $ProtectedText -ErrorAction Stop
+    if ($Secure.Length -lt 32) { throw 'Protected migrator credential validation failed.' }
+    $Bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+    $Password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($Bstr)
+    $Values = @{
+        XACIONA_DB_BACKEND='postgresql'; XACIONA_DB_HOST='127.0.0.1'; XACIONA_DB_PORT='5432';
+        XACIONA_DB_NAME=$PostgreSQLDatabase; XACIONA_DB_USER='xaciona_migrator'; XACIONA_DB_PASSWORD=$Password;
+        XACIONA_DB_POOL_MIN='0'; XACIONA_DB_POOL_MAX='1'; XACIONA_DB_POOL_TIMEOUT='10';
+        XACIONACHAT_DATA=$StagingDataDirectory
+    }
+    foreach ($Entry in $Values.GetEnumerator()) { [Environment]::SetEnvironmentVariable($Entry.Key, [string]$Entry.Value, 'Process') }
+    $PgIsReady = 'C:\Program Files\PostgreSQL\18\bin\pg_isready.exe'
+    if (Test-Path $PgIsReady) { & $PgIsReady -h 127.0.0.1 -p 5432; if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL is not accepting connections.' } }
+    Write-Host 'XACIONA PG-7.2 staging key provisioning' -ForegroundColor Cyan
+    Write-Host "Database:       $PostgreSQLDatabase"
+    Write-Host "Source keys:    $SourceDataDirectory"
+    Write-Host "Staging data:   $StagingDataDirectory"
+    Write-Host "Mode:           $Mode"
+    Write-Host 'Source keys:    read only; exact copies only in Apply mode'
+    Write-Host 'Audit startup:  blocked until PG-7.5 chain verification'
+    Write-Host 'PostgreSQL:     read-only identity/marker/TOTP checks'
+    Write-Host 'Cutover:        not authorized'
+    $Args = @($Cli,'--sqlite-path',$SQLitePath,'--source-data-directory',$SourceDataDirectory,'--staging-data-directory',$StagingDataDirectory,'--pg71-report',$PG71Report,'--pg72-apply-report',$PG72ApplyReport,'--target-database',$PostgreSQLDatabase,'--mode',$Mode,'--report',$ReportPath)
+    Push-Location $ProjectRoot
+    try { & $Python @Args; $Exit = $LASTEXITCODE } finally { Pop-Location }
+    if ($Exit -ne 0) { throw "PG-7.2 key provisioning returned exit code $Exit. Review: $ReportPath" }
+    foreach ($Name in @('audit.key','rate_limit.key','totp.key')) {
+        $Path = Join-Path $StagingDataDirectory $Name
+        if ($Apply) { Set-XacionaPrivateFileAcl -LiteralPath $Path }
+        Assert-PG7PrivatePath $Path $false
+    }
+    foreach ($MarkerName in @('.xaciona-pg7-staging','.xaciona-pg7-audit-chain-import-pending')) {
+        $Path = Join-Path $StagingDataDirectory $MarkerName
+        if ($Apply) { Set-XacionaPrivateFileAcl -LiteralPath $Path }
+        Assert-PG7PrivatePath $Path $false
+    }
+    Write-Host "PG-7.2 staging-key report: $ReportPath" -ForegroundColor Green
+}
+finally {
+    foreach ($Name in $EnvNames) { [Environment]::SetEnvironmentVariable($Name, $Previous[$Name], 'Process') }
+    $Password = $null; $ProtectedText = $null
+    if ($Bstr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Bstr) }
+    if ($Secure) { $Secure.Dispose() }
+}

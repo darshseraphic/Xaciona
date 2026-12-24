@@ -24,6 +24,15 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 SEVERITY_ORDER = {"informational": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
+def _postgresql_backend_active() -> bool:
+    """Return whether the currently configured application backend is PostgreSQL."""
+    try:
+        from .db import get_database_backend
+        return getattr(get_database_backend(), "name", "") == "postgresql"
+    except Exception:
+        return False
+
+
 def _normalize_source_hint(value: str | None) -> str:
     """Persist only a masked IP prefix or a generic transport marker.
 
@@ -64,7 +73,17 @@ def _read_key() -> bytes:
 
 
 def initialize_audit_key(conn) -> None:
-    """Create the audit key only for a new Layer 6 installation; never rotate silently."""
+    """Load and verify the audit key; PostgreSQL must never auto-bootstrap it."""
+    if _postgresql_backend_active():
+        if not AUDIT_KEY_PATH.is_file():
+            raise RuntimeError("The staged XACIONA audit key is missing; PostgreSQL cannot generate a replacement.")
+        key = _read_key()
+        marker = conn.execute("SELECT value FROM security_state WHERE key='audit_key_check'").fetchone()
+        expected = hmac.new(key, b"xaciona-audit-key-integrity-v1", hashlib.sha256).hexdigest()
+        if not marker or not hmac.compare_digest(str(marker["value"]), expected):
+            raise RuntimeError("The staged XACIONA audit key does not match the PostgreSQL integrity marker.")
+        return
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with _KEY_LOCK:
         if not AUDIT_KEY_PATH.exists():
@@ -163,7 +182,13 @@ def initialize_audit_chain(conn) -> None:
         raise RuntimeError("The XACIONA audit key does not match this database; restore the matching key and database backup")
     state = conn.execute("SELECT * FROM security_audit_chain_state WHERE id=1").fetchone()
     if state:
+        if _postgresql_backend_active():
+            verification = verify_chain(conn)
+            if verification.get("status") != "verified":
+                raise RuntimeError("The PostgreSQL audit chain failed verification; refusing application startup.")
         return
+    if _postgresql_backend_active():
+        raise RuntimeError("The PostgreSQL audit chain has not been imported by PG-7.5; automatic initialization is disabled.")
     chained = conn.execute("SELECT 1 FROM security_audit_events WHERE event_hash IS NOT NULL LIMIT 1").fetchone()
     checkpoint = conn.execute("SELECT 1 FROM security_audit_checkpoints LIMIT 1").fetchone()
     if chained or checkpoint:
@@ -266,26 +291,13 @@ def write_event(conn, *, event_type: str, result: str, actor_user_id: int | None
                 resource_type: str | None = None,
                 resource_id: str | int | None = None, reason_code: str | None = None,
                 severity: str | None = None, timestamp: int | None = None) -> int:
-    """Append one audit record and update the authenticated chain state atomically."""
+    """Append one audit record; PostgreSQL writes are serialized by a definer function."""
     key = _read_key()
     marker = conn.execute("SELECT value FROM security_state WHERE key='audit_key_check'").fetchone()
     expected_marker = hmac.new(key, b"xaciona-audit-key-integrity-v1", hashlib.sha256).hexdigest()
     if not marker or not hmac.compare_digest(str(marker["value"]), expected_marker):
         raise RuntimeError("The XACIONA audit key does not match this database; restore the matching key and database backup")
-    # Acquire SQLite's single-writer reservation before reading the chain head.
-    # Concurrent appends then serialize on the database rather than forking from
-    # the same prior hash. If this connection already has a read snapshot that
-    # cannot be upgraded safely, SQLite fails the transaction instead of allowing
-    # an inconsistent append.
-    conn.execute("UPDATE security_audit_chain_state SET updated_at=updated_at WHERE id=1")
-    state = conn.execute("SELECT * FROM security_audit_chain_state WHERE id=1").fetchone()
-    if not state:
-        raise RuntimeError("XACIONA audit chain is not initialized; refusing to write an unprotected audit record")
-    expected_state_mac = _state_mac(key, int(state["last_event_id"]), str(state["chain_head"]))
-    if not hmac.compare_digest(str(state["state_mac"]), expected_state_mac):
-        raise RuntimeError("XACIONA audit chain state integrity check failed; refusing to append new events")
 
-    previous_hash = str(state["chain_head"])
     created_at = int(timestamp if timestamp is not None else time.time())
     normalized_result = result if result in {"success", "failure", "denied", "revoked"} else "failure"
     normalized_type = _CONTROL_CHARS.sub("", str(event_type or "unknown"))[:120] or "unknown"
@@ -310,8 +322,54 @@ def write_event(conn, *, event_type: str, result: str, actor_user_id: int | None
         fingerprint_value = hmac.new(key, b"xaciona-audit-session-v1\0" + session_token.encode("utf-8", "replace"), hashlib.sha256).hexdigest()[:32]
     source_value = _normalize_source_hint(_CONTROL_CHARS.sub("", str(source_hint or "unknown"))[:80])
 
-    # Explicitly advance from the authenticated chain high-water mark. SQLite may
-    # otherwise reuse row IDs after retention removes every stored audit event.
+    if _postgresql_backend_active():
+        # This SECURITY DEFINER call locks the authoritative chain-state row. The
+        # application signs the canonical event with its protected audit key; SQL
+        # validates the predecessor/high-water mark and performs an atomic append.
+        state = conn.execute("SELECT * FROM xaciona.pg7_lock_audit_chain_state()").fetchone()
+        if not state:
+            raise RuntimeError("The PostgreSQL audit chain is not initialized; refusing an unprotected audit append.")
+        expected_state_mac = _state_mac(key, int(state["last_event_id"]), str(state["chain_head"]))
+        if not hmac.compare_digest(str(state["state_mac"]), expected_state_mac):
+            raise RuntimeError("The PostgreSQL audit chain state MAC is invalid; refusing to append.")
+        max_row = conn.execute("SELECT COALESCE(MAX(id),0) AS max_id FROM security_audit_events").fetchone()
+        event_id = max(int(state["last_event_id"]) + 1, int(max_row["max_id"] or 0) + 1)
+        previous_hash = str(state["chain_head"])
+        event_row = {
+            "id": event_id, "created_at": created_at,
+            "actor_id_snapshot": actor_user_id, "target_id_snapshot": target_user_id,
+            "actor_username": actor_username, "target_username": target_username,
+            "event_type": normalized_type, "action_scope": normalized_scope,
+            "result": normalized_result, "severity": level, "source_hint": source_value,
+            "correlation_id": correlation_value, "session_fingerprint": fingerprint_value,
+            "resource_type": resource_type_value, "resource_id": resource_id_value,
+            "reason_code": reason_code_value, "metadata_json": metadata_json,
+            "previous_hash": previous_hash,
+        }
+        event_hash = hmac.new(key, b"xaciona-audit-event-v1\0" + _canonical(event_row), hashlib.sha256).hexdigest()
+        state_mac = _state_mac(key, event_id, event_hash)
+        alert_excluded = {"login_failed", "login_second_factor", "step_up_verification", "origin_check_failed", "csrf_token_invalid"}
+        alert_required = level == "critical" or (level == "high" and normalized_result in {"failure", "denied"} and normalized_type not in alert_excluded)
+        alert_title = f"{normalized_type.replace('_', ' ').strip().title()} ({normalized_result})"[:180] if alert_required else None
+        alert_details = _canonical({"event_type": normalized_type, "result": normalized_result}).decode("utf-8") if alert_required else None
+        result_row = conn.execute(
+            "SELECT xaciona.pg7_append_audit_event(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) AS event_id",
+            (event_id, created_at, actor_user_id, target_user_id, normalized_type, normalized_scope, normalized_result,
+             source_value, metadata_json, level, correlation_value, fingerprint_value, resource_type_value,
+             resource_id_value, reason_code_value, actor_username, target_username, actor_user_id, target_user_id,
+             previous_hash, event_hash, state_mac, created_at, alert_required, alert_title, alert_details),
+        ).fetchone()
+        return int(result_row["event_id"] if hasattr(result_row, "keys") else result_row[0])
+
+    # SQLite serializes writers with a no-op UPDATE before reading the chain head.
+    conn.execute("UPDATE security_audit_chain_state SET updated_at=updated_at WHERE id=1")
+    state = conn.execute("SELECT * FROM security_audit_chain_state WHERE id=1").fetchone()
+    if not state:
+        raise RuntimeError("XACIONA audit chain is not initialized; refusing to write an unprotected audit record")
+    expected_state_mac = _state_mac(key, int(state["last_event_id"]), str(state["chain_head"]))
+    if not hmac.compare_digest(str(state["state_mac"]), expected_state_mac):
+        raise RuntimeError("XACIONA audit chain state integrity check failed; refusing to append new events")
+    previous_hash = str(state["chain_head"])
     max_row = conn.execute("SELECT COALESCE(MAX(id),0) AS max_id FROM security_audit_events").fetchone()
     event_id = max(int(state["last_event_id"]) + 1, int(max_row["max_id"] or 0) + 1)
     conn.execute(
@@ -462,6 +520,19 @@ def archive_expired_events(conn, timestamp: int | None = None) -> int:
 
     key = _read_key()
     previous_checkpoint_hash = str(latest_checkpoint["checkpoint_hash"])
+    if _postgresql_backend_active():
+        checkpoint_id_row = conn.execute("SELECT xaciona.pg7_next_audit_checkpoint_id() AS checkpoint_id").fetchone()
+        checkpoint_id = int(checkpoint_id_row["checkpoint_id"] if hasattr(checkpoint_id_row, "keys") else checkpoint_id_row[0])
+        payload = _checkpoint_payload(
+            checkpoint_id=checkpoint_id, created_at=now, kind="retention", last_event_id=checkpoint_event_id,
+            chain_head=chain_head, legacy_digest=None, previous_checkpoint_hash=previous_checkpoint_hash,
+        )
+        checkpoint_mac = hmac.new(key, b"xaciona-audit-checkpoint-v1\0" + _canonical(payload), hashlib.sha256).hexdigest()
+        deleted = conn.execute(
+            "SELECT xaciona.pg7_archive_audit_prefix(?,?,?,?,?,?,?,?) AS deleted_count",
+            (now, checkpoint_id, checkpoint_event_id, chain_head, None, previous_checkpoint_hash, checkpoint_mac, last_expired_id),
+        ).fetchone()
+        return int(deleted["deleted_count"] if hasattr(deleted, "keys") else deleted[0])
     cursor = conn.execute(
         "INSERT INTO security_audit_checkpoints (created_at,kind,last_event_id,chain_head,legacy_digest,previous_checkpoint_hash,checkpoint_hash) "
         "VALUES (?,?,?,?,?,?,?) RETURNING id",

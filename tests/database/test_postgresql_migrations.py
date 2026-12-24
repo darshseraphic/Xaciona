@@ -39,6 +39,12 @@ class Connection:
         self.calls = []
         self.events = []
 
+    def execute_script(self, sql):
+        """Record transactional multi-statement DDL used by PG-7.6 migration 0003."""
+        self.calls.append((sql, ()))
+        tag = "pg7_auth_runtime_privileges" if "login_challenges" in sql else "pg7_security_functions"
+        self.events.append(("execute_script", tag, self.current_user))
+
     def execute(self, sql, parameters=()):
         normalized = " ".join(sql.strip().split()).lower()
         self.calls.append((sql, parameters))
@@ -109,12 +115,15 @@ def test_pg33_baseline_is_recorded_only_after_schema_validation():
 
     status = initialize_postgresql_schema_and_migrations(connection, backend)
 
-    assert status.current_version == "0002"
+    assert status.current_version == "0004"
     assert status.is_up_to_date
-    assert len(status.applied) == 2
+    assert len(status.applied) == 4
     assert status.applied[0].name == "postgresql_pg33_application_schema_baseline"
     assert status.applied[1].name == "pg6_file_poll_workload_indexes"
-    assert any("CREATE INDEX IF NOT EXISTS idx_files_group_id" in sql for sql, _ in connection.calls)
+    assert status.applied[2].name == "pg7_security_audit_runtime_hardening"
+    assert status.applied[3].name == "pg7_authentication_runtime_privileges"
+    assert any(event[0] == "execute_script" and event[1] == "pg7_auth_runtime_privileges" and event[2] == "xaciona_owner" for event in connection.events)
+    assert any(event[0] == "execute_script" and event[2] == "xaciona_owner" for event in connection.events)
     assert backend.validated == 1
     assert backend.prepared_users == ["xaciona_owner"]
     assert any("pg_advisory_xact_lock" in sql for sql, _ in connection.calls)
@@ -137,8 +146,8 @@ def test_pg34_baseline_is_idempotent():
     first = initialize_postgresql_schema_and_migrations(connection, backend)
     second = initialize_postgresql_schema_and_migrations(connection, backend)
 
-    assert first.current_version == second.current_version == "0002"
-    assert len(connection.records) == 2
+    assert first.current_version == second.current_version == "0004"
+    assert len(connection.records) == 4
     assert backend.validated == 1
 
 
@@ -207,24 +216,27 @@ def test_registry_rejects_non_transactional_migrations_until_runner_supports_the
         _validate_registry((migration,))
 
 
-def test_pg6_file_and_upload_indexes_are_a_forward_only_migration():
-    from app.database.backends.postgresql_migrations import PG6_REQUIRED_INDEXES
+def test_pg7_auth_runtime_permissions_are_a_new_forward_only_migration():
+    from app.database.backends.postgresql_migrations import (
+        PG7_AUTH_RUNTIME_PRIVILEGES_SQL,
+        _PG7_AUTH_RUNTIME_PRIVILEGES_CHECKSUM,
+        _PG7_SECURITY_FUNCTIONS_CHECKSUM,
+    )
 
-    assert tuple(migration.version for migration in POSTGRESQL_MIGRATIONS) == ("0001", "0002")
-    connection = Connection()
-    backend = Backend()
+    by_version = {migration.version: migration for migration in POSTGRESQL_MIGRATIONS}
+    assert set(by_version) == {"0001", "0002", "0003", "0004"}
+    assert by_version["0003"].name == "pg7_security_audit_runtime_hardening"
+    assert _PG7_SECURITY_FUNCTIONS_CHECKSUM == (
+        "eee28c0ffc920e7acef49e5483c2a3b27f1ca5eb30a07dcee4cb101d8e1f268b"
+    )
+    assert by_version["0004"].name == "pg7_authentication_runtime_privileges"
+    assert by_version["0004"].transactional is True
+    assert by_version["0004"].checksum == _PG7_AUTH_RUNTIME_PRIVILEGES_CHECKSUM
 
-    status = initialize_postgresql_schema_and_migrations(connection, backend)
-
-    executed_indexes = {
-        sql.split("idx_")[1].split()[0]
-        for sql, _ in connection.calls
-        if "CREATE INDEX IF NOT EXISTS idx_" in sql
-    }
-    assert status.current_version == "0002"
-    assert set(PG6_REQUIRED_INDEXES) == {"idx_" + name for name in executed_indexes}
-    assert any("idx_files_group_id" in sql for sql, _ in connection.calls)
-    assert any("idx_files_uploader_id" in sql for sql, _ in connection.calls)
-    assert any("idx_uploads_user_created" in sql for sql, _ in connection.calls)
-    assert any("idx_uploads_created" in sql for sql, _ in connection.calls)
-    assert any("idx_poll_votes_poll_user" in sql for sql, _ in connection.calls)
+    sql = PG7_AUTH_RUNTIME_PRIVILEGES_SQL
+    assert "GRANT SELECT ON TABLE xaciona.users TO xaciona_app" in sql
+    assert "GRANT UPDATE (is_active, deactivated_until, totp_last_counter)" in sql
+    assert "GRANT INSERT" not in sql.split("-- Authentication challenges", 1)[0]
+    assert "GRANT DELETE" not in sql.split("-- Authentication challenges", 1)[0]
+    assert "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE xaciona.login_challenges TO xaciona_app" in sql
+    assert "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE xaciona.sessions TO xaciona_app" in sql

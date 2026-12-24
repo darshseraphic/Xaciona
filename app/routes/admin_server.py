@@ -46,12 +46,16 @@ def admin_server_security(response: core.Response, admin: dict = core.Depends(co
 def update_server_settings(body: ServerSettingsIn, request: core.Request, admin: dict = core.Depends(core.admin_user)):
     core._require_step_up(request, admin, "admin.server.settings.update")
     with core.db() as c:
-        c.execute(
-            "INSERT INTO server_settings (key,value,updated_at,updated_by_user_id) VALUES ('storage_limit_gb',?,?,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at,"
-            "updated_by_user_id=excluded.updated_by_user_id",
-            (str(body.max_storage_gb), core.now(), admin["id"]),
-        )
+        if core.get_database_backend().name == "postgresql":
+            c.execute("SELECT xaciona.pg7_set_storage_limit_gb(?,?,?)",
+                      (str(body.max_storage_gb), core.now(), int(admin["id"])))
+        else:
+            c.execute(
+                "INSERT INTO server_settings (key,value,updated_at,updated_by_user_id) VALUES ('storage_limit_gb',?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at,"
+                "updated_by_user_id=excluded.updated_by_user_id",
+                (str(body.max_storage_gb), core.now(), admin["id"]),
+            )
         storage = core._storage_snapshot(c)
         core._audit_security_event(c, request, event_type="admin_server_settings_updated", result="success",
                               actor_user_id=int(admin["id"]), action_scope="admin.server.settings.update",
