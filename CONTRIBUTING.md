@@ -37,6 +37,8 @@ python -m pytest -q
 
 If a check cannot be run, say so in the pull request and explain why. Do not claim that a test passed unless it was actually run.
 
+The GitHub Actions workflow in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the full test suite on Ubuntu and Windows with Python 3.13 and 3.14, and validates the Docker Compose configuration and image build. It does not publish images or deploy to production. Repository administrators should configure a branch ruleset for `main` that requires the CI checks before merging; adding a workflow does not enable branch protection by itself.
+
 ## 3. Pull request expectations
 
 A pull request should include:

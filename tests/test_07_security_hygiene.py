@@ -136,10 +136,13 @@ def test_application_has_no_literal_secret_assignments():
     assert offenders == []
 
 
-def test_application_has_no_duplicate_top_level_function_definitions():
-    definitions = {}
+def test_application_modules_have_no_duplicate_top_level_function_definitions():
+    # Python modules have independent namespaces. Reusing an internal helper
+    # name in two modules is valid; only a duplicate definition in the same
+    # module silently shadows an earlier definition.
     duplicates = []
     for source in (ROOT / "app").rglob("*.py"):
+        definitions = {}
         tree = ast.parse(source.read_text(encoding="utf-8"))
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

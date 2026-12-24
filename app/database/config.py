@@ -1,9 +1,10 @@
 """Centralized database configuration.
 
-PostgreSQL connectivity, schema, versioned migrations, SQL compatibility,
-connection pooling and application integration are implemented. SQLite remains
-the default/production backend while PG-4–PG-9 data migration and PG-10
-production cutover acceptance remain outstanding.
+PostgreSQL connectivity, schema, versioned migrations, SQL compatibility and
+connection pooling are implemented. PG-4 through PG-7 have passed their
+reported staging acceptance; PG-8 pooling optimization is in progress. SQLite
+remains the production backend and PostgreSQL production cutover is not
+authorized.
 """
 from __future__ import annotations
 
@@ -27,6 +28,16 @@ _DEFAULT_POOL_MIN_SIZE = 2
 _DEFAULT_POOL_MAX_SIZE = 10
 _DEFAULT_POOL_TIMEOUT = 10.0
 _MAX_POOL_TIMEOUT = 300.0
+_DEFAULT_POSTGRES_CONNECT_TIMEOUT = 10
+_MAX_POSTGRES_CONNECT_TIMEOUT = 300
+_DEFAULT_POOL_RECONNECT_TIMEOUT = 30.0
+_DEFAULT_POOL_CLOSE_TIMEOUT = 5.0
+_DEFAULT_POOL_MAX_LIFETIME = 3600.0  # Psycopg default: one hour
+_DEFAULT_POOL_MAX_IDLE = 600.0  # Psycopg default: ten minutes
+_MAX_POOL_LIFECYCLE_TIMEOUT = 300.0
+_MAX_POOL_MAX_LIFETIME = 604800.0  # Seven days
+_MAX_POOL_MAX_IDLE = 86400.0  # One day
+_MAX_POOL_WAITING = 10_000
 _POSTGRES_SSL_MODES = frozenset(
     {"", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
 )
@@ -36,8 +47,8 @@ _POSTGRES_SSL_MODES = frozenset(
 class DatabaseSettings:
     """Resolved immutable database settings.
 
-    PostgreSQL values are configuration-only in PG-1. The password is excluded
-    from repr output so accidental settings logging cannot disclose a secret.
+    PostgreSQL pool values are validated during loading. The password is
+    excluded from repr output so settings diagnostics cannot disclose a secret.
     """
 
     backend: str
@@ -53,6 +64,25 @@ class DatabaseSettings:
     postgres_pool_max_size: int = 10
     postgres_pool_timeout: float = _DEFAULT_POOL_TIMEOUT
     postgres_ssl_mode: str = ""
+    # These defaults preserve the previously hard-coded backend behavior.
+    postgres_pool_max_waiting: int = 20
+    postgres_connect_timeout: int = _DEFAULT_POSTGRES_CONNECT_TIMEOUT
+    postgres_pool_reconnect_timeout: float = _DEFAULT_POOL_RECONNECT_TIMEOUT
+    postgres_pool_close_timeout: float = _DEFAULT_POOL_CLOSE_TIMEOUT
+    postgres_pool_max_lifetime: float = _DEFAULT_POOL_MAX_LIFETIME
+    postgres_pool_max_idle: float = _DEFAULT_POOL_MAX_IDLE
+
+    def estimated_postgres_pool_connection_budget(self, process_count: int = 1) -> int:
+        """Return the pool's theoretical max connections across app processes.
+
+        This is an operator-planning estimate, not a runtime connection limit.
+        It excludes migration, administration, monitoring and other services.
+        """
+        if self.backend != "postgresql":
+            raise ValueError("A PostgreSQL connection budget requires the PostgreSQL backend.")
+        if isinstance(process_count, bool) or not isinstance(process_count, int) or process_count < 1:
+            raise ValueError("process_count must be a positive integer.")
+        return self.postgres_pool_max_size * process_count
 
 
 def _setting(
@@ -98,6 +128,28 @@ def _parse_integer_setting(
     if not minimum <= parsed <= maximum:
         raise DatabaseConfigurationError(
             f"{setting_name} must be an integer between {minimum} and {maximum}."
+        )
+    return parsed
+
+
+def _parse_float_setting(
+    value: str,
+    *,
+    setting_name: str,
+    minimum: float,
+    maximum: float,
+) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise DatabaseConfigurationError(
+            f"{setting_name} must be a finite number of seconds between "
+            f"{minimum:g} and {maximum:g}."
+        ) from exc
+    if not math.isfinite(parsed) or not minimum <= parsed <= maximum:
+        raise DatabaseConfigurationError(
+            f"{setting_name} must be a finite number of seconds between "
+            f"{minimum:g} and {maximum:g}."
         )
     return parsed
 
@@ -193,23 +245,89 @@ def load_database_settings(
             "DATABASE_POOL_MIN cannot be greater than DATABASE_POOL_MAX."
         )
 
-    raw_pool_timeout = _setting(
-        source,
-        "XACIONA_DB_POOL_TIMEOUT",
-        "DATABASE_POOL_TIMEOUT",
-        str(_DEFAULT_POOL_TIMEOUT),
+    pool_timeout = _parse_float_setting(
+        _setting(
+            source,
+            "XACIONA_DB_POOL_TIMEOUT",
+            "DATABASE_POOL_TIMEOUT",
+            str(_DEFAULT_POOL_TIMEOUT),
+        ),
+        setting_name="DATABASE_POOL_TIMEOUT",
+        minimum=0.1,
+        maximum=_MAX_POOL_TIMEOUT,
     )
-    try:
-        pool_timeout = float(raw_pool_timeout)
-    except (TypeError, ValueError) as exc:
+
+    # Keep the legacy queue bound when this new setting is omitted. Explicit
+    # configuration allows operators to budget queued requests per process.
+    pool_max_waiting = _parse_integer_setting(
+        _setting(
+            source,
+            "XACIONA_DB_POOL_MAX_WAITING",
+            "DATABASE_POOL_MAX_WAITING",
+            str(max(1, pool_max_size * 2)),
+        ),
+        setting_name="DATABASE_POOL_MAX_WAITING",
+        minimum=1,
+        maximum=_MAX_POOL_WAITING,
+    )
+    postgres_connect_timeout = _parse_integer_setting(
+        _setting(
+            source,
+            "XACIONA_DB_CONNECT_TIMEOUT",
+            "DATABASE_CONNECT_TIMEOUT",
+            str(_DEFAULT_POSTGRES_CONNECT_TIMEOUT),
+        ),
+        setting_name="DATABASE_CONNECT_TIMEOUT",
+        minimum=1,
+        maximum=_MAX_POSTGRES_CONNECT_TIMEOUT,
+    )
+    pool_reconnect_timeout = _parse_float_setting(
+        _setting(
+            source,
+            "XACIONA_DB_POOL_RECONNECT_TIMEOUT",
+            "DATABASE_POOL_RECONNECT_TIMEOUT",
+            str(_DEFAULT_POOL_RECONNECT_TIMEOUT),
+        ),
+        setting_name="DATABASE_POOL_RECONNECT_TIMEOUT",
+        minimum=0.1,
+        maximum=_MAX_POOL_LIFECYCLE_TIMEOUT,
+    )
+    pool_close_timeout = _parse_float_setting(
+        _setting(
+            source,
+            "XACIONA_DB_POOL_CLOSE_TIMEOUT",
+            "DATABASE_POOL_CLOSE_TIMEOUT",
+            str(_DEFAULT_POOL_CLOSE_TIMEOUT),
+        ),
+        setting_name="DATABASE_POOL_CLOSE_TIMEOUT",
+        minimum=0.1,
+        maximum=_MAX_POOL_LIFECYCLE_TIMEOUT,
+    )
+    pool_max_lifetime = _parse_float_setting(
+        _setting(
+            source,
+            "XACIONA_DB_POOL_MAX_LIFETIME",
+            "DATABASE_POOL_MAX_LIFETIME",
+            str(_DEFAULT_POOL_MAX_LIFETIME),
+        ),
+        setting_name="DATABASE_POOL_MAX_LIFETIME",
+        minimum=1.0,
+        maximum=_MAX_POOL_MAX_LIFETIME,
+    )
+    pool_max_idle = _parse_float_setting(
+        _setting(
+            source,
+            "XACIONA_DB_POOL_MAX_IDLE",
+            "DATABASE_POOL_MAX_IDLE",
+            str(_DEFAULT_POOL_MAX_IDLE),
+        ),
+        setting_name="DATABASE_POOL_MAX_IDLE",
+        minimum=1.0,
+        maximum=_MAX_POOL_MAX_IDLE,
+    )
+    if pool_max_idle > pool_max_lifetime:
         raise DatabaseConfigurationError(
-            "DATABASE_POOL_TIMEOUT must be a finite number of seconds between "
-            f"0.1 and {_MAX_POOL_TIMEOUT:g}."
-        ) from exc
-    if not math.isfinite(pool_timeout) or not 0.1 <= pool_timeout <= _MAX_POOL_TIMEOUT:
-        raise DatabaseConfigurationError(
-            "DATABASE_POOL_TIMEOUT must be a finite number of seconds between "
-            f"0.1 and {_MAX_POOL_TIMEOUT:g}."
+            "DATABASE_POOL_MAX_IDLE cannot be greater than DATABASE_POOL_MAX_LIFETIME."
         )
 
     ssl_mode = _setting(
@@ -245,6 +363,12 @@ def load_database_settings(
         postgres_pool_max_size=pool_max_size,
         postgres_pool_timeout=pool_timeout,
         postgres_ssl_mode=ssl_mode,
+        postgres_pool_max_waiting=pool_max_waiting,
+        postgres_connect_timeout=postgres_connect_timeout,
+        postgres_pool_reconnect_timeout=pool_reconnect_timeout,
+        postgres_pool_close_timeout=pool_close_timeout,
+        postgres_pool_max_lifetime=pool_max_lifetime,
+        postgres_pool_max_idle=pool_max_idle,
     )
 
 

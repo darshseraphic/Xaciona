@@ -103,6 +103,10 @@ def test_postgresql_configuration_selects_backend_adapter_without_schema_initial
     assert settings.postgres_pool_max_size == 12
     assert settings.postgres_pool_timeout == 10.0
     assert settings.postgres_ssl_mode == "verify-full"
+    assert settings.postgres_pool_max_waiting == 24
+    assert settings.postgres_connect_timeout == 10
+    assert settings.postgres_pool_reconnect_timeout == 30.0
+    assert settings.postgres_pool_close_timeout == 5.0
     assert "secret with spaces" not in repr(settings)
     backend = get_database_backend(settings)
     assert backend.name == "postgresql"

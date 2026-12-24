@@ -32,7 +32,6 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app.database.config import load_database_settings  # noqa: E402
 from app.database.backends.postgresql import PostgreSQLBackend  # noqa: E402
-from app.database.backends import postgresql as postgresql_backend_module  # noqa: E402
 
 PHASE = "PG-8.1"
 EXPECTED_ROLE = "xaciona_app"
@@ -217,6 +216,19 @@ def _execute_readonly(backend: PostgreSQLBackend, callback):
 def _one_row(connection, sql: str, params: tuple[Any, ...] = ()):
     cursor = connection.execute(sql, params)
     return cursor.fetchone()
+
+
+def _configured_pool_snapshot(settings) -> dict[str, Any]:
+    """Return sanitized, resolved pool settings from the central config."""
+    return {
+        "minimum_size": settings.postgres_pool_min_size,
+        "maximum_size": settings.postgres_pool_max_size,
+        "checkout_timeout_seconds": settings.postgres_pool_timeout,
+        "max_waiting_requests": settings.postgres_pool_max_waiting,
+        "connection_timeout_seconds": settings.postgres_connect_timeout,
+        "reconnect_timeout_seconds": settings.postgres_pool_reconnect_timeout,
+        "close_timeout_seconds": settings.postgres_pool_close_timeout,
+    }
 
 
 def _database_metadata(backend: PostgreSQLBackend) -> dict[str, Any]:
@@ -468,15 +480,7 @@ def build_baseline(
             "port": settings.postgres_port,
             "role": settings.postgres_user,
         },
-        "configured_pool": {
-            "minimum_size": settings.postgres_pool_min_size,
-            "maximum_size": settings.postgres_pool_max_size,
-            "checkout_timeout_seconds": settings.postgres_pool_timeout,
-            "max_waiting_requests": max(1, settings.postgres_pool_max_size * 2),
-            "connection_timeout_seconds": postgresql_backend_module._CONNECT_TIMEOUT_SECONDS,
-            "reconnect_timeout_seconds": postgresql_backend_module._POOL_RECONNECT_TIMEOUT_SECONDS,
-            "close_timeout_seconds": postgresql_backend_module._POOL_CLOSE_TIMEOUT_SECONDS,
-        },
+        "configured_pool": _configured_pool_snapshot(settings),
         "workload": {
             "sequential_iterations": iterations,
             "requested_concurrent_workers": workers,

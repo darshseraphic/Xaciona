@@ -11,268 +11,27 @@ from __future__ import annotations
 
 import importlib
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
+from datetime import datetime, timezone
 from contextlib import contextmanager
-from dataclasses import dataclass
-from itertools import chain
 from threading import Lock, RLock
-from typing import Any, Callable
+from time import perf_counter
+from typing import Any
 
 from ..config import DatabaseSettings
 from ..contracts import (
-    DatabaseBatch,
     DatabaseConnection,
-    DatabaseCursor,
     DatabaseMigrationStatus,
-    DatabaseParameters,
-    DatabaseRow,
+)
+from .postgresql_connection import (
+    PostgreSQLConnection,
+    PostgreSQLCursor,
+    PostgreSQLRow,
+    _add_cleanup_error_note,
+    _get_loaded_driver,
+    _load_driver,
 )
 from .postgresql_schema import PostgreSQLSchemaValidation, assert_postgresql_schema
-
-from ..errors import (
-    DatabaseConfigurationError,
-    DatabaseConnectionError,
-    DatabaseInitializationError,
-    register_database_driver_errors,
-)
-
-_APPLICATION_SCHEMA = "xaciona"
-_APPLICATION_NAME = "xaciona"
-_CONNECT_TIMEOUT_SECONDS = 10
-_POOL_CLOSE_TIMEOUT_SECONDS = 5.0
-_POOL_RECONNECT_TIMEOUT_SECONDS = 30.0
-_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-_DRIVER: Any | None = None
-_DRIVER_LOCK = Lock()
-_DRIVER_ERRORS_REGISTERED = False
-
-
-@dataclass(frozen=True, slots=True)
-class PostgreSQLRow:
-    """Row preserving SQLite's named and positional access convention."""
-
-    _column_names: tuple[str, ...]
-    _values: tuple[Any, ...]
-
-    def __getitem__(self, key: str | int, /) -> Any:
-        if isinstance(key, str):
-            try:
-                index = self._column_names.index(key)
-            except ValueError as exc:
-                raise KeyError(key) from exc
-            return self._values[index]
-        if isinstance(key, int):
-            return self._values[key]
-        raise TypeError("Database row indices must be column names or integers")
-
-    def keys(self) -> tuple[str, ...]:
-        return self._column_names
-
-    def __iter__(self):
-        # sqlite3.Row iterates values (not column names). Preserve that detail
-        # for any existing application code that unpacks or iterates rows.
-        return iter(self._values)
-
-    def __len__(self) -> int:
-        return len(self._values)
-
-
-class PostgreSQLCursor:
-    """Small DB-API cursor adapter for the shared XACIONA cursor contract.
-
-    INSERT statements that explicitly use ``RETURNING id`` are prefetched once
-    so existing ``cursor.lastrowid`` call sites remain compatible. The row is
-    buffered and remains available to fetchone()/fetchall() as well.
-    """
-
-    def __init__(self, cursor: Any, *, lastrowid_from_returning: bool = False):
-        self._cursor = cursor
-        description = cursor.description or ()
-        self._column_names = tuple(str(column.name) for column in description)
-        self._prefetched_values: tuple[Any, ...] | None = None
-        if lastrowid_from_returning and description:
-            values = cursor.fetchone()
-            if values is not None:
-                self._prefetched_values = tuple(values)
-
-    def __iter__(self) -> Iterator[DatabaseRow]:
-        """Iterate result rows, matching sqlite3.Cursor iteration semantics."""
-        while True:
-            row = self.fetchone()
-            if row is None:
-                return
-            yield row
-
-    @property
-    def rowcount(self) -> int:
-        return int(self._cursor.rowcount)
-
-    @property
-    def lastrowid(self) -> int | None:
-        if self._prefetched_values is None:
-            return None
-        value = self._prefetched_values[0]
-        return int(value) if value is not None else None
-
-    def fetchone(self) -> DatabaseRow | None:
-        if self._prefetched_values is not None:
-            values = self._prefetched_values
-            self._prefetched_values = None
-            return self._make_row(values)
-        values = self._cursor.fetchone()
-        if values is None:
-            return None
-        return self._make_row(values)
-
-    def fetchall(self) -> Sequence[DatabaseRow]:
-        buffered: tuple[Sequence[Any], ...] = (
-            (self._prefetched_values,) if self._prefetched_values is not None else ()
-        )
-        self._prefetched_values = None
-        return tuple(self._make_row(values) for values in (*buffered, *self._cursor.fetchall()))
-
-    def _make_row(self, values: Sequence[Any]) -> PostgreSQLRow:
-        return PostgreSQLRow(self._column_names, tuple(values))
-
-
-class PostgreSQLConnection:
-    """Connection adapter exposing qmark parameters and XACIONA row semantics.
-
-    The adapter translates the limited, inventoried SQLite SQL forms used by
-    XACIONA into PostgreSQL equivalents. Conflict semantics that are not safely
-    equivalent (notably INSERT OR REPLACE) must be expressed as explicit UPSERT
-    statements in shared application SQL.
-    """
-
-    def __init__(
-        self,
-        connection: Any,
-        *,
-        release_callback: Callable[[Any], None] | None = None,
-    ):
-        self._connection = connection
-        self._release_callback = release_callback
-        self._closed = False
-
-    def execute(
-        self,
-        sql: str,
-        parameters: DatabaseParameters = (),
-        /,
-    ) -> DatabaseCursor:
-        compatible_sql = _translate_sqlite_compatibility(sql)
-        lastrowid_from_returning = _is_insert_returning_id(compatible_sql)
-        translated_sql, translated_parameters = _translate_query(compatible_sql, parameters)
-        cursor = self._connection.cursor()
-        cursor.execute(translated_sql, translated_parameters)
-        return PostgreSQLCursor(cursor, lastrowid_from_returning=lastrowid_from_returning)
-
-    def executemany(
-        self,
-        sql: str,
-        parameters: DatabaseBatch,
-        /,
-    ) -> DatabaseCursor:
-        compatible_sql = _translate_sqlite_compatibility(sql)
-        parameter_iterator = iter(parameters)
-        try:
-            first_parameters = next(parameter_iterator)
-        except StopIteration:
-            translated_sql = _translate_many_query(compatible_sql)
-            parameter_sets = ()
-        else:
-            if isinstance(first_parameters, Mapping):
-                translated_sql, _ = _translate_named_query(compatible_sql, first_parameters)
-            else:
-                translated_sql, _ = _translate_query(compatible_sql, first_parameters)
-            parameter_sets = chain((first_parameters,), parameter_iterator)
-        cursor = self._connection.cursor()
-        cursor.executemany(translated_sql, parameter_sets)
-        return PostgreSQLCursor(cursor)
-
-    def execute_script(self, script: str) -> None:
-        """Execute backend-owned SQL without bind parameters."""
-        if not isinstance(script, str) or not script.strip():
-            raise ValueError("Database schema script must be a non-empty string")
-        cursor = self._connection.cursor()
-        # Psycopg's simple-query path (prepare=False, no params) supports
-        # backend-owned multi-statement scripts without interpolation.
-        cursor.execute(script, prepare=False)
-
-    def commit(self) -> None:
-        self._connection.commit()
-
-    def rollback(self) -> None:
-        self._connection.rollback()
-
-    def close(self) -> None:
-        """Release the connection exactly once, returning pooled leases safely."""
-        if self._closed:
-            return
-        self._closed = True
-        release_callback = self._release_callback
-        self._release_callback = None
-        if release_callback is not None:
-            try:
-                release_callback(self._connection)
-            except Exception:
-                # If the pool cannot accept the connection, close the physical
-                # connection rather than leaking an unusable lease.
-                try:
-                    self._connection.close()
-                except Exception:
-                    pass
-                raise
-        else:
-            self._connection.close()
-
-
-def _load_driver():
-    """Import Psycopg only when PostgreSQL is actually selected and used."""
-    global _DRIVER, _DRIVER_ERRORS_REGISTERED
-    if _DRIVER is not None:
-        return _DRIVER
-    with _DRIVER_LOCK:
-        if _DRIVER is not None:
-            return _DRIVER
-        try:
-            driver = importlib.import_module("psycopg")
-        except ModuleNotFoundError as exc:
-            if exc.name != "psycopg":
-                raise
-            raise DatabaseConfigurationError(
-                "The PostgreSQL backend requires Psycopg 3. Install the runtime "
-                "dependencies with 'python -m pip install -r requirements.txt'."
-            ) from exc
-
-        if not _DRIVER_ERRORS_REGISTERED:
-            errors = getattr(driver, "errors", None)
-            transaction_rollback = getattr(errors, "TransactionRollback", None)
-            connection_error_types = tuple(
-                exception_type
-                for exception_name in (
-                    "ConnectionException",
-                    "ConnectionFailure",
-                    "ConnectionDoesNotExist",
-                    "ConnectionTimeout",
-                )
-                if isinstance((exception_type := getattr(errors, exception_name, None)), type)
-            )
-            register_database_driver_errors(
-                integrity=(driver.IntegrityError,),
-                connection=connection_error_types,
-                operational=(driver.OperationalError,),
-                programming=(driver.ProgrammingError,),
-                transaction=(transaction_rollback,) if isinstance(transaction_rollback, type) else (),
-                database=(driver.Error,),
-            )
-            _DRIVER_ERRORS_REGISTERED = True
-        _DRIVER = driver
-        return driver
-
-
-
 from .postgresql_sql import (
     _is_insert_returning_id,
     _scan_sql,
@@ -282,10 +41,28 @@ from .postgresql_sql import (
     _translate_sqlite_compatibility,
 )
 
+from ..errors import (
+    DatabaseConfigurationError,
+    DatabaseConnectionError,
+    DatabaseInitializationError,
+)
+
+_APPLICATION_SCHEMA = "xaciona"
+_APPLICATION_NAME = "xaciona"
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
 class PostgreSQLBackend:
     """Psycopg 3 implementation of the XACIONA database backend contract."""
 
     name = "postgresql"
+    _POOL_STAT_KEYS = frozenset(
+        {
+            "pool_min", "pool_max", "pool_size", "pool_available", "requests_waiting",
+            "usage_ms", "requests_num", "requests_queued", "requests_wait_ms",
+            "requests_errors", "returns_bad", "connections_num", "connections_ms",
+            "connections_errors", "connections_lost",
+        }
+    )
 
     def __init__(self, settings: DatabaseSettings):
         if settings.backend != self.name:
@@ -297,6 +74,146 @@ class PostgreSQLBackend:
         self.settings = settings
         self._pool: Any | None = None
         self._pool_lock = RLock()
+        self._metrics_lock = Lock()
+        self._reconnect_failure_events = 0
+        self._last_reconnect_failure_utc: str | None = None
+        self._metrics: dict[str, dict[str, int | float]] = {
+            "checkouts": {"count": 0, "failures": 0, "duration_ms_total": 0.0, "duration_ms_max": 0.0},
+            "queries": {"count": 0, "failures": 0, "duration_ms_total": 0.0, "duration_ms_max": 0.0},
+            "transactions": {"committed": 0, "failed": 0, "duration_ms_total": 0.0, "duration_ms_max": 0.0},
+            "health_checks": {"count": 0, "failures": 0, "duration_ms_total": 0.0, "duration_ms_max": 0.0},
+        }
+
+    def _record_metric(self, name: str, duration_ms: float, succeeded: bool) -> None:
+        """Record aggregate timing only; never retain SQL, bind values, or row data."""
+        with self._metrics_lock:
+            metric = self._metrics[name]
+            metric["count"] = int(metric["count"]) + 1
+            if not succeeded:
+                metric["failures"] = int(metric["failures"]) + 1
+            metric["duration_ms_total"] = float(metric["duration_ms_total"]) + duration_ms
+            metric["duration_ms_max"] = max(float(metric["duration_ms_max"]), duration_ms)
+
+    def _record_transaction(self, duration_ms: float, committed: bool) -> None:
+        with self._metrics_lock:
+            metric = self._metrics["transactions"]
+            key = "committed" if committed else "failed"
+            metric[key] = int(metric[key]) + 1
+            metric["duration_ms_total"] = float(metric["duration_ms_total"]) + duration_ms
+            metric["duration_ms_max"] = max(float(metric["duration_ms_max"]), duration_ms)
+
+    def _record_reconnect_failed(self, _pool: Any) -> None:
+        """Record that Psycopg exhausted one reconnect window; it keeps retrying."""
+        with self._metrics_lock:
+            self._reconnect_failure_events += 1
+            self._last_reconnect_failure_utc = datetime.now(timezone.utc).isoformat()
+
+    def _record_query_metric(self, duration_ms: float, succeeded: bool) -> None:
+        self._record_metric("queries", duration_ms, succeeded)
+
+    def _configuration_diagnostics(self) -> dict[str, int | float]:
+        return {
+            "minimum_size": self.settings.postgres_pool_min_size,
+            "maximum_size": self.settings.postgres_pool_max_size,
+            "checkout_timeout_seconds": self.settings.postgres_pool_timeout,
+            "maximum_waiting_requests": self.settings.postgres_pool_max_waiting,
+            "connection_timeout_seconds": self.settings.postgres_connect_timeout,
+            "reconnect_timeout_seconds": self.settings.postgres_pool_reconnect_timeout,
+            "shutdown_timeout_seconds": self.settings.postgres_pool_close_timeout,
+            "maximum_connection_lifetime_seconds": self.settings.postgres_pool_max_lifetime,
+            "maximum_idle_seconds": self.settings.postgres_pool_max_idle,
+            "checkout_connection_check_enabled": True,
+            "background_reconnection_enabled": True,
+        }
+
+    def pool_diagnostics(self) -> dict[str, Any]:
+        """Return a sanitized, non-destructive snapshot of pool and app metrics.
+
+        The method never opens a pool or runs SQL. Unknown Psycopg statistics
+        are discarded because the pool statistics dictionary is intentionally
+        not a rigid public interface.
+        """
+        with self._pool_lock:
+            pool = self._pool
+        with self._metrics_lock:
+            metrics = {
+                name: dict(values) for name, values in self._metrics.items()
+            }
+            recovery = {
+                "reconnect_failure_events": self._reconnect_failure_events,
+                "last_reconnect_failure_utc": self._last_reconnect_failure_utc,
+            }
+
+        result: dict[str, Any] = {
+            "backend": self.name,
+            "snapshot_generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "pool_initialized": pool is not None,
+            "pool_open": None,
+            "configuration": self._configuration_diagnostics(),
+            "pool_stats_available": False,
+            "pool_stats": {},
+            "derived": {},
+            "application_metrics": metrics,
+            "recovery": recovery,
+        }
+        if pool is None:
+            return result
+
+        closed = getattr(pool, "closed", None)
+        result["pool_open"] = (not bool(closed)) if isinstance(closed, bool) else None
+        get_stats = getattr(pool, "get_stats", None)
+        if not callable(get_stats):
+            return result
+        try:
+            raw_stats = get_stats()
+        except Exception as exc:
+            result["pool_stats_error_type"] = type(exc).__name__
+            return result
+        if not isinstance(raw_stats, Mapping):
+            return result
+        safe_stats = {
+            str(key): value
+            for key, value in raw_stats.items()
+            if key in self._POOL_STAT_KEYS
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+        }
+        result["pool_stats"] = safe_stats
+        result["pool_stats_available"] = bool(safe_stats)
+        managed = safe_stats.get("pool_size")
+        available = safe_stats.get("pool_available")
+        result["derived"] = {
+            "managed_connections": managed,
+            "idle_connections": available,
+            "non_idle_or_initializing_connections_estimate": (
+                max(0, int(managed) - int(available))
+                if isinstance(managed, (int, float)) and isinstance(available, (int, float))
+                else None
+            ),
+            "waiting_requests": safe_stats.get("requests_waiting"),
+            "checkout_errors": safe_stats.get("requests_errors"),
+            "connection_attempt_errors": safe_stats.get("connections_errors"),
+            "connections_lost": safe_stats.get("connections_lost"),
+        }
+        return result
+
+    def check_pool_connections(self) -> bool:
+        """Ask Psycopg to verify idle pooled connections, then probe the backend.
+
+        Psycopg's configured checkout check also validates a connection before
+        handing it to a caller. This explicit method is intended for controlled
+        diagnostics, not for every request.
+        """
+        try:
+            with self._pool_lock:
+                pool = self._pool if self._pool is not None else self._get_pool()
+                check = getattr(pool, "check", None)
+                if not callable(check):
+                    return False
+                check()
+            return self.health_check()
+        except Exception:
+            return False
 
     def _connection_options(self) -> dict[str, Any]:
         options: dict[str, Any] = {
@@ -305,7 +222,7 @@ class PostgreSQLBackend:
             "dbname": self.settings.postgres_database,
             "user": self.settings.postgres_user,
             "password": self.settings.postgres_password,
-            "connect_timeout": _CONNECT_TIMEOUT_SECONDS,
+            "connect_timeout": self.settings.postgres_connect_timeout,
             "application_name": _APPLICATION_NAME,
             "options": f"-c search_path={_APPLICATION_SCHEMA}",
         }
@@ -347,8 +264,11 @@ class PostgreSQLBackend:
                     min_size=self.settings.postgres_pool_min_size,
                     max_size=self.settings.postgres_pool_max_size,
                     timeout=self.settings.postgres_pool_timeout,
-                    max_waiting=max(1, self.settings.postgres_pool_max_size * 2),
-                    reconnect_timeout=_POOL_RECONNECT_TIMEOUT_SECONDS,
+                    max_waiting=self.settings.postgres_pool_max_waiting,
+                    reconnect_timeout=self.settings.postgres_pool_reconnect_timeout,
+                    max_lifetime=self.settings.postgres_pool_max_lifetime,
+                    max_idle=self.settings.postgres_pool_max_idle,
+                    reconnect_failed=self._record_reconnect_failed,
                     check=pool_class.check_connection,
                     name=f"{_APPLICATION_NAME}-{self.settings.postgres_database}",
                     open=False,
@@ -359,7 +279,7 @@ class PostgreSQLBackend:
             except Exception as exc:
                 if pool is not None:
                     try:
-                        pool.close(timeout=_POOL_CLOSE_TIMEOUT_SECONDS)
+                        pool.close(timeout=self.settings.postgres_pool_close_timeout)
                     except Exception:
                         pass
                 raise DatabaseConnectionError(
@@ -371,41 +291,85 @@ class PostgreSQLBackend:
             return pool
 
     def connect(self) -> PostgreSQLConnection:
-        """Check out a connection from the bounded pool."""
+        """Check out a connection from the bounded pool and account for latency."""
         pool = self._get_pool()
+        started = perf_counter()
         try:
             connection = pool.getconn(timeout=self.settings.postgres_pool_timeout)
         except Exception as exc:
+            self._record_metric("checkouts", (perf_counter() - started) * 1000.0, False)
             raise DatabaseConnectionError(
                 "XACIONA timed out or failed while waiting for a PostgreSQL pool connection. "
-                "Check current database load and XACIONA_DB_POOL_MAX / XACIONA_DB_POOL_TIMEOUT.",
+                "Check current database load and XACIONA_DB_POOL_MAX, "
+                "XACIONA_DB_POOL_MAX_WAITING and XACIONA_DB_POOL_TIMEOUT.",
                 original=exc,
             ) from exc
-        return PostgreSQLConnection(connection, release_callback=pool.putconn)
+        self._record_metric("checkouts", (perf_counter() - started) * 1000.0, True)
+        return PostgreSQLConnection(
+            connection,
+            release_callback=pool.putconn,
+            query_observer=self._record_query_metric,
+        )
 
     @contextmanager
     def transaction(self) -> Iterator[DatabaseConnection]:
-        """Commit successful scopes and roll back failed scopes."""
+        """Commit successful scopes and safely release every checked-out lease.
+
+        A successful rollback leaves the connection eligible for normal pool
+        reset/reuse. If rollback itself fails, the physical connection is
+        marked for disposal before it is returned to Psycopg's pool. The pool
+        remains responsible for its standard reset and replacement behavior.
+        """
         connection = self.connect()
+        transaction_started = perf_counter()
+        primary_error: BaseException | None = None
+        committed = False
         try:
             yield connection
-        except BaseException:
+        except BaseException as exc:
+            primary_error = exc
             try:
                 connection.rollback()
-            except Exception:
-                pass
+            except BaseException as rollback_error:
+                connection.discard()
+                _add_cleanup_error_note(
+                    exc, "Transaction rollback", rollback_error
+                )
             raise
         else:
             try:
                 connection.commit()
-            except BaseException:
+                committed = True
+            except BaseException as exc:
+                primary_error = exc
                 try:
                     connection.rollback()
-                except Exception:
-                    pass
+                except BaseException as rollback_error:
+                    connection.discard()
+                    _add_cleanup_error_note(
+                        exc, "Rollback after commit failure", rollback_error
+                    )
                 raise
         finally:
-            connection.close()
+            try:
+                connection.close()
+            except Exception as release_error:
+                if primary_error is not None:
+                    _add_cleanup_error_note(
+                        primary_error, "Connection release", release_error
+                    )
+                else:
+                    primary_error = release_error
+                    raise DatabaseConnectionError(
+                        "The PostgreSQL transaction completed, but its connection "
+                        "could not be returned cleanly to the pool.",
+                        original=release_error,
+                    ) from release_error
+            finally:
+                self._record_transaction(
+                    (perf_counter() - transaction_started) * 1000.0,
+                    committed and primary_error is None,
+                )
 
     def prepare_database(self, connection: DatabaseConnection) -> None:
         """Validate that the managed XACIONA schema is on the active path."""
@@ -472,33 +436,41 @@ class PostgreSQLBackend:
         return frozenset(str(row[0]) for row in rows)
 
     def health_check(self) -> bool:
+        started = perf_counter()
         connection: PostgreSQLConnection | None = None
         healthy = False
         try:
             connection = self.connect()
             row = connection.execute("SELECT 1").fetchone()
             healthy = bool(row and row[0] == 1)
+            if not healthy:
+                connection.discard()
         except (DatabaseConfigurationError, DatabaseConnectionError):
             healthy = False
+            if connection is not None:
+                connection.discard()
         except Exception as exc:
-            driver = _DRIVER
+            driver = _get_loaded_driver()
             if driver is not None and isinstance(exc, driver.Error):
                 healthy = False
+                if connection is not None:
+                    connection.discard()
             else:
                 raise
         finally:
             if connection is not None:
                 # SELECT starts a transaction under Psycopg's default
-                # transaction mode. End it explicitly before returning the
-                # lease so the pool doesn't have to log/reset an INTRANS
-                # connection on every application health check. A failed
-                # rollback also makes this health check unsuccessful.
+                # transaction mode. End it before returning the pooled lease.
                 try:
                     connection.rollback()
                 except Exception:
                     healthy = False
-                finally:
+                    connection.discard()
+                try:
                     connection.close()
+                except Exception:
+                    healthy = False
+            self._record_metric("health_checks", (perf_counter() - started) * 1000.0, healthy)
         return healthy
 
     def close(self) -> None:
@@ -507,7 +479,7 @@ class PostgreSQLBackend:
             pool = self._pool
             self._pool = None
         if pool is not None:
-            pool.close(timeout=_POOL_CLOSE_TIMEOUT_SECONDS)
+            pool.close(timeout=self.settings.postgres_pool_close_timeout)
 
 
 __all__ = [

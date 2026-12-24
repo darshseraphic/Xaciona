@@ -7,7 +7,12 @@ from .contracts import (
     DatabaseRow,
     DatabaseTransaction,
 )
-from .manager import close_database_backend, database_health_check, get_database_backend
+from .manager import (
+    close_database_backend,
+    database_health_check,
+    database_pool_diagnostics,
+    get_database_backend,
+)
 from .backends.postgresql import PostgreSQLBackend
 from .backends.sqlite import SQLiteBackend
 from .backends.sqlite_migrations import (
@@ -46,6 +51,7 @@ __all__ = [
     "get_sqlite_migration_status",
     "get_database_backend",
     "database_health_check",
+    "database_pool_diagnostics",
     "close_database_backend",
     "DatabaseConfigurationError",
     "DatabaseConnectionError",

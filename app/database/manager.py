@@ -42,9 +42,8 @@ def database_health_check(settings: DatabaseSettings | None = None) -> bool:
 def close_database_backend(settings: DatabaseSettings | None = None) -> None:
     """Close backend-owned resources and clear cached backend instances.
 
-    SQLite and the current PostgreSQL adapter own no persistent resources.
-    This lifecycle hook is present so PG-3.6 can close the PostgreSQL pool
-    cleanly during application shutdown when pooling is introduced.
+    SQLite owns no persistent pool resources. The PostgreSQL adapter closes
+    its Psycopg connection pool during application shutdown.
     """
     with _BACKEND_LOCK:
         if settings is not None:
@@ -57,3 +56,23 @@ def close_database_backend(settings: DatabaseSettings | None = None) -> None:
         _BACKEND_CACHE.clear()
         for backend in backends:
             backend.close()
+
+
+def database_pool_diagnostics(settings: DatabaseSettings | None = None) -> dict[str, object]:
+    """Return a safe backend diagnostics snapshot without opening connections.
+
+    PostgreSQL supplies aggregate pool and operation metrics. SQLite has no
+    connection pool, so it reports that pooling diagnostics are not applicable.
+    This helper is intended for local/authorized diagnostics, not a public API.
+    """
+    resolved = settings or DATABASE_SETTINGS
+    backend = get_database_backend(resolved)
+    diagnostics = getattr(backend, "pool_diagnostics", None)
+    if callable(diagnostics):
+        return diagnostics()
+    return {
+        "backend": resolved.backend,
+        "pool_initialized": False,
+        "pool_stats_available": False,
+        "reason": "connection_pool_not_used_by_this_backend",
+    }

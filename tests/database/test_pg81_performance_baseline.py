@@ -102,3 +102,26 @@ def test_baseline_refuses_production_database_before_connecting(monkeypatch):
     monkeypatch.setattr(pg8, "PostgreSQLBackend", NeverBackend)
     with pytest.raises(RuntimeError, match="dedicated.*staging"):
         pg8.build_baseline()
+
+
+def test_configured_pool_snapshot_uses_resolved_settings():
+    from types import SimpleNamespace
+
+    settings = SimpleNamespace(
+        postgres_pool_min_size=3,
+        postgres_pool_max_size=12,
+        postgres_pool_timeout=7.5,
+        postgres_pool_max_waiting=19,
+        postgres_connect_timeout=17,
+        postgres_pool_reconnect_timeout=42.5,
+        postgres_pool_close_timeout=8.5,
+    )
+    assert pg8._configured_pool_snapshot(settings) == {
+        "minimum_size": 3,
+        "maximum_size": 12,
+        "checkout_timeout_seconds": 7.5,
+        "max_waiting_requests": 19,
+        "connection_timeout_seconds": 17,
+        "reconnect_timeout_seconds": 42.5,
+        "close_timeout_seconds": 8.5,
+    }

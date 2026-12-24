@@ -1,0 +1,29 @@
+services:
+  xaciona:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: xaciona:local
+    init: true
+    stdin_open: true
+    tty: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "${XACIONA_BIND_ADDRESS:-127.0.0.1}:${XACIONA_PORT:-8000}:8000"
+    environment:
+      XACIONA_DB_BACKEND: sqlite
+      XACIONACHAT_DATA: /app/data
+      XACIONA_ALLOWED_HOSTS: "${XACIONA_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}"
+    volumes:
+      - xaciona-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  xaciona-data: {}

@@ -5,7 +5,7 @@
 XACIONA is a Python/FastAPI application intended to be operated by the server owner. It combines a browser-based collaboration interface with a backend that manages identity, sessions, conversations, messages, uploads, polls, server administration, and security records.
 
 > [!IMPORTANT]
-> **Database migration status (24 December 2026):** PostgreSQL infrastructure and the PG-4, PG-5, PG-6, and PG-7 migrations have passed their reported staging acceptance. PG-6 was accepted with an explicit exclusion for five unavailable historical file payloads; their metadata and message relationships were preserved. PG-7 security and audit acceptance includes the signed startup-release check, schema migrations 0003 and 0004, real application runtime, concurrency validation, and backup/restore and cleanup checks. PG-8 is in progress, and the PG-8.1 read-only PostgreSQL performance baseline has passed. **SQLite remains the production application database. PostgreSQL is the isolated migration/validation target, and production cutover is not authorized.** PG-8.2 connection-pool configuration is the next planned phase.
+> **Database migration status (25 December 2026):** PostgreSQL infrastructure (PG-3) and the PG-4, PG-5, and PG-6 data migrations have passed their reported staging acceptance. PG-6 was accepted with an explicit exclusion for five unavailable historical file payloads; their metadata and message relationships were preserved. PG-7 security and audit migration has also passed staging acceptance, including key continuity, the signed startup-release check, schema migrations 0003 and 0004, real application runtime, concurrency, and backup/restore and cleanup validation. **PG-8 PostgreSQL connection-pooling and database optimization has passed final staging acceptance (PG-8.1 through PG-8.7), with 455 database/SQLite/PG-7 regression tests passing.** PG-8 validation included read-only query profiling and database-layer synthetic load tests; a controlled PostgreSQL restart/recovery drill and HTTP/WebSocket end-to-end load test were not performed, and no index changes or migrations were applied as part of PG-8. **SQLite remains the production application database. PostgreSQL is the isolated migration/validation target, and production cutover is not authorized.** PG-9 cross-system acceptance and operational-readiness work has not started; PG-10 production cutover remains a separate, unauthorized gate.
 
 ---
 
@@ -25,13 +25,14 @@ Use this index to jump directly to a topic.
 5. [System architecture](#5-system-architecture)
 6. [Database architecture and data ownership](#6-database-architecture-and-data-ownership)
 7. [PostgreSQL modernization roadmap](#7-postgresql-modernization-roadmap)
-8. [Current migration status and PG-6 scope exclusion](#8-current-migration-status-and-pg-6-scope-exclusion)
+8. [Current migration state and accepted scope exclusions](#8-current-migration-state-and-accepted-scope-exclusions)
 9. [Security model](#9-security-model)
 10. [Runtime data, files, and secrets](#10-runtime-data-files-and-secrets)
 11. [Install and run XACIONA](#11-install-and-run-xaciona)
     - [Windows quick start](#111-windows-quick-start)
     - [Windows launcher options](#112-windows-launcher-options)
     - [Manual and other-platform startup](#113-manual-and-other-platform-startup)
+    - [Docker Compose deployment](#114-docker-compose-deployment)
 12. [Configuration reference](#12-configuration-reference)
 13. [Roles and common workflows](#13-roles-and-common-workflows)
 14. [Development setup and tests](#14-development-setup-and-tests)
@@ -260,9 +261,9 @@ The PG labels are project migration milestones, not application security-layer n
 | PG-4 | Users, authentication records, join requests, user settings, sessions, and account state | **Complete and accepted.** |
 | PG-5 | Groups, memberships, conversations, messages, reactions, and message-level user state | **Complete and accepted.** |
 | PG-6 | File metadata, uploads, approvals, polls, options, and votes | **Complete with an explicit legacy-blob scope exclusion.** |
-| PG-7 | Security state, rate limits, recovery state, cryptographic continuity, and audit history | **Complete; staging acceptance passed.** |
-| PG-8 | PostgreSQL performance, connection-pool configuration, lifecycle, health/recovery, observability, query/index review, and load validation | **In progress; PG-8.1 read-only baseline passed.** |
-| PG-9 | Final cross-system acceptance, operational readiness, and migration closure | **Not started; planned after PG-8.** |
+| PG-7 | Security state, rate limits, recovery state, cryptographic continuity, and audit history | **Complete and accepted in staging.** |
+| PG-8 | PostgreSQL connection-pool configuration, connection lifecycle, health/recovery, observability, query/index profiling, and load testing | **Complete and accepted in staging (PG-8.1 through PG-8.7 and consolidated final acceptance).** |
+| PG-9 | Final cross-system acceptance, operational readiness, and migration closure | **Not started; separate planning and acceptance required.** |
 | PG-10 | Controlled production cutover | **Not authorized.** |
 
 ### PG-3 — PostgreSQL infrastructure
@@ -283,23 +284,43 @@ Migrated file metadata, upload/approval table state, polls, poll options, and vo
 
 **Explicit PG-6 exclusion:** five historical file payloads were absent from the source filesystem. Their metadata and existing PG-5 message references were preserved, but their physical contents were not transferred. PG-6.3 was recorded as `waived_by_operator`; the successful status is `passed_with_scope_exclusions`, not a claim that those historical blobs were migrated. A request for one of those unavailable legacy payloads returns HTTP 404. New upload/download behavior passed the staging runtime tests.
 
-### PG-7 — Security and audit
+### PG-7 — Security and audit (complete and accepted)
 
-Completed the security and audit migration through controlled key continuity, rate-limit state reconciliation, TOTP recovery state, central audit history/checkpoints/chain state, least-privilege PostgreSQL permissions, runtime security validation, concurrency checks, and backup/restore verification. The reported PG-7.5 through PG-7.8 acceptance passed, including the signed startup-release check, schema migrations 0003 and 0004 with VerifyOnly validation, real application runtime, concurrency, backup/restore, and cleanup. Existing cryptographic continuity and imported audit history were preserved; no replacement audit chain was generated over the imported history.
+PG-7 security and audit migration passed its reported staging acceptance. The accepted work included key continuity and provisioning, rate-limit reconciliation, TOTP recovery-state migration, original security audit history/checkpoints/chain-state import and verification, least-privilege runtime grants, schema migrations 0003 and 0004, a signed startup-release check, real application runtime, concurrency, and backup/restore and cleanup validation. The imported audit history and cryptographic continuity were verified without regenerating the historical chain. The PG-7 acceptance result is a staging result and does not authorize production cutover.
 
-## 8. Current migration status and PG-6 scope exclusion
+### PG-8 — Connection pooling and database optimization (complete and accepted)
 
-The current migration status is based on the reported phase acceptance results:
+PG-8.1 through PG-8.7 and the consolidated PG-8 Final acceptance passed against the isolated local PostgreSQL staging target. The work optimized the existing Psycopg 3/`psycopg_pool` architecture rather than replacing it:
 
-- **PG-3 through PG-6:** staging acceptance passed. PG-6 retains the explicit historical file-payload exclusion described below.
-- **PG-7:** security and audit migration staging acceptance passed. The acceptance run covered the signed startup-release check, schema migrations 0003 and 0004, real application runtime, concurrency, backup/restore, and cleanup.
-- **PG-8.1:** the read-only PostgreSQL performance baseline passed on 24 December 2026. Its report was recorded under `%LOCALAPPDATA%\XACIONA\PG8-Reports`.
-- **PG-8.2:** configurable and validated PostgreSQL connection-pool settings are the next planned phase. The remaining PG-8 work has not yet been accepted.
-- **PG-9 and PG-10:** remain future gates; production cutover is not authorized.
+- **PG-8.1 — Performance baseline:** recorded a read-only staging performance and pool baseline.
+- **PG-8.2 — Pool configuration:** added validated, configurable pool waiting, connection, reconnect, and shutdown settings while preserving the existing baseline defaults.
+- **PG-8.3 — Connection lifecycle:** strengthened checkout/release and transaction cleanup behavior, including commit/rollback failure handling and graceful shutdown coverage.
+- **PG-8.4 — Health and recovery:** added connection health/recycling controls and recovery diagnostics. The separately controlled PostgreSQL service restart/recovery drill remains unperformed.
+- **PG-8.5 — Observability:** added sanitized, process-local pool, query, transaction, health, and recovery diagnostics without exposing credentials, SQL parameters, tokens, or row data.
+- **PG-8.6 — Query and index profiling:** captured read-only query plans, timing, relation/index statistics, and representative query profiles. No index changes or schema migrations were applied automatically.
+- **PG-8.7 — Load testing:** exercised read-only database-layer workloads at concurrency levels 1, 4, 8, and 16, including bounded pool-saturation behavior. This was not HTTP/WebSocket end-to-end load testing.
 
-**Explicit PG-6 exclusion:** five historical file payloads were absent from the source filesystem. Their metadata and existing PG-5 message references were preserved, but their physical contents were not transferred. PG-6.3 was recorded as `waived_by_operator`; the successful status is `passed_with_scope_exclusions`, not a claim that those historical blobs were migrated. A request for one of those unavailable legacy payloads returns HTTP 404. New upload/download behavior passed the staging runtime tests.
+The consolidated PG-8 Final report verified the PG-8.1 through PG-8.7 evidence and reported **455 passing database, SQLite, migration, and PG-7 startup-guard regression tests**. PG-8 acceptance is scoped to staging validation; it does not establish production readiness or authorize cutover.
 
-**Staging acceptance is not production cutover approval.** Keep the original per-run reports locally for future audits and do not commit reports containing environment details. PG-6 reports are normally under `%LOCALAPPDATA%\XACIONA\PG6-Reports`, and PG-8 reports are under `%LOCALAPPDATA%\XACIONA\PG8-Reports`.
+## 8. Current migration state and accepted scope exclusions
+
+The latest user-confirmed PG-6 acceptance output reports:
+
+- PG-6.1 preflight passed.
+- PG-6.2 file metadata passed; five file metadata records matched their source snapshot.
+- PG-6.3 historical blob transfer was explicitly waived by the operator.
+- PG-6.4 uploads and approvals passed; the source inventory contained zero upload rows and zero approval-request rows.
+- PG-6.5 polls, options, and votes passed; the source inventory contained one poll, three options, and one vote.
+- PG-6.6 relationships, sequences, and runtime privileges passed.
+- PG-6.7 runtime acceptance passed.
+
+The runtime report included successful checks for application-role identity, PostgreSQL PG-6 table queries, chunked upload, upload completion, file-download integrity, 404 for missing historical payloads, denial of unauthenticated and non-member downloads, and fixture cleanup. It also confirmed that temporary rate-limit rows, sessions, uploads, test blobs, and test records were removed.
+
+**The acceptance summary is a staging migration result, not production cutover approval.** Keep the original per-run reports locally for future audits and do not commit reports containing environment details. The user's report directory is normally under `%LOCALAPPDATA%\XACIONA\PG6-Reports`.
+
+**PG-7 and PG-8 status:** PG-7 security and audit migration is staging-accepted as summarized in Section 7. PG-8 Final acceptance passed on 25 December 2026. The consolidated report is recorded locally at `%LOCALAPPDATA%\XACIONA\PG8-Reports\PG8-final-acceptance-20261225-011310-eff0613c5e.json`; it verified the PG-8.1 through PG-8.7 reports and 455 passing regression tests in offline report-verification mode. Keep detailed phase reports and the consolidated report locally for audit/reference, but do not commit machine-specific reports.
+
+**PG-8 acceptance boundaries:** the controlled PostgreSQL restart/recovery drill was not performed; no indexes or migrations were applied automatically; and the PG-8.7 workload was a synthetic read-only database-layer test, not HTTP/WebSocket end-to-end load testing. These items remain explicit operational follow-ups, not implied accomplishments.
 
 ## 9. Security model
 
@@ -436,7 +457,15 @@ python -m pip install -r requirements.txt
 python run.py
 ```
 
-For local HTTPS, `run.py` supports the HTTPS startup flow used by the Windows launcher. See `python run.py --help` for available runtime options. Do not expose plain HTTP over an untrusted network; the launcher warns that passwords are not encrypted on a non-HTTPS network connection.
+For local HTTPS, `run.py` supports the HTTPS startup flow used by the Windows launcher. See `python run.py --help` for available runtime options. Do not expose plain HTTP over an untrusted network; the launcher warns that passwords are not encrypted on a non-HTTPS network connection. For a cross-platform container path, see the next section.
+
+### 11.4 Docker Compose deployment
+
+The repository also includes a Dockerfile and `compose.yaml` for Linux-based and cross-platform self-hosting. This path is deliberately SQLite-only: it persists the current production database and related runtime files in the named `xaciona-data` volume. It does not start PostgreSQL or change the PG-10 cutover gate.
+
+The Compose port is bound to `127.0.0.1` by default. For the first start, run `docker compose up` in an attached terminal and complete the interactive administrator setup. After stopping that first run, subsequent starts may use `docker compose up -d`. The persistent volume survives `docker compose down`; do not use `docker compose down --volumes` unless deleting the application data is intended.
+
+See [`docs/DOCKER-DEPLOYMENT.md`](docs/DOCKER-DEPLOYMENT.md) for requirements, first-run setup, host allowlisting, TLS reverse-proxy guidance, and backup notes.
 
 ## 12. Configuration reference
 
@@ -456,6 +485,12 @@ Configuration is read from environment variables. XACIONA-prefixed database vari
 | `XACIONA_DB_POOL_MIN` / `DATABASE_POOL_MIN` | `2` | PostgreSQL connection pool minimum. |
 | `XACIONA_DB_POOL_MAX` / `DATABASE_POOL_MAX` | `10` | PostgreSQL connection pool maximum. |
 | `XACIONA_DB_POOL_TIMEOUT` / `DATABASE_POOL_TIMEOUT` | `10` seconds | PostgreSQL pool acquisition timeout. |
+| `XACIONA_DB_POOL_MAX_WAITING` / `DATABASE_POOL_MAX_WAITING` | `2 × pool maximum` | Maximum number of requests allowed to wait for a pool connection. |
+| `XACIONA_DB_CONNECT_TIMEOUT` / `DATABASE_CONNECT_TIMEOUT` | `10` seconds | PostgreSQL connection-establishment timeout. |
+| `XACIONA_DB_POOL_RECONNECT_TIMEOUT` / `DATABASE_POOL_RECONNECT_TIMEOUT` | `30` seconds | Pool reconnection window. |
+| `XACIONA_DB_POOL_CLOSE_TIMEOUT` / `DATABASE_POOL_CLOSE_TIMEOUT` | `5` seconds | Graceful pool shutdown timeout. |
+| `XACIONA_DB_POOL_MAX_LIFETIME` / `DATABASE_POOL_MAX_LIFETIME` | `3600` seconds | Maximum physical connection lifetime before recycling. |
+| `XACIONA_DB_POOL_MAX_IDLE` / `DATABASE_POOL_MAX_IDLE` | `600` seconds | Maximum idle connection time before recycling. |
 | `XACIONA_DB_SSL_MODE` / `DATABASE_SSL_MODE` | Driver default | PostgreSQL SSL mode: `disable`, `allow`, `prefer`, `require`, `verify-ca`, or `verify-full`. |
 
 The password is held in the resolved settings object with its representation excluded; this is not a substitute for using a protected credential source. Do not put production passwords in committed files or support logs.
@@ -535,6 +570,12 @@ On Linux/macOS, activate the virtual environment and install the same requiremen
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
+The GitHub Actions workflow at [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the full pytest suite on Ubuntu and Windows with Python 3.13 and 3.14, and validates that the Docker image builds. It is a continuous-integration check only; it does not publish an image or deploy to production.
+
+### 14.3 CI and container validation
+
+Every push and pull request runs the cross-platform test matrix and a Docker image build. Production deployment and image publication are intentionally not automated while PG-9 operational-readiness work and the PG-10 cutover authorization remain outstanding.
+
 Run a focused test module while developing:
 
 ```powershell
@@ -560,6 +601,8 @@ Use the test modules relevant to the code being changed. A targeted test pass is
 
 ```text
 Xaciona/
+├── .github/
+│   └── workflows/ci.yml         # Cross-platform tests and container-build validation
 ├── app/
 │   ├── main.py                 # FastAPI application composition and route registration
 │   ├── lifecycle.py            # Startup, maintenance, and shutdown lifecycle
@@ -583,6 +626,7 @@ Xaciona/
 │   ├── bootstrap/              # Platform startup/bootstrap scripts
 │   └── database/               # Database migration and validation entry points
 ├── tools/                      # Local operator/security utilities
+│   └── diagnostics/             # Read-only PG-6 storage diagnostic and usage notes
 ├── tests/                      # Application, security, database, and integration tests
 ├── docs/
 │   ├── architecture/            # Architecture and backend documentation
@@ -590,6 +634,8 @@ Xaciona/
 │   ├── account-management/      # Account lifecycle documentation
 │   └── ...                      # Migration reports, runbooks, and implementation notes
 ├── data/                        # Local runtime data (ignored by Git except .gitkeep)
+├── Dockerfile                   # Unprivileged SQLite-first container image
+├── compose.yaml                 # Loopback-bound Docker Compose deployment
 ├── run.py                       # Application command-line launcher
 ├── start.bat                    # Windows one-click bootstrap/start
 ├── start.sh                     # Unix-like launcher
@@ -670,7 +716,9 @@ Redis is optional. Confirm that `XACIONA_REDIS_ENABLED` was intentionally set, t
 - **Local audit key trust boundary:** the HMAC audit chain is tamper-evident, but an attacker controlling both the host and the audit key may be able to defeat local verification. Consider protected/off-host backup and independent monitoring for stronger assurance.
 - **Historical PG-6 attachment exclusion:** five legacy file payloads were missing and explicitly excluded from migration. Metadata was preserved; content was not. The migration report records this scope exclusion.
 - **Redis is optional and non-authoritative:** Redis outages must not remove durable database protections or records.
-- **Production migration is not complete:** PG-7 staging acceptance and the PG-8.1 baseline do not authorize a production database switch. PG-8 work, PG-9 cross-system and operational acceptance, and the separate PG-10 authorization gate remain outstanding.
+- **Production migration is not complete:** PG-3 through PG-8 staging acceptance does not authorize a production database switch. PG-9 cross-system acceptance and operational readiness remain outstanding, and PG-10 production cutover requires a separate explicit authorization. The target PostgreSQL architecture has not been proven under live production traffic; no production PostgreSQL load test or cutover has occurred.
+- **PG-8 acceptance boundaries:** the controlled PostgreSQL restart/recovery drill was not performed; PG-8 did not automatically apply index changes or migrations; and PG-8.7 covered synthetic read-only database-layer load, not HTTP/WebSocket end-to-end traffic.
+- **Container deployment boundary:** the provided Compose deployment uses SQLite and is an additional packaging path, not a PostgreSQL production deployment. The CI workflow verifies tests and image build only; it does not publish images or deploy to production.
 - **No malware-scanning guarantee:** restricted-file approval is a policy workflow, not proof that an uploaded file is safe.
 
 ## 19. Contributing

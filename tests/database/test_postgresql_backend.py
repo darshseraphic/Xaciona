@@ -149,7 +149,22 @@ def _fake_pool_module(driver):
             self.closed = False
             self.checkouts = 0
             self.returns = 0
+            self.active_leases = 0
             self.open_args = None
+            self.close_args = []
+            self.check_calls = 0
+            self.stats = {
+                "pool_min": kwargs.get("min_size", 2),
+                "pool_max": kwargs.get("max_size", 10),
+                "pool_size": kwargs.get("min_size", 2),
+                "pool_available": kwargs.get("min_size", 2),
+                "requests_waiting": 0,
+                "requests_errors": 0,
+                "connections_errors": 0,
+                "pool_name": "must-not-be-exposed",
+                "password": "must-not-be-exposed",
+            }
+            self.reconnect_failed = kwargs.get("reconnect_failed")
             driver.pool_instances.append(self)
 
         @staticmethod
@@ -164,34 +179,46 @@ def _fake_pool_module(driver):
             if not self.opened or self.closed:
                 raise FakeOperationalError("pool unavailable")
             self.checkouts += 1
+            self.active_leases += 1
             return self.raw_connection
 
         def putconn(self, connection):
             assert connection is self.raw_connection
             self.returns += 1
+            self.active_leases -= 1
+            if self.closed:
+                connection.close()
+
+        def check(self):
+            self.check_calls += 1
+
+        def get_stats(self):
+            return dict(self.stats)
 
         def close(self, *, timeout=5.0):
+            self.close_args.append(timeout)
             self.closed = True
-            self.raw_connection.close()
+            if self.active_leases == 0:
+                self.raw_connection.close()
 
     return SimpleNamespace(ConnectionPool=FakeConnectionPool)
 
 
 @pytest.fixture
 def fake_driver(monkeypatch):
-    import app.database.backends.postgresql as pg_module
+    import app.database.backends.postgresql_connection as pg_connection_module
 
     driver = FakeDriver()
     monkeypatch.setitem(sys.modules, "psycopg", driver)
     monkeypatch.setitem(sys.modules, "psycopg_pool", _fake_pool_module(driver))
-    monkeypatch.setattr(pg_module, "_DRIVER", None)
-    monkeypatch.setattr(pg_module, "_DRIVER_ERRORS_REGISTERED", False)
+    monkeypatch.setattr(pg_connection_module, "_DRIVER", None)
+    monkeypatch.setattr(pg_connection_module, "_DRIVER_ERRORS_REGISTERED", False)
     yield driver
     for pool in driver.pool_instances:
         if not pool.closed:
             pool.close()
-    monkeypatch.setattr(pg_module, "_DRIVER", None)
-    monkeypatch.setattr(pg_module, "_DRIVER_ERRORS_REGISTERED", False)
+    monkeypatch.setattr(pg_connection_module, "_DRIVER", None)
+    monkeypatch.setattr(pg_connection_module, "_DRIVER_ERRORS_REGISTERED", False)
 
 
 def _settings(tmp_path, **overrides):
@@ -253,6 +280,10 @@ def test_driver_connection_uses_keyword_parameters_and_fixed_application_search_
     assert pool.options["max_size"] == 10
     assert pool.options["timeout"] == 10.0
     assert pool.options["max_waiting"] == 20
+    assert pool.options["reconnect_timeout"] == 30.0
+    assert pool.options["max_lifetime"] == 3600.0
+    assert pool.options["max_idle"] == 600.0
+    assert callable(pool.reconnect_failed)
     assert pool.open_args == (True, 10.0)
 
 
@@ -261,6 +292,55 @@ def test_empty_ssl_mode_is_omitted_so_libpq_uses_its_default(tmp_path, fake_driv
     connection = backend.connect()
     assert "sslmode" not in fake_driver.connect_kwargs
     connection.close()
+
+
+
+def test_backend_uses_configured_pool_lifecycle_values(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(
+        _settings(
+            tmp_path,
+            XACIONA_DB_CONNECT_TIMEOUT="17",
+            XACIONA_DB_POOL_MAX="7",
+            XACIONA_DB_POOL_MAX_WAITING="9",
+            XACIONA_DB_POOL_TIMEOUT="4.5",
+            XACIONA_DB_POOL_RECONNECT_TIMEOUT="42.5",
+            XACIONA_DB_POOL_CLOSE_TIMEOUT="8.5",
+            XACIONA_DB_POOL_MAX_LIFETIME="7200",
+            XACIONA_DB_POOL_MAX_IDLE="300",
+        )
+    )
+    assert backend._connection_options()["connect_timeout"] == 17
+    connection = backend.connect()
+    connection.close()
+    pool = fake_driver.pool_instances[-1]
+    assert pool.options["max_size"] == 7
+    assert pool.options["max_waiting"] == 9
+    assert pool.options["timeout"] == 4.5
+    assert pool.options["reconnect_timeout"] == 42.5
+    assert pool.options["max_lifetime"] == 7200.0
+    assert pool.options["max_idle"] == 300.0
+    backend.close()
+    assert pool.close_args == [8.5]
+
+def test_pool_startup_failure_uses_configured_close_timeout(tmp_path, fake_driver, monkeypatch):
+    import sys
+
+    pool_class = sys.modules["psycopg_pool"].ConnectionPool
+
+    def fail_open(self, *, wait=False, timeout=30.0):
+        self.open_args = (wait, timeout)
+        raise FakeOperationalError("pool did not become ready")
+
+    monkeypatch.setattr(pool_class, "open", fail_open)
+    backend = PostgreSQLBackend(
+        _settings(
+            tmp_path,
+            XACIONA_DB_POOL_CLOSE_TIMEOUT="11.5",
+        )
+    )
+    with pytest.raises(DatabaseConnectionError, match="could not initialize"):
+        backend._get_pool()
+    assert fake_driver.pool_instances[-1].close_args == [11.5]
 
 
 def test_pool_checkout_failure_is_normalized_and_does_not_expose_password(tmp_path, fake_driver):
@@ -288,13 +368,13 @@ def test_postgresql_connection_release_callback_runs_once():
 
 
 def test_connection_failure_is_normalized_without_exposing_password(tmp_path, monkeypatch):
-    import app.database.backends.postgresql as pg_module
+    import app.database.backends.postgresql_connection as pg_connection_module
 
     driver = FakeDriver(connect_error=FakeOperationalError("connection refused"))
     monkeypatch.setitem(sys.modules, "psycopg", driver)
     monkeypatch.setitem(sys.modules, "psycopg_pool", _fake_pool_module(driver))
-    monkeypatch.setattr(pg_module, "_DRIVER", None)
-    monkeypatch.setattr(pg_module, "_DRIVER_ERRORS_REGISTERED", False)
+    monkeypatch.setattr(pg_connection_module, "_DRIVER", None)
+    monkeypatch.setattr(pg_connection_module, "_DRIVER_ERRORS_REGISTERED", False)
     backend = PostgreSQLBackend(_settings(tmp_path))
 
     with pytest.raises(DatabaseConnectionError) as captured:
@@ -536,6 +616,7 @@ def test_health_check_rolls_back_when_probe_query_fails(tmp_path, fake_driver):
     assert backend.health_check() is False
     assert fake_driver.raw_connection.rolled_back == 1
     assert fake_driver.pool_instances[-1].returns == 1
+    assert fake_driver.raw_connection.closed is True
 
 
 def test_health_check_fails_if_read_transaction_cannot_be_rolled_back(tmp_path, fake_driver):
@@ -547,16 +628,17 @@ def test_health_check_fails_if_read_transaction_cannot_be_rolled_back(tmp_path, 
 
     assert backend.health_check() is False
     assert fake_driver.pool_instances[-1].returns == 1
+    assert fake_driver.raw_connection.closed is True
 
 
 def test_health_check_returns_false_for_connection_failure(tmp_path, monkeypatch):
-    import app.database.backends.postgresql as pg_module
+    import app.database.backends.postgresql_connection as pg_connection_module
 
     driver = FakeDriver(connect_error=FakeOperationalError("connection refused"))
     monkeypatch.setitem(sys.modules, "psycopg", driver)
     monkeypatch.setitem(sys.modules, "psycopg_pool", _fake_pool_module(driver))
-    monkeypatch.setattr(pg_module, "_DRIVER", None)
-    monkeypatch.setattr(pg_module, "_DRIVER_ERRORS_REGISTERED", False)
+    monkeypatch.setattr(pg_connection_module, "_DRIVER", None)
+    monkeypatch.setattr(pg_connection_module, "_DRIVER_ERRORS_REGISTERED", False)
     backend = PostgreSQLBackend(_settings(tmp_path))
     assert backend.health_check() is False
 
@@ -662,3 +744,230 @@ def test_insert_returning_id_fetchall_includes_prefetched_row():
     cursor = PostgreSQLCursor(raw_cursor, lastrowid_from_returning=True)
     assert cursor.lastrowid == 41
     assert [row["id"] for row in cursor.fetchall()] == [41, 42]
+
+
+# PG-8.3 connection-lease and transaction-cleanup acceptance tests.
+
+def test_connection_lease_rejects_operations_after_release():
+    raw = FakeRawConnection()
+    connection = PostgreSQLConnection(raw)
+    connection.close()
+
+    operations = (
+        lambda: connection.execute("SELECT 1"),
+        lambda: connection.executemany("SELECT ?", ((1,),)),
+        lambda: connection.execute_script("SELECT 1"),
+        connection.commit,
+        connection.rollback,
+    )
+    for operation in operations:
+        with pytest.raises(RuntimeError, match="lease has already been released"):
+            operation()
+
+
+def test_cursor_rejects_fetches_after_its_connection_lease_is_released():
+    raw_cursor = FakeCursor()
+    raw_connection = FakeRawConnection([raw_cursor])
+    connection = PostgreSQLConnection(raw_connection)
+    cursor = connection.execute("SELECT 1")
+    connection.close()
+
+    with pytest.raises(RuntimeError, match="lease has already been released"):
+        cursor.fetchone()
+    with pytest.raises(RuntimeError, match="lease has already been released"):
+        _ = cursor.rowcount
+
+
+def test_discarded_connection_is_closed_and_lease_is_returned_once(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+    connection = backend.connect()
+    pool = fake_driver.pool_instances[-1]
+
+    connection.discard()
+    connection.close()
+    connection.close()
+
+    assert fake_driver.raw_connection.closed is True
+    assert pool.returns == 1
+    assert pool.active_leases == 0
+
+
+def test_transaction_discards_connection_when_rollback_fails(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+
+    def fail_rollback():
+        raise FakeOperationalError("rollback unavailable")
+
+    fake_driver.raw_connection.rollback = fail_rollback
+    with pytest.raises(RuntimeError, match="primary application failure") as captured:
+        with backend.transaction():
+            raise RuntimeError("primary application failure")
+
+    pool = fake_driver.pool_instances[-1]
+    assert fake_driver.raw_connection.closed is True
+    assert pool.returns == 1
+    assert pool.active_leases == 0
+    assert any("Transaction rollback also failed" in note for note in getattr(captured.value, "__notes__", ()))
+
+
+def test_transaction_commit_failure_rolls_back_and_returns_clean_connection(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+
+    def fail_commit():
+        raise FakeOperationalError("commit failed")
+
+    fake_driver.raw_connection.commit = fail_commit
+    with pytest.raises(FakeOperationalError, match="commit failed"):
+        with backend.transaction():
+            pass
+
+    pool = fake_driver.pool_instances[-1]
+    assert fake_driver.raw_connection.rolled_back == 1
+    assert fake_driver.raw_connection.closed is False
+    assert pool.returns == 1
+    assert pool.active_leases == 0
+
+
+def test_transaction_discards_connection_when_commit_and_rollback_fail(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+
+    def fail_commit():
+        raise FakeOperationalError("commit failed")
+
+    def fail_rollback():
+        raise FakeOperationalError("rollback failed")
+
+    fake_driver.raw_connection.commit = fail_commit
+    fake_driver.raw_connection.rollback = fail_rollback
+    with pytest.raises(FakeOperationalError, match="commit failed") as captured:
+        with backend.transaction():
+            pass
+
+    pool = fake_driver.pool_instances[-1]
+    assert fake_driver.raw_connection.closed is True
+    assert pool.returns == 1
+    assert pool.active_leases == 0
+    assert any("Rollback after commit failure also failed" in note for note in getattr(captured.value, "__notes__", ()))
+
+
+def test_primary_application_exception_is_preserved_when_pool_release_fails(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+    pool = backend._get_pool()
+
+    def fail_putconn(connection):
+        raise FakeOperationalError("pool release failed")
+
+    pool.putconn = fail_putconn
+    with pytest.raises(RuntimeError, match="primary application failure") as captured:
+        with backend.transaction():
+            raise RuntimeError("primary application failure")
+
+    assert fake_driver.raw_connection.closed is True
+    assert any("Connection release also failed" in note for note in getattr(captured.value, "__notes__", ()))
+
+
+def test_successful_transaction_surfaces_pool_release_failure(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+    pool = backend._get_pool()
+
+    def fail_putconn(connection):
+        raise FakeOperationalError("pool release failed")
+
+    pool.putconn = fail_putconn
+    with pytest.raises(DatabaseConnectionError, match="transaction completed") as captured:
+        with backend.transaction():
+            pass
+
+    assert isinstance(captured.value.original, FakeOperationalError)
+    assert fake_driver.raw_connection.committed == 1
+    assert fake_driver.raw_connection.closed is True
+
+
+def test_pool_shutdown_with_outstanding_lease_closes_it_when_returned(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+    connection = backend.connect()
+    pool = fake_driver.pool_instances[-1]
+
+    backend.close()
+    assert pool.closed is True
+    assert fake_driver.raw_connection.closed is False
+
+    connection.close()
+    assert pool.returns == 1
+    assert pool.active_leases == 0
+    assert fake_driver.raw_connection.closed is True
+
+
+def test_pool_check_validates_idle_connections_and_runs_health_probe(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+    assert backend.check_pool_connections() is True
+    pool = fake_driver.pool_instances[-1]
+    assert pool.check_calls == 1
+    assert pool.checkouts >= 1
+
+
+def test_reconnect_failure_callback_is_counted_without_exposing_exception_data(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+    backend.connect().close()
+    pool = fake_driver.pool_instances[-1]
+    assert callable(pool.reconnect_failed)
+    pool.reconnect_failed(pool)
+    diagnostics = backend.pool_diagnostics()
+    assert diagnostics["recovery"]["reconnect_failure_events"] == 1
+    assert diagnostics["recovery"]["last_reconnect_failure_utc"]
+    assert "password" not in str(diagnostics).lower()
+
+
+def test_pool_diagnostics_are_sanitized_and_include_aggregate_application_metrics(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+    with backend.transaction() as connection:
+        connection.execute("SELECT 1").fetchone()
+    diagnostics = backend.pool_diagnostics()
+
+    assert diagnostics["backend"] == "postgresql"
+    assert diagnostics["pool_initialized"] is True
+    assert diagnostics["pool_open"] is True
+    assert diagnostics["pool_stats_available"] is True
+    assert diagnostics["pool_stats"] == {
+        "pool_min": 2,
+        "pool_max": 10,
+        "pool_size": 2,
+        "pool_available": 2,
+        "requests_waiting": 0,
+        "requests_errors": 0,
+        "connections_errors": 0,
+    }
+    assert "pool_name" not in str(diagnostics)
+    assert "password" not in str(diagnostics).lower()
+    assert diagnostics["application_metrics"]["checkouts"]["count"] == 1
+    assert diagnostics["application_metrics"]["queries"]["count"] == 1
+    assert diagnostics["application_metrics"]["transactions"]["committed"] == 1
+
+
+def test_pool_diagnostics_do_not_initialize_a_pool(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+    diagnostics = backend.pool_diagnostics()
+    assert diagnostics["pool_initialized"] is False
+    assert diagnostics["pool_stats_available"] is False
+    assert fake_driver.pool_instances == []
+
+
+def test_pool_diagnostics_gracefully_handles_stats_failure(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+    pool = backend._get_pool()
+    def fail_stats():
+        raise RuntimeError("stats failed with private connection detail")
+    pool.get_stats = fail_stats
+
+    diagnostics = backend.pool_diagnostics()
+    assert diagnostics["pool_stats_available"] is False
+    assert diagnostics["pool_stats_error_type"] == "RuntimeError"
+    assert "private connection detail" not in str(diagnostics)
+
+
+def test_diagnostic_metric_observer_never_changes_query_result(tmp_path, fake_driver):
+    backend = PostgreSQLBackend(_settings(tmp_path))
+    lease = backend.connect()
+    lease._query_observer = lambda duration, succeeded: (_ for _ in ()).throw(RuntimeError("metrics failure"))
+    assert lease.execute("SELECT 1").fetchone()[0] == 1
+    lease.close()

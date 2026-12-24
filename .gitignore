@@ -46,6 +46,8 @@ secrets/
 # Backups, patch leftovers and temporary files
 *.bak
 *.backup
+*.backup-*
+*.before-*
 *.previous
 *.orig
 *.rej
@@ -67,5 +69,5 @@ build/
 Thumbs.db
 desktop.ini
 
-# Legacy project backups
+# Local historical project snapshots
 /archive/legacy_backups/
