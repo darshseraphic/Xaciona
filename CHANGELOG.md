@@ -1,14 +1,14 @@
-## 2026-12-28 — Public GitHub Actions CI scope and visitor reports
-
-- Keep GitHub Actions limited to checks that run safely on hosted runners: cross-platform SQLite-backed pytest, Python compilation, browser JavaScript syntax validation, Docker Compose configuration validation, and a SQLite-first container image build.
-- Add Python 3.13/3.14 and Ubuntu/Windows test matrix jobs, plus downloadable JUnit and coverage XML artifacts for visitors and contributors.
-- Add CI contract regression tests to prevent operator-only PostgreSQL acceptance, staging credentials, image publication, or deployment from being wired into public CI.
-- Document the difference between GitHub CI and operator-controlled PostgreSQL staging, backup/restore, physical-device, load/soak, and production cutover acceptance.
-- Replace stale SPECRI/Node.js testing and release instructions with XACIONA Python/FastAPI guidance.
-- Add the live GitHub Actions status badge to the project README.
-- No database migrations, staging/production writes, image publishing, server deployment, or production cutover are performed by these changes.
-
 # Changelog
+
+## 2026-12-28 — PG-9.3 backup, restore and recovery acceptance
+
+- Accept the PG-9.3 custom-format PostgreSQL backup and disposable restore against local staging `xaciona_pg42_test`.
+- Verify all 34 restored tables and exact source/restore migration-ledger identity at staging version `0006`; migrations `0007` and `0008` remain pending on staging and are not implicitly applied by recovery acceptance.
+- Verify audit-chain integrity, cryptographic key markers, two TOTP decryptions, and the matching durable-data manifest.
+- Add SHA-256 identity reconciliation for the five PG-6.3 operator-waived unavailable legacy file payloads; the excluded bytes remain unavailable and are not represented as recovered.
+- Accept the operator-controlled PostgreSQL restart drill after the existing application pool reconnects, a read-only query succeeds, and table-count snapshots remain unchanged.
+- Record final PG-9.3 recovery report `PG93-recovery-20261228-112903-965-f1949fd1bc2d.json` and restart report `PG93-restart-drill-20261228-110915-809-ce094c86da33.json` as local evidence; do not commit per-run reports, database backups, key material or staging data.
+- PG-9.3 acceptance does not authorize production cutover or complete PG-11 ongoing backup management. PG-9.4 through PG-9.6 remain.
 
 ## 2026-12-25 — Pre-push repository readiness
 

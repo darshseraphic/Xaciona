@@ -1,13 +1,11 @@
 # XACIONA
 
-[![GitHub Actions CI](https://github.com/darshseraphic/Xaciona/actions/workflows/ci.yml/badge.svg)](https://github.com/darshseraphic/Xaciona/actions/workflows/ci.yml)
-
 **Self-hosted messaging and collaboration, with account management, groups, direct conversations, file sharing, polls, administrator controls, and layered security.**
 
 XACIONA is a Python/FastAPI application intended to be operated by the server owner. It combines a browser-based collaboration interface with a backend that manages identity, sessions, conversations, messages, uploads, polls, server administration, and security records.
 
 > [!IMPORTANT]
-> **Database migration status (28 December 2026):** PG-3 through PG-8 have passed their reported staging acceptance. PG-6 retains an explicit exclusion for five unavailable historical file payloads; their metadata and message relationships were preserved. PG-8 passed final staging acceptance (PG-8.1 through PG-8.7), with 455 database/SQLite/PG-7 regression tests passing; the separately controlled PostgreSQL restart/recovery drill and HTTP/WebSocket end-to-end load test remain outstanding. **PG-9 is in progress:** PG-9.1 and PG-9.2 are accepted. PG-9.2 passed disposable PostgreSQL application runtime acceptance on 28 December 2026: migrations 0001–0008 were verified in the generated clone, all 22 runtime tests passed, there were zero known runtime gaps, and the disposable database and temporary files were removed. The run verified both administrator account deletion and member self-deletion under `xaciona_app`. The source staging database and production SQLite were not modified. PG-9.3 recovery acceptance remains pending; PG-9.4 through PG-9.6 are still outstanding. **SQLite remains the production application database. PostgreSQL is the isolated migration/validation target, and production cutover is not authorized. PG-10 production cutover remains a separate, unauthorized gate.**
+> **Database migration status (28 December 2026):** PG-3 through PG-8 have passed their reported staging acceptance. PG-6 retains an explicit, operator-approved exclusion for five unavailable historical file payloads; their metadata and message relationships were preserved, and PG-9.3 now reconciles those exact five missing file identities against a SHA-256 waiver manifest. **PG-9.1, PG-9.2 and PG-9.3 are accepted.** PG-9.2 passed 22 disposable PostgreSQL application-runtime tests on migrations 0001–0008. PG-9.3 passed a final PostgreSQL backup/restore and recovery run: 34 tables restored, source/restore migration ledgers matched at 0006, audit-chain and cryptographic checks passed, two TOTP ciphertexts were decrypted, durable-data manifests matched, all five missing payloads matched the historical PG-6 waiver identities, and the existing connection pool recovered after an operator-controlled PostgreSQL restart. PG-9.4 operational readiness, PG-9.5 HTTP/WebSocket load and soak testing, and PG-9.6 consolidated acceptance remain. **SQLite remains the production application database. PostgreSQL is the isolated migration/validation target; production cutover is not authorized.** PG-10 remains a separate authorization gate.
 
 ---
 
@@ -259,81 +257,55 @@ The PG labels are project migration milestones, not application security-layer n
 
 | Phase | Scope | Current status |
 |---|---|---|
-| PG-3 | PostgreSQL backend, schema, SQL compatibility, migrations, pooling, role separation, and runtime integration | **Complete and accepted.** |
-| PG-4 | Users, authentication records, join requests, user settings, sessions, and account state | **Complete and accepted.** |
-| PG-5 | Groups, memberships, conversations, messages, reactions, and message-level user state | **Complete and accepted.** |
-| PG-6 | File metadata, uploads, approvals, polls, options, and votes | **Complete with an explicit legacy-blob scope exclusion.** |
-| PG-7 | Security state, rate limits, recovery state, cryptographic continuity, and audit history | **Complete and accepted in staging.** |
-| PG-8 | PostgreSQL connection-pool configuration, connection lifecycle, health/recovery, observability, query/index profiling, and load testing | **Complete and accepted in staging (PG-8.1 through PG-8.7 and consolidated final acceptance).** |
-| PG-9 | SQLite-to-PostgreSQL migration utility and operational readiness (PG-9.1 through PG-9.6) | **In progress. PG-9.1 and PG-9.2 accepted; PG-9.3 recovery/restore host acceptance pending; PG-9.4 through PG-9.6 remain.** |
-| PG-10 | Full regression testing and controlled production cutover | **Not started; not authorized.** |
-| PG-11 | PostgreSQL backup and recovery management | **Not started as a separate phase.** PG-9.3 includes prerequisite restore/recovery acceptance. |
+| PG-3 | PostgreSQL backend, schema, SQL compatibility, migrations, pooling, and role separation | **Complete — staging accepted.** |
+| PG-4 | Users, authentication records, join requests, settings, sessions, and account state | **Complete — staging accepted.** |
+| PG-5 | Groups, memberships, conversations, messages, and message-level state | **Complete — staging accepted.** |
+| PG-6 | File metadata, uploads, approvals, polls, options, and votes | **Complete with the explicit PG-6.3 waiver:** five unavailable historical file payloads were not transferred; their metadata and message references were preserved. Their identities are now independently reconciled in PG-9.3. |
+| PG-7 | Security state, rate limits, recovery state, cryptographic continuity, and audit history | **Complete — staging accepted.** |
+| PG-8 | PostgreSQL connection-pool configuration, lifecycle, health, observability, query/index profiling, and database-layer load | **Complete — staging accepted.** The PG-8.7 workload was database-layer testing, not HTTP/WebSocket end-to-end load testing. |
+| PG-9 | SQLite-to-PostgreSQL migration utility and operational readiness (PG-9.1–PG-9.6) | **In progress — PG-9.1, PG-9.2, and PG-9.3 accepted; PG-9.4–PG-9.6 remain.** |
+| PG-10 | Full regression testing and controlled production cutover | **Not started; production cutover not authorized.** |
+| PG-11 | PostgreSQL backup and recovery management | **Separate follow-on phase.** PG-9.3 proves a tested backup/restore path; PG-11 addresses ongoing backup management and recovery operations. |
 | PG-12 | SQLite legacy-mode retirement (optional) | **Deferred / optional.** |
 
-### PG-3 — PostgreSQL infrastructure
+### PG-9 — Cross-system migration and operational readiness
 
-Introduced and accepted the PostgreSQL backend, schema/migration infrastructure, SQL compatibility, connection pooling, startup integration, runtime checks, and role separation. Provisioning PostgreSQL is distinct from importing production records or switching application traffic.
+| Subphase | Scope | Status |
+|---|---|---|
+| PG-9.1 | Cross-system evidence, migration ledger, schema/integrity checks, drift inventory, scoped administrator operations | **Accepted.** Historical report recorded ledger version `0005` at its point in time. |
+| PG-9.2 | Application runtime acceptance on a generated disposable PostgreSQL clone using `xaciona_app` | **Accepted — 22 passed, 0 failed, 0 errors, 0 skipped; migrations 0001–0008 verified on the disposable clone; zero known runtime gaps.** |
+| PG-9.3 | PostgreSQL backup/restore, key and durable-data continuity, PG-6 waiver identity reconciliation, controlled pool recovery | **Accepted — final backup/restore report status `passed`; controlled restart drill passed.** |
+| PG-9.4 | Operational readiness: service health, credentials, monitoring, alerts, diagnostics, capacity and runbooks | Planned — next phase |
+| PG-9.5 | HTTP/WebSocket application load and soak testing | Planned |
+| PG-9.6 | Consolidated PG-9 acceptance and migration closure | Planned |
 
-### PG-4 — Authentication and account state
+### PG-9.2 accepted runtime evidence
 
-Migrated users and account-related state, including the accepted user import and subsequent account-state migration. User identity and relationships were reconciled in the staging PostgreSQL target. The original SQLite source remained unchanged.
+The accepted run used `xaciona_pg42_test` as a read-only staging baseline at migrations `0001`–`0006`. It created `xaciona_pg92_runtime_c0ea858d9c84_test`, applied migrations `0007` and `0008` transactionally as `xaciona_migrator`, and ran the application runtime suite as `xaciona_app`. The disposable ledger contained `0001`–`0008` and no pending migrations. The runtime suite passed **22 tests, with zero failures, errors, skips or known runtime gaps**. The report is `PG92-runtime-20261228-095331-209-c0ea858d9c84.json` under `%LOCALAPPDATA%\XACIONA\PG9-Reports`.
 
-### PG-5 — Groups and messaging
+The run verified scoped administrator create/update/password-reset/delete operations, registration-request cleanup, least-privilege permissions, member password change, TOTP enrollment/disable, and member self-deletion with dependent-row cleanup. Migrations `0007` and `0008` were applied only to the disposable runtime clone. The report records that staging and production SQLite were not modified and that the disposable database and temporary files were removed.
 
-Migrated groups, members, conversation user state, membership events, blocked-user state, messages, reactions, stars, reports, and per-user message deletion/hidden state. Message references, canonical direct-message identity, source/target hashes, foreign keys, sequences, and application HTTP/WebSocket behavior were verified.
+### PG-9.3 accepted backup/restore and restart evidence
 
-### PG-6 — Files, uploads, approvals, and polls
+The final accepted recovery report is `PG93-recovery-20261228-112903-965-f1949fd1bc2d.json`, stored locally under `%LOCALAPPDATA%\XACIONA\PG9-Reports`. It records `status=passed` for source staging database `xaciona_pg42_test` and disposable restore target `xaciona_pg93_restore_f1949fd1bc2d_test`.
 
-Migrated file metadata, upload/approval table state, polls, poll options, and votes. The PG-6 runtime acceptance verified chunked upload, upload completion, download integrity, missing legacy attachment behavior, authorization denial, PostgreSQL role identity, and cleanup.
+- A custom-format PostgreSQL backup was created: **762,905 bytes**, SHA-256 `b16734ce494dfa0d026874f2218ce9047f2e04bb1de695a0ca150be72eac6aff`.
+- All **34 tables** were restored; no table-count differences were reported.
+- The source and restored migration ledgers matched exactly at `0006` (six applied migrations, zero mismatch). The application registry's latest migration was `0008`, with `0007` and `0008` remaining pending on staging. That is an expected valid staging prefix, not a restore failure.
+- The audit chain and cryptographic key markers verified; **two TOTP ciphertexts** were successfully decrypted with the restored key bundle.
+- The durable-data manifest matched: three entries, 108 bytes, zero mismatches.
+- The five currently missing file payloads matched all five historical PG-6.3 operator-waiver identities using SHA-256 of the UTF-8 file ID. The identity manifest SHA-256 is `ccbbac46d9ebe4e167788284d989be6d7a920ae037624357cb81cb3ab335476f`. There were **zero unclassified missing payloads, zero orphaned payloads and zero size mismatches**. Raw file IDs are not included in the manifest or reports. The unavailable payload bytes remain excluded; they were not recreated.
+- The accepted restart-drill report is `PG93-restart-drill-20261228-110915-809-ce094c86da33.json`. It confirms the postmaster start time changed, PostgreSQL accepted connections, the existing application pool reconnected, a read-only query succeeded and the table-count snapshot was unchanged. The operator performed the service restart; the utility issued no service restart and no database writes.
 
-**Explicit PG-6 exclusion:** five historical file payloads were absent from the source filesystem. Their metadata and existing PG-5 message references were preserved, but their physical contents were not transferred. PG-6.3 was recorded as `waived_by_operator`; the successful status is `passed_with_scope_exclusions`, not a claim that those historical blobs were migrated. A request for one of those unavailable legacy payloads returns HTTP 404. New upload/download behavior passed the staging runtime tests.
-
-### PG-7 — Security and audit (complete and accepted)
-
-PG-7 security and audit migration passed its reported staging acceptance. The accepted work included key continuity and provisioning, rate-limit reconciliation, TOTP recovery-state migration, original security audit history/checkpoints/chain-state import and verification, least-privilege runtime grants, schema migrations 0003 and 0004, a signed startup-release check, real application runtime, concurrency, and backup/restore and cleanup validation. The imported audit history and cryptographic continuity were verified without regenerating the historical chain. The PG-7 acceptance result is a staging result and does not authorize production cutover.
-
-### PG-8 — Connection pooling and database optimization (complete and accepted)
-
-PG-8.1 through PG-8.7 and the consolidated PG-8 Final acceptance passed against the isolated local PostgreSQL staging target. The work optimized the existing Psycopg 3/`psycopg_pool` architecture rather than replacing it:
-
-- **PG-8.1 — Performance baseline:** recorded a read-only staging performance and pool baseline.
-- **PG-8.2 — Pool configuration:** added validated, configurable pool waiting, connection, reconnect, and shutdown settings while preserving the existing baseline defaults.
-- **PG-8.3 — Connection lifecycle:** strengthened checkout/release and transaction cleanup behavior, including commit/rollback failure handling and graceful shutdown coverage.
-- **PG-8.4 — Health and recovery:** added connection health/recycling controls and recovery diagnostics. The separately controlled PostgreSQL service restart/recovery drill remains unperformed.
-- **PG-8.5 — Observability:** added sanitized, process-local pool, query, transaction, health, and recovery diagnostics without exposing credentials, SQL parameters, tokens, or row data.
-- **PG-8.6 — Query and index profiling:** captured read-only query plans, timing, relation/index statistics, and representative query profiles. No index changes or schema migrations were applied automatically.
-- **PG-8.7 — Load testing:** exercised read-only database-layer workloads at concurrency levels 1, 4, 8, and 16, including bounded pool-saturation behavior. This was not HTTP/WebSocket end-to-end load testing.
-
-The consolidated PG-8 Final report verified the PG-8.1 through PG-8.7 evidence and reported **455 passing database, SQLite, migration, and PG-7 startup-guard regression tests**. PG-8 acceptance is scoped to staging validation; it does not establish production readiness or authorize cutover.
-
-### PG-9 — Cross-system migration and operational readiness (in progress)
-
-- **PG-9.1 — Cross-system evidence:** accepted. The historical report `PG91-cross-system-20261225-193939-661-c8d93baf8f.json` records `passed` with migration ledger current version `0005`. The live staging database `xaciona_pg42_test` was subsequently inspected read-only at migration `0006`; the old report remains a valid historical snapshot and must not be edited.
-- **PG-9.2 — Application runtime:** **accepted on a disposable PostgreSQL clone**. The 28 December 2026 run applied migrations `0007` and `0008` to the generated clone, verified the complete ledger `0001`–`0008`, and ran the application as `xaciona_app`: **22 passed, 0 failed, 0 errors, 0 skipped**. `known_runtime_gaps` was empty, and both the disposable database and temporary files were removed. The run verified administrator account deletion (including registration-request cleanup), member self-deletion and dependent-row cleanup, the scoped password/TOTP paths, and least-privilege restrictions. Staging PostgreSQL and production SQLite were not modified.
-- **PG-9.3 — Backup/restore and restart recovery:** tooling exists; Windows/host execution remains pending. Review the recovery runner's historical PG-9.1 report precondition against the current staging ledger independently; do not edit the historical report to make a check pass.
-- **PG-9.4 through PG-9.6:** operational readiness, HTTP/WebSocket load/soak testing, and consolidated PG-9 closure remain planned.
-
-PG-9.2 uses the existing scoped administrator deletion function from migration `0006`, member security/tombstone functions from `0007`, and the scoped member cleanup function from forward-only migration `0008`. The member cleanup wrapper is `xaciona.pg9_member_delete_account(BIGINT,TEXT,TEXT)`; it composes the `0007` tombstone with dependent-row cleanup inside the privileged transaction. The PostgreSQL application route calls the scoped function, while the SQLite branch retains its SQLite-compatible behavior. No broad table DELETE privileges were granted to `xaciona_app`; migrations `0001`–`0008` are immutable after application. See [`codex.md`](codex.md), [`docs/PG-9-ARCHITECTURE.md`](docs/PG-9-ARCHITECTURE.md), and [`docs/PG-9.2-APPLICATION-RUNTIME.md`](docs/PG-9.2-APPLICATION-RUNTIME.md) for detailed evidence and safety boundaries.
+The final runner printed `PG-9.3 BACKUP/RESTORE AND RECOVERY ACCEPTANCE PASSED`. Source staging, source files, source key files and production SQLite remained unchanged. Production cutover remained unauthorized. Detailed machine-specific reports stay under `%LOCALAPPDATA%\XACIONA\PG9-Reports` and must not be committed to Git.
 
 ## 8. Current migration state and accepted scope exclusions
 
-The latest user-confirmed PG-6 acceptance output reports:
+The latest PG-9.2 runtime acceptance verified the application on a disposable database at migrations `0001`–`0008`. The live staging baseline used by PG-9.3 was independently read and verified at `0001`–`0006`. The fact that the current application registry contains `0007` and `0008` does not require those migrations to be applied to staging for backup/restore acceptance: PG-9.3 requires a contiguous, checksum-valid applied prefix and an exact source-to-restore ledger match.
 
-- PG-6.1 preflight passed.
-- PG-6.2 file metadata passed; five file metadata records matched their source snapshot.
-- PG-6.3 historical blob transfer was explicitly waived by the operator.
-- PG-6.4 uploads and approvals passed; the source inventory contained zero upload rows and zero approval-request rows.
-- PG-6.5 polls, options, and votes passed; the source inventory contained one poll, three options, and one vote.
-- PG-6.6 relationships, sequences, and runtime privileges passed.
-- PG-6.7 runtime acceptance passed.
+The PG-6.3 file-payload transfer waiver remains a real scope exclusion. Five legacy payload contents were unavailable and were not transferred. The five metadata rows and associated message references remain. PG-9.3 now independently verifies the exact identities of those five missing records against `scripts/database/pg6_waived_file_payloads.json`; a count-only match is rejected and any unknown missing ID blocks recovery acceptance. The manifest contains SHA-256 identities rather than raw file IDs. No claim is made that the excluded file contents were recovered.
 
-The runtime report included successful checks for application-role identity, PostgreSQL PG-6 table queries, chunked upload, upload completion, file-download integrity, 404 for missing historical payloads, denial of unauthenticated and non-member downloads, and fixture cleanup. It also confirmed that temporary rate-limit rows, sessions, uploads, test blobs, and test records were removed.
-
-**The acceptance summary is a staging migration result, not production cutover approval.** Keep the original per-run reports locally for future audits and do not commit reports containing environment details. The user's report directory is normally under `%LOCALAPPDATA%\XACIONA\PG6-Reports`.
-
-**PG-7 and PG-8 status:** PG-7 security and audit migration is staging-accepted as summarized in Section 7. PG-8 Final acceptance passed on 25 December 2026. The consolidated report is recorded locally at `%LOCALAPPDATA%\XACIONA\PG8-Reports\PG8-final-acceptance-20261225-011310-eff0613c5e.json`; it verified the PG-8.1 through PG-8.7 reports and 455 passing regression tests in offline report-verification mode. Keep detailed phase reports and the consolidated report locally for audit/reference, but do not commit machine-specific reports.
-
-**PG-8 acceptance boundaries:** the controlled PostgreSQL restart/recovery drill was not performed; no indexes or migrations were applied automatically; and the PG-8.7 workload was a synthetic read-only database-layer test, not HTTP/WebSocket end-to-end load testing. These items remain explicit operational follow-ups, not implied accomplishments.
+Machine-specific acceptance reports, PostgreSQL dumps, SQLite databases, key files, backup bundles, generated logs containing environment details and secrets must remain outside source control. Preserve the report files locally for audit/reference.
 
 ## 9. Security model
 
@@ -583,13 +555,11 @@ On Linux/macOS, activate the virtual environment and install the same requiremen
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The public GitHub Actions workflow at [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the SQLite-backed pytest suite on Ubuntu and Windows with Python 3.13 and 3.14, checks browser JavaScript syntax with Node.js, validates the Docker Compose configuration, and builds the SQLite-first container image. Each Python job uploads JUnit test results and an application coverage report as downloadable workflow artifacts. Visitors can view the latest run and its results from the repository **Actions** tab or the CI badge above.
-
-This is continuous integration, not a deployment pipeline. Public CI uses isolated test data and SQLite; PostgreSQL staging acceptance, DPAPI-backed credentials, Windows PostgreSQL service operations, backup/restore drills, physical-device/LAN tests, and production cutover are operator-controlled checks and are **not run by public CI**. The workflow does not access staging/production databases, publish images, deploy servers, or authorize PG-10.
+The GitHub Actions workflow at [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the full pytest suite on Ubuntu and Windows with Python 3.13 and 3.14, and validates that the Docker image builds. It is a continuous-integration check only; it does not publish an image or deploy to production.
 
 ### 14.3 CI and container validation
 
-Every push and pull request runs the Python test matrix, browser JavaScript syntax checks, and Docker configuration/image-build validation. The Python jobs publish JUnit and coverage artifacts for visitors and contributors. No release publishing, server deployment, staging-database access, or production migration is wired into GitHub Actions.
+Every push and pull request runs the cross-platform test matrix and a Docker image build. Production deployment and image publication are intentionally not automated while PG-9 operational-readiness work and the PG-10 cutover authorization remain outstanding.
 
 Run a focused test module while developing:
 
@@ -601,7 +571,7 @@ Run a focused test module while developing:
 
 Use the test modules relevant to the code being changed. A targeted test pass is not the same as a full-suite pass. Record the exact command and result in the change description.
 
-### 14.4 Development practices
+### 14.3 Development practices
 
 - Preserve the existing application route and service boundaries unless a change requires otherwise.
 - Keep database backend behavior behind `app/db.py` and `app/database/` contracts.
@@ -689,6 +659,15 @@ After restoring, verify:
 
 Do not rotate security keys as a substitute for restoring the correct key/database pair.
 
+
+### PG-9.3 staging backup/restore acceptance
+
+On 28 December 2026, the local PostgreSQL staging target `xaciona_pg42_test` passed the PG-9.3 disposable backup/restore acceptance. The accepted custom-format backup was 762,905 bytes (SHA-256 `b16734ce494dfa0d026874f2218ce9047f2e04bb1de695a0ca150be72eac6aff`). The restored database contained 34 tables and matched the source's six applied migrations (`0001`–`0006`) exactly. The audit chain and cryptographic key markers verified, two TOTP ciphertexts decrypted, and the durable-data manifest matched.
+
+The same acceptance reconciled all five missing legacy file payload identities against the explicit PG-6.3 operator-waiver manifest; there were no unclassified missing payloads, orphaned payloads or size mismatches. These five payload contents remain unavailable and excluded; identity reconciliation does not mean their bytes were recovered. The controlled restart report verified recovery of the existing application connection pool after an operator-performed PostgreSQL restart, successful read-only query, and unchanged table-count snapshot.
+
+This is staging recovery evidence only. It does not constitute production backup scheduling, point-in-time recovery/replication design, production cutover authorization, or completion of PG-11. See [`docs/PG-9.3-DISASTER-RECOVERY.md`](docs/PG-9.3-DISASTER-RECOVERY.md) and [`docs/PG-9.3-ACCEPTANCE.md`](docs/PG-9.3-ACCEPTANCE.md).
+
 ## 17. Operations and troubleshooting
 
 ### Application does not start
@@ -731,9 +710,9 @@ Redis is optional. Confirm that `XACIONA_REDIS_ENABLED` was intentionally set, t
 - **Local audit key trust boundary:** the HMAC audit chain is tamper-evident, but an attacker controlling both the host and the audit key may be able to defeat local verification. Consider protected/off-host backup and independent monitoring for stronger assurance.
 - **Historical PG-6 attachment exclusion:** five legacy file payloads were missing and explicitly excluded from migration. Metadata was preserved; content was not. The migration report records this scope exclusion.
 - **Redis is optional and non-authoritative:** Redis outages must not remove durable database protections or records.
-- **Production migration is not complete:** PG-3 through PG-8 staging acceptance and PG-9.1/PG-9.2 acceptance do not authorize a production database switch. PG-9.2 disposable PostgreSQL application runtime acceptance passed, including administrator deletion and member self-deletion. PG-9.3 host recovery acceptance and the remaining PG-9 gates are outstanding. PG-10 production cutover requires separate explicit authorization. The target PostgreSQL architecture has not been proven under live production traffic; no production PostgreSQL load test or cutover has occurred.
-- **PG-8 acceptance boundaries:** the controlled PostgreSQL restart/recovery drill was not performed; PG-8 did not automatically apply index changes or migrations; and PG-8.7 covered synthetic read-only database-layer load, not HTTP/WebSocket end-to-end traffic.
-- **Container deployment boundary:** the provided Compose deployment uses SQLite and is an additional packaging path, not a PostgreSQL production deployment. The CI workflow verifies the Python tests, browser JavaScript syntax, Compose configuration and image build; it does not publish images or deploy to production.
+- **Production migration is not complete:** PG-9.1, PG-9.2 and PG-9.3 are accepted on isolated staging/disposable targets, but PG-9.4 operational readiness, PG-9.5 HTTP/WebSocket load and soak testing, and PG-9.6 consolidated acceptance remain. PG-10 production cutover requires separate explicit authorization. The target PostgreSQL architecture has not been proven under live production traffic; no production PostgreSQL cutover has occurred.
+- **Load-testing boundary:** PG-8.7 covered synthetic read-only database-layer load, not HTTP/WebSocket end-to-end traffic. PG-9.5 must perform that application-level validation. PG-9.3's controlled restart drill validates staging pool recovery, not production high availability.
+- **Container deployment boundary:** the provided Compose deployment uses SQLite and is an additional packaging path, not a PostgreSQL production deployment. The CI workflow verifies tests and image build only; it does not publish images or deploy to production.
 - **No malware-scanning guarantee:** restricted-file approval is a policy workflow, not proof that an uploaded file is safe.
 
 ## 19. Contributing
