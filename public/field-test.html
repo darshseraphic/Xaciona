@@ -1,0 +1,121 @@
+<!-- SPECRI field-test page. Copyright (C) 2026 darshseraphic. SPDX-License-Identifier: AGPL-3.0-only -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#080808">
+  <title>SPECRI · Field Test</title>
+  <link rel="stylesheet" href="/field-test.css">
+  <script src="/field-test.js" defer></script>
+</head>
+<body>
+  <main class="page">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="SPECRI home"><span class="brand-mark">S</span><span><strong>SPECRI</strong><small>FIELD TEST KIT</small></span></a>
+      <span class="pill" id="overall-pill">Preparing checks</span>
+    </header>
+
+    <section class="hero">
+      <p class="eyebrow">REAL-DEVICE VALIDATION</p>
+      <h1>Test this device<br><em>on your SPECRI network.</em></h1>
+      <p class="lede">Run browser checks, request media permissions, measure host HTTP responsiveness, and record the multi-device tests that need a second participant or a real Wi-Fi access point.</p>
+      <div class="origin"><span>TESTING ORIGIN</span><code id="origin">Loading…</code></div>
+    </section>
+
+    <section class="grid summary-grid" aria-live="polite">
+      <article class="card"><div class="card-head"><h2>Host connection</h2><span class="badge pending" id="health-badge">CHECKING</span></div><p id="health-detail">Checking /api/health…</p></article>
+      <article class="card"><div class="card-head"><h2>HTTPS / secure context</h2><span class="badge pending" id="tls-badge">CHECKING</span></div><p id="tls-detail">Checking whether this page is a trusted secure context.</p></article>
+      <article class="card"><div class="card-head"><h2>Media API availability</h2><span class="badge pending" id="api-badge">CHECKING</span></div><p id="api-detail">Checking camera, microphone and screen-capture API availability. No permission is requested automatically.</p></article>
+      <article class="card"><div class="card-head"><h2>Device / browser</h2><span class="badge pending" id="device-badge">INFO</span></div><p id="device-detail">Collecting browser and viewport information.</p></article>
+    </section>
+
+    <section class="section">
+      <div class="section-heading"><div><p class="eyebrow">USER-GESTURE TESTS</p><h2>Camera, microphone & screen</h2></div><p>Permission prompts only appear after you tap a test button.</p></div>
+      <div class="grid two-col">
+        <article class="card action-card">
+          <h3>Camera + microphone</h3>
+          <p>Starts a local preview, confirms that both tracks are available, and immediately stops the tracks when you choose Stop.</p>
+          <button class="button" id="camera-button" type="button">Test camera + microphone</button>
+          <div class="media-status" id="camera-status" role="status">Not tested</div>
+        </article>
+        <article class="card action-card">
+          <h3>Screen sharing</h3>
+          <p>Requests display capture from this browser. Browser and operating-system support varies; mobile Safari may not expose this API.</p>
+          <button class="button" id="screen-button" type="button">Test screen sharing</button>
+          <div class="media-status" id="screen-status" role="status">Not tested</div>
+        </article>
+      </div>
+      <div class="preview-wrap" id="preview-wrap" hidden>
+        <video id="preview" autoplay muted playsinline></video>
+        <div class="preview-footer"><span id="preview-label">Local preview</span><button class="button secondary" id="stop-media" type="button">Stop media tracks</button></div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-heading"><div><p class="eyebrow">NETWORK SAMPLE</p><h2>Host responsiveness</h2></div><p>Sequential same-origin HTTP probes. Not RTP jitter, packet-loss measurement or a bandwidth test.</p></div>
+      <article class="card">
+        <div class="probe-row"><button class="button" id="probe-button" type="button">Run 25-request sample</button><span class="badge pending" id="probe-badge">NOT RUN</span></div>
+        <p id="probe-detail">Measures HTTP round-trip time to the SPECRI health endpoint and reports failed requests. This is an application-level approximation only.</p>
+        <div class="metrics" id="probe-metrics" hidden>
+          <div><strong id="metric-min">—</strong><span>Minimum</span></div>
+          <div><strong id="metric-median">—</strong><span>Median</span></div>
+          <div><strong id="metric-p95">—</strong><span>95th percentile</span></div>
+          <div><strong id="metric-variation">—</strong><span>Mean RTT variation</span></div>
+          <div><strong id="metric-failures">—</strong><span>Failed HTTP probes</span></div>
+        </div>
+      </article>
+    </section>
+
+    <section class="section">
+      <div class="section-heading"><div><p class="eyebrow">ROOM ENTRY</p><h2>QR / session-code join</h2></div><p>Use this to open the normal participant join screen on this device.</p></div>
+      <article class="card">
+        <label for="room-code">Six-character room code</label>
+        <div class="join-row"><input id="room-code" type="text" inputmode="text" maxlength="6" autocomplete="off" placeholder="ABC123"><button class="button" id="open-room" type="button">Open join screen</button></div>
+        <p class="hint">For the QR test, have the host display the room invitation QR and scan it with this phone's camera. Confirm that it opens this same origin at <code>/join/CODE</code>. This form validates the destination route, not the optical QR scan itself.</p>
+      </article>
+    </section>
+
+    <section class="section">
+      <div class="section-heading"><div><p class="eyebrow">LIFECYCLE MONITOR</p><h2>Sleep, wake & network changes</h2></div><p>Leave this page open while you lock the phone, background the browser, or toggle Wi-Fi. Events are recorded when the OS allows the page to run.</p></div>
+      <article class="card">
+        <div class="probe-row"><span class="badge pending" id="lifecycle-badge">MONITORING</span><span class="hint" id="lifecycle-summary">0 events recorded</span></div>
+        <ol class="event-log" id="event-log"><li>Field test page loaded.</li></ol>
+      </article>
+    </section>
+
+    <section class="section">
+      <div class="section-heading"><div><p class="eyebrow">MANUAL TWO-DEVICE TESTS</p><h2>Record real-world results</h2></div><p>These checks require a second device, a real access point, or a working room. Do not mark them passed based on this page alone.</p></div>
+      <article class="card checklist-card">
+        <div class="field-grid">
+          <div><label for="device-label">Device label (optional)</label><input id="device-label" maxlength="60" placeholder="e.g. Pixel 8 - test phone"></div>
+          <div><label for="network-label">Wi-Fi / AP label (optional)</label><input id="network-label" maxlength="60" placeholder="e.g. Main 5 GHz SSID"></div>
+          <div><label for="tester-notes">Notes (no passwords or tokens)</label><input id="tester-notes" maxlength="240" placeholder="Router model, room setup, observations…"></div>
+        </div>
+        <div class="manual-list" id="manual-list">
+          <label class="manual-row"><span><strong>Android Chrome CA installation</strong><small>Install CA, enable trust if required, reopen browser, load HTTPS without a warning.</small></span><select data-test="android-ca"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+          <label class="manual-row"><span><strong>iOS Safari CA installation</strong><small>Install profile, enable full trust in Certificate Trust Settings, reopen Safari.</small></span><select data-test="ios-ca"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+          <label class="manual-row"><span><strong>Remote HTTPS access</strong><small>Open the numeric host IP from a separate device; verify no TLS warning and that /api/health succeeds.</small></span><select data-test="remote-https"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+          <label class="manual-row"><span><strong>QR-based room joining</strong><small>Scan the host's room QR with the phone camera and join the intended room.</small></span><select data-test="qr-join"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+          <label class="manual-row"><span><strong>Chat and participant synchronization</strong><small>Send messages and join/leave from two devices; confirm participant count and updates match.</small></span><select data-test="chat-sync"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+          <label class="manual-row"><span><strong>Mobile sleep / wake recovery</strong><small>Background or lock for 1–5 minutes, send an event from another device, resume and verify room state/SSE reconnect.</small></span><select data-test="sleep-wake"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+          <label class="manual-row"><span><strong>Wi-Fi roam / reconnect</strong><small>Move between APs or toggle Wi-Fi; check whether the room recovers without a manual reload.</small></span><select data-test="wifi-roam"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+          <label class="manual-row"><span><strong>P2P media (2–6 participants)</strong><small>With LiveKit disabled, validate camera/audio/screen tracks and record browser/connection state.</small></span><select data-test="p2p"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+          <label class="manual-row"><span><strong>LiveKit SFU (8+ participants)</strong><small>With SFU enabled, join at least eight real clients; verify participants receive published tracks and note host resource use.</small></span><select data-test="livekit-8"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+          <label class="manual-row"><span><strong>AP / client isolation</strong><small>Test normal and guest SSIDs, and confirm whether client-to-host / client-to-client paths are intentionally allowed.</small></span><select data-test="ap-isolation"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+          <label class="manual-row"><span><strong>Real media jitter / packet loss</strong><small>Capture WebRTC getStats / LiveKit diagnostics during a real call. Do not substitute HTTP RTT variation for RTP metrics.</small></span><select data-test="media-quality"><option>Pending</option><option>Pass</option><option>Fail</option><option>Not applicable</option></select></label>
+        </div>
+      </article>
+    </section>
+
+    <section class="actions">
+      <button class="button" id="export-report" type="button">Download test report (JSON)</button>
+      <button class="button secondary" id="copy-summary" type="button">Copy summary</button>
+      <a class="text-link" href="/">Return to SPECRI</a>
+    </section>
+
+    <footer><p><strong>Privacy:</strong> the report is generated in this browser and downloaded locally. It does not include cookies, passwords, TOTP secrets, recovery codes, room tokens, audio or video. Review device labels, LAN IPs and notes before sharing.</p><p><strong>Limits:</strong> a page-level probe cannot prove AP isolation status or media quality. Real device tests, a second participant and actual WebRTC/SFU media are still required. Screen capture availability is browser-dependent.</p><p>SPECRI · GNU AGPL-3.0-only · © 2026 darshseraphic</p></footer>
+  </main>
+</body>
+</html>

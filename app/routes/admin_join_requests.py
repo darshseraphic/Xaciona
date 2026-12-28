@@ -34,11 +34,35 @@ async def admin_decide_join_request(request_id: int, body: JoinDecisionIn, reque
             raise core.HTTPException(404, "This join request is no longer pending")
         if body.decision == "approve":
             try:
-                cur = c.execute(
-                    "INSERT INTO users (username,display_name,bio,avatar_mime,avatar_blob,password_hash,is_admin,is_active,created_at) "
-                    "VALUES (?,?,?,?,?,?,0,1,?) RETURNING id",
-                    (row["username"], row["display_name"], row["bio"], row["avatar_mime"], row["avatar_blob"],
-                     row["password_hash"], core.now()))
+                if core.get_database_backend().name == "postgresql":
+                    # PostgreSQL intentionally withholds direct INSERT on users
+                    # from xaciona_app. Reuse the narrow PG-9 SECURITY DEFINER
+                    # entry point and pass through the already-hashed join
+                    # request password; never hash that hash a second time.
+                    created = c.execute(
+                        "SELECT xaciona.pg9_create_member_for_admin(?,?,?,?,?,?,?,?)",
+                        (
+                            int(admin["id"]),
+                            row["username"],
+                            row["display_name"],
+                            row["password_hash"],
+                            core.now(),
+                            row["bio"],
+                            row["avatar_mime"],
+                            row["avatar_blob"],
+                        ),
+                    ).fetchone()
+                    if not created:
+                        raise RuntimeError("The PostgreSQL administrator-create function returned no account ID.")
+                    new_uid = int(created[0])
+                else:
+                    # Preserve the existing SQLite approval path.
+                    cur = c.execute(
+                        "INSERT INTO users (username,display_name,bio,avatar_mime,avatar_blob,password_hash,is_admin,is_active,created_at) "
+                        "VALUES (?,?,?,?,?,?,0,1,?) RETURNING id",
+                        (row["username"], row["display_name"], row["bio"], row["avatar_mime"], row["avatar_blob"],
+                         row["password_hash"], core.now()))
+                    new_uid = int(cur.lastrowid)
             except Exception as exc:
                 if not is_database_integrity_error(exc):
                     raise
@@ -46,7 +70,6 @@ async def admin_decide_join_request(request_id: int, body: JoinDecisionIn, reque
                     409,
                     "That username was registered by another route before this request was approved",
                 ) from exc
-            new_uid = int(cur.lastrowid)
             c.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (new_uid,))
             general = c.execute("SELECT id FROM groups WHERE name='General' AND kind='chat'").fetchone()
             if general:

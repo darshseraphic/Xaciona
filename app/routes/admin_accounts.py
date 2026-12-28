@@ -201,16 +201,41 @@ async def admin_delete_account(uid: int, body: AdminDeleteAccountIn, request: co
         if temp_upload_ids:
             c.execute("DELETE FROM uploads WHERE user_id=?", (uid,))
 
-        # Deleting the user cascades sessions, 2FA challenges, privacy settings,
-        # blocks, legacy reaction records, stars, reports and other user-owned relationships.
-        # Remove the onboarding request and hashed request token associated with
-        # the approved username so the deleted account leaves no registration residue.
-        c.execute("DELETE FROM join_requests WHERE lower(username)=lower(?)", (removed_username,))
-        core._audit_security_event(c, request, event_type="admin_account_deleted", result="success",
-                              actor_user_id=int(admin["id"]), target_user_id=int(uid),
-                              action_scope=f"admin.account.delete.v2:{uid}",
-                              metadata={"username": removed_username})
-        c.execute("DELETE FROM users WHERE id=?", (uid,))
+        # The final PostgreSQL deletion crosses a least-privilege boundary:
+        # migration 0006 owns both registration-residue cleanup and user-row
+        # deletion in one SECURITY DEFINER function. Keep the audit event in
+        # this transaction and before the function removes its target row.
+        if core.get_database_backend().name == "postgresql":
+            core._audit_security_event(
+                c, request, event_type="admin_account_deleted", result="success",
+                actor_user_id=int(admin["id"]), target_user_id=int(uid),
+                action_scope=f"admin.account.delete.v2:{uid}",
+                metadata={"username": removed_username},
+            )
+            delete_status = str(c.execute(
+                "SELECT xaciona.pg9_admin_delete_account(?,?) AS status",
+                (int(admin["id"]), int(uid)),
+            ).fetchone()["status"])
+            if delete_status == "last_active_admin":
+                raise core.HTTPException(
+                    409, "The last active administrator account cannot be deleted"
+                )
+            if delete_status == "not_found":
+                raise core.HTTPException(404, "Account not found")
+            if delete_status != "deleted":
+                raise RuntimeError(
+                    f"Unexpected PostgreSQL administrator account deletion result: {delete_status!r}"
+                )
+        else:
+            # SQLite keeps its existing direct-SQL cleanup behavior.
+            c.execute("DELETE FROM join_requests WHERE lower(username)=lower(?)", (removed_username,))
+            core._audit_security_event(
+                c, request, event_type="admin_account_deleted", result="success",
+                actor_user_id=int(admin["id"]), target_user_id=int(uid),
+                action_scope=f"admin.account.delete.v2:{uid}",
+                metadata={"username": removed_username},
+            )
+            c.execute("DELETE FROM users WHERE id=?", (uid,))
 
         result = {
             "ok": True,
@@ -286,7 +311,14 @@ async def admin_create_user(body: NewUserIn, request: core.Request, admin: dict 
         raise core.HTTPException(422, "Create the account as a member first. It must enable two-factor authentication before promotion.")
     core._require_step_up(request, admin, "admin.account.create")
     with core.db() as c:
-        uid = core.create_user(c, body.username, body.password, body.display_name, body.is_admin)
+        uid = core.create_user(
+            c,
+            body.username,
+            body.password,
+            body.display_name,
+            body.is_admin,
+            actor_user_id=int(admin["id"]),
+        )
         row = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         user_payload = core.public_user_for(c, row, admin["id"])
         general = c.execute("SELECT id FROM groups WHERE name = 'General'").fetchone()
@@ -343,8 +375,19 @@ async def admin_reset_account_password(uid: int, body: AdminResetPasswordIn, req
             revoked_count = int(c.execute(
                 "SELECT COUNT(*) FROM sessions WHERE user_id=?", (uid,)
             ).fetchone()[0])
-            c.execute("UPDATE users SET password_hash=? WHERE id=?",
-                      (core.hash_password(body.new_password), uid))
+            new_password_hash = core.hash_password(body.new_password)
+            if core.get_database_backend().name == "postgresql":
+                changed = bool(c.execute(
+                    "SELECT xaciona.pg9_admin_reset_account_password(?,?,?)",
+                    (int(admin["id"]), int(uid), new_password_hash),
+                ).fetchone()[0])
+                if not changed:
+                    raise core.HTTPException(404, "Account not found")
+            else:
+                c.execute(
+                    "UPDATE users SET password_hash=? WHERE id=?",
+                    (new_password_hash, uid),
+                )
             c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
             c.execute("DELETE FROM login_challenges WHERE user_id=?", (uid,))
             c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (uid,))
@@ -382,11 +425,59 @@ async def admin_patch_user(uid: int, body: UserPatch, request: core.Request, adm
             raise core.HTTPException(400, "You can't deactivate or demote yourself")
         if body.is_admin is True and not (target["totp_enabled"] and target["totp_secret_enc"]):
             raise core.HTTPException(409, "This account must enable two-factor authentication before it can become an administrator.")
-        if body.display_name is not None and body.display_name.strip():
-            c.execute("UPDATE users SET display_name = ? WHERE id = ?", (body.display_name.strip()[:60], uid))
+        display_name_update = (
+            body.display_name.strip()[:60]
+            if body.display_name is not None and body.display_name.strip()
+            else None
+        )
         role_changed = body.is_admin is not None and bool(target["is_admin"]) != bool(body.is_admin)
-        if body.is_admin is not None:
-            c.execute("UPDATE users SET is_admin = ? WHERE id = ?", (int(body.is_admin), uid))
+
+        if core.get_database_backend().name == "postgresql":
+            outcome = str(c.execute(
+                "SELECT xaciona.pg9_admin_update_account(?,?,?,?,?)",
+                (
+                    int(admin["id"]),
+                    int(uid),
+                    display_name_update,
+                    int(body.is_admin) if body.is_admin is not None else None,
+                    int(body.is_active) if body.is_active is not None else None,
+                ),
+            ).fetchone()[0])
+
+            if outcome == "not_found":
+                raise core.HTTPException(404, "User not found")
+            if outcome == "target_totp_required":
+                raise core.HTTPException(
+                    409,
+                    "This account must enable two-factor authentication before it can become an administrator.",
+                )
+            if outcome == "last_active_admin":
+                raise core.HTTPException(
+                    409,
+                    "Add another administrator before deactivating or demoting the only admin account",
+                )
+            if outcome == "self_demotion_or_deactivation_forbidden":
+                raise core.HTTPException(400, "You can't deactivate or demote yourself")
+            if outcome != "updated":
+                raise RuntimeError(f"Unexpected PostgreSQL administrator-update result: {outcome!r}")
+
+        else:
+            if display_name_update is not None:
+                c.execute(
+                    "UPDATE users SET display_name = ? WHERE id = ?",
+                    (display_name_update, uid),
+                )
+            if body.is_admin is not None:
+                c.execute(
+                    "UPDATE users SET is_admin = ? WHERE id = ?",
+                    (int(body.is_admin), uid),
+                )
+            if body.is_active is not None:
+                c.execute(
+                    "UPDATE users SET is_active = ?, deactivated_until=NULL WHERE id = ?",
+                    (int(body.is_active), uid),
+                )
+
         if role_changed:
             c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
             c.execute("DELETE FROM login_challenges WHERE user_id=?", (uid,))
@@ -394,12 +485,11 @@ async def admin_patch_user(uid: int, body: UserPatch, request: core.Request, adm
             core._audit_security_event(c, request, event_type="administrator_role_changed", result="success",
                                   actor_user_id=int(admin["id"]), target_user_id=int(uid),
                                   metadata={"is_admin": bool(body.is_admin)})
-        if body.is_active is not None:
-            c.execute("UPDATE users SET is_active = ?, deactivated_until=NULL WHERE id = ?", (int(body.is_active), uid))
-            if not body.is_active:
-                c.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
-                c.execute("DELETE FROM login_challenges WHERE user_id = ?", (uid,))
-                c.execute("DELETE FROM security_verification_grants WHERE user_id = ?", (uid,))
+
+        if body.is_active is False:
+            c.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+            c.execute("DELETE FROM login_challenges WHERE user_id = ?", (uid,))
+            c.execute("DELETE FROM security_verification_grants WHERE user_id = ?", (uid,))
         row = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         user_payload = core.public_user_for(c, row, admin["id"])
         core._audit_security_event(c, request, event_type="admin_account_updated", result="success",

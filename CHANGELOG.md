@@ -1,3 +1,13 @@
+## 2026-12-28 — Public GitHub Actions CI scope and visitor reports
+
+- Keep GitHub Actions limited to checks that run safely on hosted runners: cross-platform SQLite-backed pytest, Python compilation, browser JavaScript syntax validation, Docker Compose configuration validation, and a SQLite-first container image build.
+- Add Python 3.13/3.14 and Ubuntu/Windows test matrix jobs, plus downloadable JUnit and coverage XML artifacts for visitors and contributors.
+- Add CI contract regression tests to prevent operator-only PostgreSQL acceptance, staging credentials, image publication, or deployment from being wired into public CI.
+- Document the difference between GitHub CI and operator-controlled PostgreSQL staging, backup/restore, physical-device, load/soak, and production cutover acceptance.
+- Replace stale SPECRI/Node.js testing and release instructions with XACIONA Python/FastAPI guidance.
+- Add the live GitHub Actions status badge to the project README.
+- No database migrations, staging/production writes, image publishing, server deployment, or production cutover are performed by these changes.
+
 # Changelog
 
 ## 2026-12-25 — Pre-push repository readiness

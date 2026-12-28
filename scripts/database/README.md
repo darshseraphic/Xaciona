@@ -5,9 +5,18 @@ inventory, secure installer acquisition, unattended Windows installation,
 XACIONA-specific Windows service management, database/role initialization,
 DPAPI credential storage, and the automatic PG-3.3–PG-3.5 preparation runner.
 PostgreSQL infrastructure and PG-3 runtime/regression acceptance are complete.
-SQLite remains the selected production/source-of-truth backend through PG-4–PG-9
-and until the PG-10 production cutover gates are formally accepted. PG-4 now
-starts with a read-only authentication/account inventory before any data import.
+SQLite remains the selected production/source-of-truth backend through PG-9
+and until the PG-10 production cutover gates are formally accepted. PG-3 through
+PG-8 staging acceptance is complete. PG-9.1 and PG-9.2 are accepted. PG-9.2's
+disposable PostgreSQL runtime run verified migrations `0001`–`0008` and reported
+22 passed, 0 failed/errors/skips, zero known runtime gaps, and successful
+disposable database/temporary-file cleanup. The run verified administrator
+account deletion and member self-deletion under `xaciona_app`; staging and
+production SQLite were not modified. PG-9.3 recovery/restore host acceptance
+remains pending; review its historical-report preconditions against the current
+staging ledger before execution. See `../../docs/POSTGRESQL-MIGRATION-ROADMAP.md`
+and `../../codex.md` for the current handoff. PG-4 began with a read-only
+authentication/account inventory before data import.
 
 The normal Windows user entry point is to double-click `start.bat`. It invokes
 `bootstrap-xaciona.ps1`, which prepares Python and dependencies and then calls
@@ -381,10 +390,13 @@ checks.
 
 **Production cutover is not complete.** PostgreSQL infrastructure (PG-3.1–PG-3.8)
 and PG-3.9 runtime/regression acceptance are complete for the isolated test
-configuration. SQLite remains the active application backend while PG-4–PG-9
-data migration, PG-11 backup/recovery acceptance, and PG-10 production
-cutover/reconciliation gates remain outstanding. Do not select
-`XACIONA_DB_BACKEND=postgresql` for production until PG-10 is formally accepted.
+configuration. PG-4 through PG-8 staging migrations are accepted. PG-9.1 and
+PG-9.2 are accepted; PG-9.3 host recovery acceptance is pending, followed by
+PG-9.4 operational readiness, PG-9.5 HTTP/WebSocket load/soak testing, and PG-9.6
+consolidated acceptance. PG-11 backup/recovery management and PG-10 production
+cutover/reconciliation remain outstanding. Do not select
+`XACIONA_DB_BACKEND=postgresql` for production until PG-10 is formally
+authorized and accepted.
 
 Focused validation command:
 

@@ -115,13 +115,16 @@ def test_pg33_baseline_is_recorded_only_after_schema_validation():
 
     status = initialize_postgresql_schema_and_migrations(connection, backend)
 
-    assert status.current_version == "0004"
+    assert status.current_version == "0008"
     assert status.is_up_to_date
-    assert len(status.applied) == 4
+    assert len(status.applied) == 8
     assert status.applied[0].name == "postgresql_pg33_application_schema_baseline"
     assert status.applied[1].name == "pg6_file_poll_workload_indexes"
     assert status.applied[2].name == "pg7_security_audit_runtime_hardening"
     assert status.applied[3].name == "pg7_authentication_runtime_privileges"
+    assert status.applied[4].name == "pg91_scoped_administrator_account_operations"
+    assert status.applied[5].name == "pg92_scoped_account_deletion_cleanup"
+    assert status.applied[6].name == "pg92_scoped_member_security_operations"
     assert any(event[0] == "execute_script" and event[1] == "pg7_auth_runtime_privileges" and event[2] == "xaciona_owner" for event in connection.events)
     assert any(event[0] == "execute_script" and event[2] == "xaciona_owner" for event in connection.events)
     assert backend.validated == 1
@@ -146,8 +149,8 @@ def test_pg34_baseline_is_idempotent():
     first = initialize_postgresql_schema_and_migrations(connection, backend)
     second = initialize_postgresql_schema_and_migrations(connection, backend)
 
-    assert first.current_version == second.current_version == "0004"
-    assert len(connection.records) == 4
+    assert first.current_version == second.current_version == "0008"
+    assert len(connection.records) == 8
     assert backend.validated == 1
 
 
@@ -224,7 +227,7 @@ def test_pg7_auth_runtime_permissions_are_a_new_forward_only_migration():
     )
 
     by_version = {migration.version: migration for migration in POSTGRESQL_MIGRATIONS}
-    assert set(by_version) == {"0001", "0002", "0003", "0004"}
+    assert set(by_version) == {"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008"}
     assert by_version["0003"].name == "pg7_security_audit_runtime_hardening"
     assert _PG7_SECURITY_FUNCTIONS_CHECKSUM == (
         "eee28c0ffc920e7acef49e5483c2a3b27f1ca5eb30a07dcee4cb101d8e1f268b"
@@ -240,3 +243,31 @@ def test_pg7_auth_runtime_permissions_are_a_new_forward_only_migration():
     assert "GRANT DELETE" not in sql.split("-- Authentication challenges", 1)[0]
     assert "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE xaciona.login_challenges TO xaciona_app" in sql
     assert "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE xaciona.sessions TO xaciona_app" in sql
+
+
+def test_pg91_admin_operations_are_a_new_forward_only_security_definer_migration():
+    from app.database.backends.postgresql_migrations import (
+        PG9_ADMIN_ACCOUNT_OPERATIONS_SQL,
+        _PG9_ADMIN_ACCOUNT_OPERATIONS_CHECKSUM,
+    )
+    by_version = {migration.version: migration for migration in POSTGRESQL_MIGRATIONS}
+    migration = by_version["0005"]
+    assert migration.name == "pg91_scoped_administrator_account_operations"
+    assert migration.transactional is True
+    assert migration.checksum == _PG9_ADMIN_ACCOUNT_OPERATIONS_CHECKSUM
+    assert len(migration.checksum) == 64
+    for function_name in (
+        "pg9_require_admin_actor",
+        "pg9_create_member_for_admin",
+        "pg9_admin_update_account",
+        "pg9_admin_reset_account_password",
+        "pg9_admin_delete_account",
+    ):
+        assert f"FUNCTION xaciona.{function_name}" in PG9_ADMIN_ACCOUNT_OPERATIONS_SQL
+    assert "SECURITY DEFINER" in PG9_ADMIN_ACCOUNT_OPERATIONS_SQL
+    assert "SET search_path = pg_catalog, xaciona" in PG9_ADMIN_ACCOUNT_OPERATIONS_SQL
+    assert "session_user <> 'xaciona_app'" in PG9_ADMIN_ACCOUNT_OPERATIONS_SQL
+    assert "GRANT INSERT ON TABLE xaciona.users" not in PG9_ADMIN_ACCOUNT_OPERATIONS_SQL
+    assert "GRANT DELETE ON TABLE xaciona.users" not in PG9_ADMIN_ACCOUNT_OPERATIONS_SQL
+    assert "GRANT UPDATE ON TABLE xaciona.users" not in PG9_ADMIN_ACCOUNT_OPERATIONS_SQL
+    assert "GRANT EXECUTE ON FUNCTION xaciona.pg9_create_member_for_admin" in PG9_ADMIN_ACCOUNT_OPERATIONS_SQL

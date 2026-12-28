@@ -30,14 +30,19 @@ For significant changes, open an issue or discussion first so the design can be 
 Typical checks from the repository root are:
 
 ```sh
-python -m py_compile app/*.py app/routes/*.py tools/*.py
-for file in app/static/app-*.js; do node --check "$file"; done
-python -m pytest -q
+python -m compileall -q app tests
+python -m pytest tests/ -q
+```
+
+When Node.js is installed, validate the browser scripts as well:
+
+```sh
+for file in app/static/*.js; do node --check "$file"; done
 ```
 
 If a check cannot be run, say so in the pull request and explain why. Do not claim that a test passed unless it was actually run.
 
-The GitHub Actions workflow in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the full test suite on Ubuntu and Windows with Python 3.13 and 3.14, and validates the Docker Compose configuration and image build. It does not publish images or deploy to production. Repository administrators should configure a branch ruleset for `main` that requires the CI checks before merging; adding a workflow does not enable branch protection by itself.
+The GitHub Actions workflow in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the SQLite-backed pytest suite on Ubuntu and Windows with Python 3.13 and 3.14, checks browser JavaScript syntax, validates the Docker Compose configuration, and builds the SQLite-first image. JUnit and coverage reports are uploaded as workflow artifacts. Public CI does not connect to PostgreSQL staging/production, resolve operator DPAPI credentials, run PG-9 operational acceptance, publish images, or deploy servers. Those checks require a separately controlled operator environment. Repository administrators should configure a branch ruleset for `main` that requires the Python tests, frontend syntax, and container-build checks before merging; adding a workflow does not enable branch protection by itself.
 
 ## 3. Pull request expectations
 

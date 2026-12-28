@@ -1,0 +1,10 @@
+{
+  "name": "specri-livekit-browser-sdk",
+  "version": "2.20.0",
+  "private": true,
+  "description": "Pinned optional browser SDK used by SPECRI's self-hosted LiveKit SFU integration.",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "livekit-client": "2.26.3"
+  }
+}

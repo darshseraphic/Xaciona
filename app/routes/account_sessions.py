@@ -249,8 +249,23 @@ def setup_totp(body: TOTPSetupIn, request: core.Request, response: core.Response
                           (user["id"],)).fetchone()
         if not fresh or not fresh["is_active"] or core._user_totp_ready(fresh) or fresh["password_hash"] != user["password_hash"]:
             raise core.HTTPException(409, "Account security state changed. Refresh and try again.")
-        c.execute("UPDATE users SET totp_enabled=0,totp_secret_enc=NULL,totp_last_counter=-1,totp_pending_secret_enc=? WHERE id=?",
-                  (core._totp_fernet().encrypt(secret.encode("ascii")), user["id"]))
+        pending_secret_enc = core._totp_fernet().encrypt(secret.encode("ascii"))
+        if core.get_database_backend().name == "postgresql":
+            begun = bool(c.execute(
+                "SELECT xaciona.pg9_member_begin_totp_enrollment(?,?,?)",
+                (int(user["id"]), pending_secret_enc, str(fresh["password_hash"])),
+            ).fetchone()[0])
+            if not begun:
+                raise core.HTTPException(
+                    409,
+                    "Account security state changed. Refresh and try again.",
+                )
+        else:
+            c.execute(
+                "UPDATE users SET totp_enabled=0,totp_secret_enc=NULL,"
+                "totp_last_counter=-1,totp_pending_secret_enc=? WHERE id=?",
+                (pending_secret_enc, user["id"]),
+            )
         core._audit_security_event(c, request, event_type="totp_enrollment_started", result="success",
                               actor_user_id=int(user["id"]), metadata={"administrator_required": bool(fresh["is_admin"])})
     core._clear_failed_verification(rules)
@@ -278,15 +293,31 @@ async def enable_totp(body: TOTPVerifyIn, request: core.Request, response: core.
         fresh = c.execute("SELECT * FROM users WHERE id=? AND is_active=1", (user["id"],)).fetchone()
         if not fresh or fresh["totp_enabled"] or not fresh["totp_pending_secret_enc"]:
             raise core.HTTPException(400, "Authenticator setup expired. Start setup again.")
-        secret = core._totp_fernet().decrypt(bytes(fresh["totp_pending_secret_enc"])).decode("ascii")
+        expected_pending_secret_enc = bytes(fresh["totp_pending_secret_enc"])
+        secret = core._totp_fernet().decrypt(expected_pending_secret_enc).decode("ascii")
         counter = core._verify_totp(secret, body.code, last_counter=fresh["totp_last_counter"])
         if counter is None:
             core._record_failed_verification(rules, request, int(user["id"]))
             core._audit_security_event(c, request, event_type="totp_enrollment_completed", result="failure",
                                   actor_user_id=int(user["id"]), metadata={"reason": "invalid_code"})
             raise core.HTTPException(400, "The code is incorrect, expired, or already used. Try the current code.")
-        c.execute("UPDATE users SET totp_enabled=1,totp_secret_enc=totp_pending_secret_enc,"
-                  "totp_pending_secret_enc=NULL,totp_last_counter=? WHERE id=?", (counter, user["id"]))
+
+        if core.get_database_backend().name == "postgresql":
+            completed = bool(c.execute(
+                "SELECT xaciona.pg9_member_complete_totp_enrollment(?,?,?)",
+                (int(user["id"]), expected_pending_secret_enc, int(counter)),
+            ).fetchone()[0])
+            if not completed:
+                raise core.HTTPException(
+                    400,
+                    "Authenticator setup expired. Start setup again.",
+                )
+        else:
+            c.execute(
+                "UPDATE users SET totp_enabled=1,totp_secret_enc=totp_pending_secret_enc,"
+                "totp_pending_secret_enc=NULL,totp_last_counter=? WHERE id=?",
+                (counter, user["id"]),
+            )
         codes = core._generate_recovery_codes(c, int(user["id"]))
         revoked_ids, old_session_id = core._rotate_current_session(c, context, request, response)
         c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
@@ -323,15 +354,48 @@ async def disable_totp(request: core.Request, response: core.Response,
         c.execute("BEGIN IMMEDIATE")
         fresh = c.execute("SELECT totp_enabled FROM users WHERE id=?", (user["id"],)).fetchone()
         if fresh and fresh["totp_enabled"]:
-            c.execute("UPDATE users SET totp_enabled=0,totp_secret_enc=NULL,totp_pending_secret_enc=NULL,totp_last_counter=-1 WHERE id=?",
-                      (user["id"],))
-            c.execute("DELETE FROM totp_recovery_codes WHERE user_id=?", (user["id"],))
-            c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
-            c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (user["id"],))
-            revoked_ids = [r[0] for r in c.execute("SELECT session_id FROM sessions WHERE user_id=? AND session_id<>?",
-                                                   (user["id"], current_session_id)).fetchall()]
-            c.execute("DELETE FROM sessions WHERE user_id=? AND session_id<>?", (user["id"], current_session_id))
-            core._audit_security_event(c, request, event_type="totp_disabled", result="success", actor_user_id=int(user["id"]))
+            if core.get_database_backend().name == "postgresql":
+                outcome = str(c.execute(
+                    "SELECT xaciona.pg9_member_disable_totp(?)",
+                    (int(user["id"]),),
+                ).fetchone()[0])
+
+                if outcome == "administrator_must_keep_totp":
+                    raise core.HTTPException(
+                        403,
+                        "Global administrators must keep two-factor authentication enabled. Demote this account first.",
+                    )
+                if outcome == "not_found":
+                    raise core.HTTPException(409, "Account security state changed. Refresh and try again.")
+                if outcome not in ("disabled", "already_disabled"):
+                    raise RuntimeError(f"Unexpected PostgreSQL TOTP-disable result: {outcome!r}")
+                changed = outcome == "disabled"
+            else:
+                c.execute(
+                    "UPDATE users SET totp_enabled=0,totp_secret_enc=NULL,"
+                    "totp_pending_secret_enc=NULL,totp_last_counter=-1 WHERE id=?",
+                    (user["id"],),
+                )
+                changed = True
+
+            if changed:
+                c.execute("DELETE FROM totp_recovery_codes WHERE user_id=?", (user["id"],))
+                c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
+                c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (user["id"],))
+                revoked_ids = [r[0] for r in c.execute(
+                    "SELECT session_id FROM sessions WHERE user_id=? AND session_id<>?",
+                    (user["id"], current_session_id),
+                ).fetchall()]
+                c.execute(
+                    "DELETE FROM sessions WHERE user_id=? AND session_id<>?",
+                    (user["id"], current_session_id),
+                )
+                core._audit_security_event(
+                    c, request, event_type="totp_disabled",
+                    result="success", actor_user_id=int(user["id"]),
+                )
+            else:
+                revoked_ids = []
         else:
             revoked_ids = []
     for revoked_id in revoked_ids:

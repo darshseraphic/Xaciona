@@ -78,6 +78,7 @@ docker compose ps
 ```
 
 The GitHub Actions CI workflow validates the Python test suite on Ubuntu and
-Windows and builds the container image. It deliberately does not publish an
-image, deploy to a server, switch the database backend, or perform a production
-cutover. Those actions require separate operational authorization.
+Windows, checks the Compose configuration, and builds the container image. It
+does not publish an image, deploy a server, switch the database backend, access
+staging/production data, or perform a production cutover. PostgreSQL runtime and
+recovery acceptance remain controlled operator procedures.

@@ -29,6 +29,10 @@ from .postgresql_security_migration_sql import (
     PG7_SECURITY_FUNCTIONS_SQL,
     PG7_AUTH_RUNTIME_PRIVILEGES_SQL,
 )
+from .postgresql_pg9_admin_migration_sql import PG9_ADMIN_ACCOUNT_OPERATIONS_SQL
+from .postgresql_pg92_delete_migration_sql import PG92_SCOPED_ACCOUNT_DELETION_SQL
+from .postgresql_pg92_member_security_sql import PG92_MEMBER_SECURITY_SQL
+from .postgresql_pg92_member_delete_cleanup_sql import PG92_MEMBER_DELETE_CLEANUP_SQL
 
 MIGRATION_TABLE = "xaciona_schema_migrations"
 MIGRATOR_ROLE = "xaciona_migrator"
@@ -145,6 +149,46 @@ def _apply_pg7_auth_runtime_privileges(connection: DatabaseConnection, backend: 
     connection.execute_script(PG7_AUTH_RUNTIME_PRIVILEGES_SQL)
 
 
+_PG9_ADMIN_ACCOUNT_OPERATIONS_CHECKSUM = hashlib.sha256(
+    PG9_ADMIN_ACCOUNT_OPERATIONS_SQL.encode("utf-8")
+).hexdigest()
+
+
+def _apply_pg9_admin_account_operations(connection: DatabaseConnection, backend: Any) -> None:
+    """Install narrowly scoped SECURITY DEFINER account-management operations."""
+    connection.execute_script(PG9_ADMIN_ACCOUNT_OPERATIONS_SQL)
+
+
+_PG92_SCOPED_ACCOUNT_DELETION_CHECKSUM = hashlib.sha256(
+    PG92_SCOPED_ACCOUNT_DELETION_SQL.encode("utf-8")
+).hexdigest()
+
+
+def _apply_pg92_scoped_account_deletion(connection: DatabaseConnection, backend: Any) -> None:
+    """Move registration cleanup into the scoped SECURITY DEFINER deletion function."""
+    connection.execute_script(PG92_SCOPED_ACCOUNT_DELETION_SQL)
+
+
+_PG92_MEMBER_SECURITY_CHECKSUM = hashlib.sha256(
+    PG92_MEMBER_SECURITY_SQL.encode("utf-8")
+).hexdigest()
+
+
+def _apply_pg92_scoped_member_security(connection: DatabaseConnection, backend: Any) -> None:
+    """Install scoped member password and TOTP security operations."""
+    connection.execute_script(PG92_MEMBER_SECURITY_SQL)
+
+
+_PG92_MEMBER_DELETE_CLEANUP_CHECKSUM = hashlib.sha256(
+    PG92_MEMBER_DELETE_CLEANUP_SQL.encode("utf-8")
+).hexdigest()
+
+
+def _apply_pg92_member_delete_cleanup(connection: DatabaseConnection, backend: Any) -> None:
+    """Install the narrow PostgreSQL boundary for self-delete child-row cleanup."""
+    connection.execute_script(PG92_MEMBER_DELETE_CLEANUP_SQL)
+
+
 POSTGRESQL_MIGRATIONS: tuple[PostgreSQLMigration, ...] = (
     PostgreSQLMigration(
         version="0001",
@@ -171,6 +215,34 @@ POSTGRESQL_MIGRATIONS: tuple[PostgreSQLMigration, ...] = (
         name="pg7_authentication_runtime_privileges",
         apply=_apply_pg7_auth_runtime_privileges,
         checksum=_PG7_AUTH_RUNTIME_PRIVILEGES_CHECKSUM,
+        transactional=True,
+    ),
+    PostgreSQLMigration(
+        version="0005",
+        name="pg91_scoped_administrator_account_operations",
+        apply=_apply_pg9_admin_account_operations,
+        checksum=_PG9_ADMIN_ACCOUNT_OPERATIONS_CHECKSUM,
+        transactional=True,
+    ),
+    PostgreSQLMigration(
+        version="0006",
+        name="pg92_scoped_account_deletion_cleanup",
+        apply=_apply_pg92_scoped_account_deletion,
+        checksum=_PG92_SCOPED_ACCOUNT_DELETION_CHECKSUM,
+        transactional=True,
+    ),
+    PostgreSQLMigration(
+        version="0007",
+        name="pg92_scoped_member_security_operations",
+        apply=_apply_pg92_scoped_member_security,
+        checksum=_PG92_MEMBER_SECURITY_CHECKSUM,
+        transactional=True,
+    ),
+    PostgreSQLMigration(
+        version="0008",
+        name="pg92_scoped_member_account_cleanup",
+        apply=_apply_pg92_member_delete_cleanup,
+        checksum=_PG92_MEMBER_DELETE_CLEANUP_CHECKSUM,
         transactional=True,
     ),
 )

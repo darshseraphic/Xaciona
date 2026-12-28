@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#070707">
+  <title>SPECRI · LAN connection check</title>
+  <link rel="stylesheet" href="/lan-check.css">
+  <script src="/lan-check.js" defer></script>
+</head>
+<body>
+  <main class="page">
+    <header class="brand-row">
+      <img src="/assets/specri-mark.png" alt="" width="38" height="38">
+      <div><strong>SPECRI</strong><span>LOCAL NETWORK DIAGNOSTICS</span></div>
+    </header>
+
+    <section class="intro">
+      <p class="eyebrow">DEVICE CONNECTION TEST</p>
+      <h1>Can this device reach SPECRI?</h1>
+      <p class="lede">Run this page on each phone, tablet or computer you plan to use. It checks the current browser-to-host connection and reports browser capabilities.</p>
+      <div class="origin"><span>TESTING HOST</span><code id="origin">Checking…</code></div>
+    </section>
+
+    <section class="results" aria-live="polite" aria-busy="true" id="results">
+      <article class="result-card" id="health-card"><div class="result-top"><h2>Host connection</h2><span class="badge pending" id="health-status">Checking</span></div><p id="health-detail">Requesting the SPECRI health endpoint.</p></article>
+      <article class="result-card" id="latency-card"><div class="result-top"><h2>Response time</h2><span class="badge pending" id="latency-status">Checking</span></div><p id="latency-detail">Measuring a same-origin request.</p></article>
+      <article class="result-card" id="secure-card"><div class="result-top"><h2>Secure browser context</h2><span class="badge pending" id="secure-status">Checking</span></div><p id="secure-detail">Checking whether this origin is trusted for browser media APIs.</p></article>
+      <article class="result-card" id="media-card"><div class="result-top"><h2>Media capabilities</h2><span class="badge pending" id="media-status">Checking</span></div><p id="media-detail">Checking camera, microphone and screen-capture API availability. No permission is requested.</p></article>
+      <article class="result-card" id="storage-card"><div class="result-top"><h2>Browser storage</h2><span class="badge pending" id="storage-status">Checking</span></div><p id="storage-detail">Checking whether local browser storage is available.</p></article>
+      <article class="result-card" id="viewport-card"><div class="result-top"><h2>Screen and browser</h2><span class="badge pending" id="viewport-status">Checking</span></div><p id="viewport-detail">Reading the viewport and browser details.</p></article>
+    </section>
+
+    <section class="actions">
+      <button class="primary" id="retry" type="button">Run checks again</button>
+      <p id="summary">Checks are running…</p>
+    </section>
+
+    <footer>
+      <p><strong>What this page does not prove:</strong> it cannot test communication with a second participant, Wi-Fi client isolation, firewall rules on other devices, or live audio/video quality. Complete the manual two-device test described in docs/REAL_DEVICE_LAN_TESTING.md in the SPECRI repository.</p>
+      <p>SPECRI · Local-first collaboration · <a href="/">Open application</a></p>
+    </footer>
+  </main>
+</body>
+</html>

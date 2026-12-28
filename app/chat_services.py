@@ -15,19 +15,55 @@ def check_password(pw: str) -> str:
         raise core.HTTPException(422, f"Password must be at least {core.MIN_PASSWORD_CHARS} characters")
     return pw
 
-def create_user(c, username, password, display_name, is_admin=False) -> int:
+def create_user(
+    c, username, password, display_name, is_admin=False, *, actor_user_id: int | None = None
+) -> int:
     username = check_username(username)
     check_password(password)
+    password_hash = core.hash_password(password)
+    display_name = (display_name or username).strip()[:60] or username
+    created_at = core.now()
+
     try:
-        cur = c.execute(
-            "INSERT INTO users (username, display_name, password_hash, is_admin, created_at) VALUES (?,?,?,?,?) RETURNING id",
-            (username, (display_name or username).strip()[:60] or username,
-             core.hash_password(password), int(is_admin), core.now()))
+        if core.get_database_backend().name == "postgresql":
+            # Browser first-admin bootstrap is separately prohibited on PostgreSQL.
+            # Normal administrator-created members use the narrow SECURITY DEFINER
+            # function instead of direct INSERT privilege on xaciona.users.
+            if is_admin or actor_user_id is None:
+                raise core.HTTPException(
+                    503,
+                    "PostgreSQL account provisioning requires the controlled administrator workflow.",
+                )
+
+            created = c.execute(
+                "SELECT xaciona.pg9_create_member_for_admin(?,?,?,?,?,?,?,?)",
+                (
+                    int(actor_user_id),
+                    username,
+                    display_name,
+                    password_hash,
+                    created_at,
+                    "",
+                    None,
+                    None,
+                ),
+            ).fetchone()
+            if not created:
+                raise RuntimeError("The PostgreSQL administrator-create function returned no account ID.")
+            uid = int(created[0])
+        else:
+            cur = c.execute(
+                "INSERT INTO users (username, display_name, password_hash, is_admin, created_at) "
+                "VALUES (?,?,?,?,?) RETURNING id",
+                (username, display_name, password_hash, int(is_admin), created_at),
+            )
+            uid = cur.lastrowid
+
     except Exception as exc:
         if not is_database_integrity_error(exc):
             raise
         raise core.HTTPException(409, "That username is already taken") from exc
-    uid = cur.lastrowid
+
     c.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (uid,))
     general = c.execute("SELECT id FROM groups WHERE name = 'General' AND kind = 'chat'").fetchone()
     if general:

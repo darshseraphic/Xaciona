@@ -36,7 +36,22 @@ async def change_password(body: PasswordIn, request: core.Request, response: cor
             "SELECT session_id FROM sessions WHERE user_id=? AND session_id<>?",
             (user["id"], current_session["session_id"]),
         ).fetchall()]
-        c.execute("UPDATE users SET password_hash=? WHERE id=?", (core.hash_password(body.new_password), user["id"]))
+        new_password_hash = core.hash_password(body.new_password)
+        if core.get_database_backend().name == "postgresql":
+            changed = bool(c.execute(
+                "SELECT xaciona.pg9_member_change_password(?,?)",
+                (int(user["id"]), new_password_hash),
+            ).fetchone()[0])
+            if not changed:
+                raise core.HTTPException(
+                    409,
+                    "Account security state changed. Refresh and try again.",
+                )
+        else:
+            c.execute(
+                "UPDATE users SET password_hash=? WHERE id=?",
+                (new_password_hash, user["id"]),
+            )
         c.execute("DELETE FROM sessions WHERE user_id=? AND session_id<>?",
                   (user["id"], current_session["session_id"]))
         rotated_at = core.now()
@@ -78,20 +93,47 @@ async def delete_my_account(body: DeleteAccountIn, response: core.Response,
         # Preserve historical messages and file ownership references, but remove
         # credentials and personal profile data so this account can no longer be used.
         tombstone_username = f"deleted_{user['id']}_{core.uuid.uuid4().hex[:10]}"
-        c.execute("UPDATE users SET username=?, display_name='Deleted User', bio='', avatar_mime=NULL, "
-                  "avatar_blob=NULL, password_hash=?, is_admin=0, is_active=0, deactivated_until=NULL, "
-                  "totp_enabled=0,totp_secret_enc=NULL,totp_pending_secret_enc=NULL,totp_last_counter=-1 "
-                  "WHERE id=?", (tombstone_username, core.hash_password(core.uuid.uuid4().hex), user["id"]))
-        c.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
-        c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
-        c.execute("DELETE FROM user_settings WHERE user_id=?", (user["id"],))
-        c.execute("DELETE FROM privacy_exceptions WHERE user_id=? OR excluded_user_id=?", (user["id"], user["id"]))
-        c.execute("DELETE FROM blocked_users WHERE blocker_id=? OR blocked_id=?", (user["id"], user["id"]))
-        c.execute("DELETE FROM uploads WHERE user_id=?", (user["id"],))
+        tombstone_password_hash = core.hash_password(core.uuid.uuid4().hex)
+
+        if core.get_database_backend().name == "postgresql":
+            # Migration 0008 combines the established 0007 tombstone operation
+            # with dependent-row cleanup inside one narrowly scoped
+            # SECURITY DEFINER transaction. xaciona_app receives no broad
+            # DELETE privileges on the protected account tables.
+            outcome = str(c.execute(
+                "SELECT xaciona.pg9_member_delete_account(?,?,?)",
+                (int(user["id"]), tombstone_username, tombstone_password_hash),
+            ).fetchone()[0])
+
+            if outcome == "last_active_admin":
+                raise core.HTTPException(
+                    409,
+                    "Add another administrator before deleting the only admin account",
+                )
+            if outcome != "tombstoned":
+                if outcome == "not_found":
+                    raise core.HTTPException(404, "Account not found")
+                raise RuntimeError(f"Unexpected PostgreSQL account-deletion result: {outcome!r}")
+        else:
+            # SQLite retains its existing direct-SQL cleanup behavior.
+            c.execute(
+                "UPDATE users SET username=?, display_name='Deleted User', bio='', avatar_mime=NULL, "
+                "avatar_blob=NULL, password_hash=?, is_admin=0, is_active=0, deactivated_until=NULL, "
+                "totp_enabled=0,totp_secret_enc=NULL,totp_pending_secret_enc=NULL,totp_last_counter=-1 "
+                "WHERE id=?",
+                (tombstone_username, tombstone_password_hash, user["id"]),
+            )
+            c.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+            c.execute("DELETE FROM login_challenges WHERE user_id=?", (user["id"],))
+            c.execute("DELETE FROM user_settings WHERE user_id=?", (user["id"],))
+            c.execute("DELETE FROM privacy_exceptions WHERE user_id=? OR excluded_user_id=?", (user["id"], user["id"]))
+            c.execute("DELETE FROM blocked_users WHERE blocker_id=? OR blocked_id=?", (user["id"], user["id"]))
+            c.execute("DELETE FROM uploads WHERE user_id=?", (user["id"],))
+            c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (user["id"],))
+            c.execute("DELETE FROM totp_recovery_codes WHERE user_id=?", (user["id"],))
+
         core._audit_security_event(c, request, event_type="account_deleted", result="success",
                               actor_user_id=int(user["id"]), action_scope="account.delete.v2")
-        c.execute("DELETE FROM security_verification_grants WHERE user_id=?", (user["id"],))
-        c.execute("DELETE FROM totp_recovery_codes WHERE user_id=?", (user["id"],))
     response.delete_cookie(core.COOKIE, path="/")
     clear_csrf_cookie(response, secure=request.url.scheme == "https")
     await core.hub.kick(user["id"])
