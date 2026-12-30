@@ -15,25 +15,28 @@ ORCHESTRATOR = (WINDOWS_SCRIPTS / "ensure-postgresql-stack.ps1").read_text(encod
 PROVISIONER = (WINDOWS_SCRIPTS / "ensure-postgresql.ps1").read_text(encoding="utf-8-sig")
 
 
-def test_batch_launcher_runs_the_complete_bootstrap_on_normal_double_click():
-    bootstrap_call = 'bootstrap\\windows\\bootstrap-xaciona.ps1'
-    assert bootstrap_call in START_BAT
-    assert START_BAT.index(bootstrap_call) < START_BAT.index('run.py --https %*')
-    assert 'if /I "%~1"=="--prepare-postgresql" goto prepare_postgresql' in START_BAT
-    assert 'if /I "%~1"=="--download-postgresql" goto download_postgresql' in START_BAT
+def test_batch_launcher_uses_private_native_postgres_by_default():
+    default = START_BAT.split("\n:prepare", 1)[0]
+    assert 'set "NATIVE_COMMAND=start"' in default
+    assert "goto bootstrap" in default
+    assert r"bootstrap\windows\bootstrap-xaciona.ps1" in START_BAT
+    assert "-RuntimeOnly" in START_BAT
+    assert "-m deployment.windows_native %NATIVE_COMMAND%" in START_BAT
+    assert 'if /I "%~1"=="--prepare-postgresql" goto prepare' in START_BAT
     assert 'if /I "%~1"=="--sqlite-only" goto sqlite_only' in START_BAT
     assert 'set "XACIONA_SKIP_POSTGRESQL_SETUP=1"' in START_BAT
     assert 'set "XACIONA_DB_BACKEND=sqlite"' in START_BAT
-    assert '".venv\\Scripts\\python.exe" run.py --https %*' in START_BAT
-    assert 'Usage: start.bat [--help' in START_BAT
+    assert '".venv\\Scripts\\python.exe" run.py --https' in START_BAT
+    assert 'Usage: start.bat [--check' in START_BAT
 
 
-def test_bootstrap_automatically_invokes_postgresql_stack_but_keeps_sqlite_active():
-    assert "ensure-postgresql-stack.ps1" in BOOTSTRAP
+def test_native_launcher_owns_postgresql_and_sqlite_requires_explicit_selection():
+    assert "-m deployment.windows_native %NATIVE_COMMAND%" in START_BAT
+    assert "-RuntimeOnly" in START_BAT
     assert "XACIONA_SKIP_POSTGRESQL_SETUP" in BOOTSTRAP
-    assert "PostgreSQLProvisioning = $postgreSQLProvisioning" in BOOTSTRAP
+    assert "$env:XACIONA_DB_BACKEND -ne 'sqlite'" in BOOTSTRAP
     assert "ActiveDatabaseBackend = 'sqlite'" in BOOTSTRAP
-    assert "PG-3.6 through PG-3.9 and PG-10 acceptance" in BOOTSTRAP
+    assert "ensure-postgresql-stack.ps1" not in BOOTSTRAP
 
 
 def test_postgresql_stack_contains_the_full_automatic_provisioning_path():
@@ -110,12 +113,10 @@ def test_orchestrator_runs_database_setup_in_dependency_order():
 
 
 def test_default_startup_does_not_require_manual_postgresql_commands():
-    # The default branch invokes the bootstrap; the bootstrap invokes the
-    # complete PostgreSQL orchestrator before run.py. Explicit flags are only
-    # alternate/operator modes, not prerequisites for normal startup.
-    assert 'if /I "%~1"=="--prepare-postgresql" goto prepare_postgresql' in START_BAT
-    default_start = START_BAT[:START_BAT.index(':download_postgresql')]
-    assert r'bootstrap\windows\bootstrap-xaciona.ps1' in default_start
-    assert 'run.py --https %*' in default_start
-    assert 'ensure-postgresql-stack.ps1' in BOOTSTRAP
-    assert 'XACIONA_SKIP_POSTGRESQL_SETUP' in BOOTSTRAP
+    assert 'set "NATIVE_COMMAND=start"' in START_BAT
+    assert r'scripts\deploy\setup.ps1' in START_BAT  # Explicit --compose only.
+    assert "[switch]$RuntimeOnly" in BOOTSTRAP and "if ($RuntimeOnly)" in BOOTSTRAP
+    setup = (ROOT / "scripts/deploy/setup.ps1").read_text(encoding="utf-8")
+    assert "@('compose', '-p', $project, 'up', '--build', '-d', '--wait'" in setup
+    assert "& docker @arguments" in setup
+    assert 'XACIONA_SKIP_POSTGRESQL_SETUP' in START_BAT

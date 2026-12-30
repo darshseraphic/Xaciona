@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "notes": "Copy to pg94-oa1-exceptions.json only after reviewing OA-1. Blank/false values approve nothing. Exceptions accept an observed host deviation; they do not remediate it.",
+  "postgres_service_exception": {
+    "approved": false,
+    "host_name": "",
+    "service_name": "",
+    "service_account": "",
+    "service_account_sid": "",
+    "data_directory": "",
+    "approved_by": "",
+    "rationale": ""
+  },
+  "application_data_reader_exception": {
+    "approved": false,
+    "host_name": "",
+    "data_directory": "",
+    "group_name": "",
+    "group_sid": "",
+    "members": [],
+    "accepted_rights": "ReadAndExecute, Synchronize",
+    "approved_by": "",
+    "rationale": ""
+  }
+}

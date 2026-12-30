@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = PROJECT_ROOT / ".github" / "workflows" / "ci.yml"
 DEV_REQUIREMENTS = PROJECT_ROOT / "requirements-dev.txt"
@@ -25,27 +24,36 @@ def test_public_ci_runs_for_push_pull_request_and_manual_validation() -> None:
 
 def test_python_ci_is_sqlite_isolated_and_publishes_test_reports() -> None:
     workflow = _workflow_text()
-    dev_requirements = DEV_REQUIREMENTS.read_text(encoding="utf-8").lower()
-
+    requirements = DEV_REQUIREMENTS.read_text(encoding="utf-8").lower()
     assert "XACIONA_DB_BACKEND: sqlite" in workflow
     assert "python -m pytest tests/ -q" in workflow
+    assert "--tb=long" in workflow
     assert "--junitxml=test-results.xml" in workflow
     assert "--cov=app" in workflow
     assert "coverage.xml" in workflow
-    assert "actions/upload-artifact@v4" in workflow
-    assert "pytest-cov" in dev_requirements
+    assert "actions/upload-artifact@v7" in workflow
+    assert "pytest-cov>=7.1,<8" in requirements
+    assert "import pytest_cov, coverage" in workflow
+
+
+def test_public_ci_uses_node24_compatible_first_party_actions() -> None:
+    workflow = _workflow_text()
+    assert "actions/checkout@v7" in workflow
+    assert "actions/setup-python@v7" in workflow
+    assert "actions/setup-node@v7" in workflow
+    assert "actions/upload-artifact@v7" in workflow
 
 
 def test_public_ci_does_not_run_operator_only_postgresql_acceptance() -> None:
     workflow = _workflow_text().lower()
-    operator_only_markers = (
+    forbidden = (
         "pg9-run-runtimeacceptance.ps1",
-        "pg9-run-recovery",
+        "pg9-run-recoveryacceptance.ps1",
         "xaciona_pg42_test",
         "xaciona_pg92_migrator_password",
         "xaciona_app_password",
     )
-    for marker in operator_only_markers:
+    for marker in forbidden:
         assert marker not in workflow, f"Public CI must not depend on operator-only item: {marker}"
 
 

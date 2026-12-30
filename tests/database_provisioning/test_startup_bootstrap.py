@@ -56,29 +56,30 @@ def test_bootstrap_uses_local_venv_and_requirement_hash_to_avoid_reinstalling_ev
     assert "pip check" in script
 
 
-def test_one_click_batch_launcher_calls_bootstrap_before_running_application():
+def test_one_click_batch_launcher_calls_native_and_keeps_legacy_bootstrap():
     script = START_BAT.read_text(encoding="ascii")
     bootstrap_call = 'bootstrap\\windows\\bootstrap-xaciona.ps1'
     assert bootstrap_call in script
-    assert script.index(bootstrap_call) < script.index('run.py --https %*')
+    default = script.split("\n:prepare", 1)[0]
+    assert 'set "NATIVE_COMMAND=start"' in default
+    assert "run.py" not in default and "setup.ps1" not in default
+    assert "-RuntimeOnly" in script
+    assert script.index(bootstrap_call) < script.index('run.py --https')
     assert 'python 3.10 or newer was not found' not in script.lower()
-    assert 'if /I "%~1"=="--prepare-postgresql" goto prepare_postgresql' in script
+    assert 'if /I "%~1"=="--prepare-postgresql" goto prepare' in script
 
 
-def test_startup_prepares_postgresql_automatically_but_keeps_sqlite_as_application_backend():
+def test_bootstrap_delegates_postgresql_to_native_manager_and_requires_explicit_sqlite():
     script = BOOTSTRAP.read_text(encoding="utf-8")
-    stack = (ROOT / "scripts/database/windows/ensure-postgresql-stack.ps1").read_text(encoding="utf-8")
-    assert "ensure-postgresql-stack.ps1" in script
+    launcher = START_BAT.read_text(encoding="ascii")
+    native = (ROOT / "deployment/windows_native.py").read_text(encoding="utf-8")
+    assert 'set "NATIVE_COMMAND=start"' in launcher
+    assert "-m deployment.windows_native %NATIVE_COMMAND%" in launcher
+    assert "start_pg(paths, marker, creds)" in native
+    assert 'run_worker("_provision")' in native
     assert "XACIONA_SKIP_POSTGRESQL_SETUP" in script
-    assert "if ($requestedBackend -eq 'postgresql')" in script
-    assert "PG-3.6 through PG-3.9 and PG-10 acceptance" in script
-    assert "PostgreSQLProvisioning = $postgreSQLProvisioning" in script
-    for required in (
-        "ensure-postgresql.ps1", "initialize-xaciona-database.ps1",
-        "postgresql_schema.sql", "apply-postgresql-migrations.ps1",
-        "--schema-check", "--compatibility-smoke", "ActiveApplicationDatabase = 'SQLite'",
-    ):
-        assert required in stack
+    assert "$env:XACIONA_DB_BACKEND -ne 'sqlite'" in script
+    assert '"xaciona_app"' in native or '"xaciona_" + role' in native
 
 
 def test_runtime_marker_contains_no_secrets_or_credentials():
@@ -115,8 +116,8 @@ def test_pg2_acceptance_harness_tests_startup_and_requires_explicit_postgresql_c
 def test_readme_describes_the_single_windows_entry_point_and_postgresql_boundary():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "Double-click `start.bat`" in readme
-    assert "does not add Python to the machine-wide `PATH`" in readme
+    assert "Docker and a system PostgreSQL installation are unnecessary" in readme
     assert "start.bat --prepare-postgresql" in readme
-    assert "automatically detects and prepares PostgreSQL 18" in readme
+    assert "private PostgreSQL 18.7 cluster" in readme
     assert "start.bat --sqlite-only" in readme
-    assert "The application remains on SQLite" in readme
+    assert "Existing SQLite data is preserved" in readme

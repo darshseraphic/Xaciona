@@ -182,7 +182,7 @@ def _validate_pg71_report(path: Path, target_database: str, data_dir: Path) -> d
     if app_role.get("migration_ledger_access") is not False:
         raise PG72Error("PG-7.1 did not confirm migration-ledger isolation.")
     pg6 = report.get("prerequisites", {}).get("pg6", {})
-    if pg6.get("data_report", {}).get("status") != "passed_with_scope_exclusions":
+    if pg6.get("data_report", {}).get("status") not in {"passed_with_scope_exclusions", "passed"}:
         raise PG72Error("PG-6 data verification prerequisite is not accepted.")
     if pg6.get("runtime_report", {}).get("status") != "passed":
         raise PG72Error("PG-6 runtime acceptance prerequisite did not pass.")
@@ -450,7 +450,8 @@ def run_pg72(*, sqlite_path: Path, data_directory: Path, pg71_report: Path,
         loopback = ipaddress.ip_address(host).is_loopback
     except ValueError:
         loopback = host.lower() == "localhost"
-    if not loopback or settings.postgres_port != 5432:
+    from tools.database_migration.pg7_rehearsal_target import permits_disposable_port
+    if not loopback or (settings.postgres_port != 5432 and not permits_disposable_port(settings)):
         raise PG72Error("PG-7.2 only permits the local staging PostgreSQL listener on loopback port 5432.")
 
     sqlite_path = Path(os.path.abspath(os.fspath(sqlite_path)))

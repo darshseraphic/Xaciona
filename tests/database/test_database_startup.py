@@ -116,7 +116,7 @@ def test_schema_introspection_is_delegated_to_backend_not_connection_sql(tmp_pat
     from app.database.backends.sqlite import SQLiteBackend
     from app.database.config import load_database_settings
 
-    settings = load_database_settings({"XACIONACHAT_DATA": str(tmp_path)})
+    settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite", "XACIONACHAT_DATA": str(tmp_path)})
     backend = SQLiteBackend(settings)
     connection = backend.connect()
     try:

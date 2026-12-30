@@ -259,13 +259,14 @@ Describe 'XACIONA one-click startup bootstrap scripts' {
         $info.Compatible | Should -BeTrue
     }
 
-    It 'prepares PostgreSQL automatically while keeping SQLite as the selected application backend' {
+    It 'starts the private PostgreSQL runtime by default and leaves SQLite explicit' {
         $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
         $bootstrap = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts\bootstrap\windows\bootstrap-xaciona.ps1') -Raw
-        $bootstrap | Should -Match 'ensure-postgresql-stack.ps1'
-        $bootstrap | Should -Match 'XACIONA_SKIP_POSTGRESQL_SETUP'
-        $bootstrap | Should -Match "ActiveApplicationBackend = 'sqlite'"
-        $bootstrap | Should -Match 'PG-3.6 through PG-3.9 and PG-10 acceptance'
+        $launcher = Get-Content -LiteralPath (Join-Path $repoRoot 'start.bat') -Raw
+        $bootstrap | Should -Match 'RuntimeOnly'
+        $launcher | Should -Match 'set "NATIVE_COMMAND=start"'
+        $launcher | Should -Match 'deployment.windows_native'
+        $launcher | Should -Match 'set "XACIONA_DB_BACKEND=sqlite"'
     }
 }
 
@@ -304,14 +305,14 @@ Describe 'XACIONA PostgreSQL module-scope preflight' {
     }
 
     It 'loads and invokes installer module functions without starting the installer' {
-        $scriptPath = Join-Path $script:DatabaseScripts 'install-postgresql.ps1'
+        $scriptPath = Join-Path $PSScriptRoot '..\..\..\scripts\database\windows\install-postgresql.ps1'
         $result = & $scriptPath -ValidateModulesOnly
         $result.Status | Should -Be 'ModulePreflightPassed'
         $result.InstallerExecuted | Should -BeFalse
     }
 
     It 'loads and invokes service-manager module functions without touching Windows services' {
-        $scriptPath = Join-Path $script:DatabaseScripts 'ensure-postgresql-service.ps1'
+        $scriptPath = Join-Path $PSScriptRoot '..\..\..\scripts\database\windows\ensure-postgresql-service.ps1'
         $resultText = & $scriptPath -ValidateModulesOnly -AsJson | Out-String
         $result = $resultText | ConvertFrom-Json
         $result.Status | Should -Be 'ModulePreflightPassed'
@@ -319,7 +320,7 @@ Describe 'XACIONA PostgreSQL module-scope preflight' {
     }
 
     It 'loads and invokes database-initializer module functions without connecting to PostgreSQL' {
-        $scriptPath = Join-Path $script:DatabaseScripts 'initialize-xaciona-database.ps1'
+        $scriptPath = Join-Path $PSScriptRoot '..\..\..\scripts\database\windows\initialize-xaciona-database.ps1'
         $resultText = & $scriptPath -ValidateModulesOnly -AsJson | Out-String
         $result = $resultText | ConvertFrom-Json
         $result.Status | Should -Be 'ModulePreflightPassed'

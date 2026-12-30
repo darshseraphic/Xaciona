@@ -117,7 +117,7 @@ def test_connection_budget_requires_a_positive_integer_process_count(process_cou
 
 
 def test_sqlite_settings_cannot_be_mistaken_for_a_postgresql_pool_budget():
-    settings = load_database_settings({})
+    settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite"})
     with pytest.raises(ValueError, match="requires the PostgreSQL backend"):
         settings.estimated_postgres_pool_connection_budget()
 

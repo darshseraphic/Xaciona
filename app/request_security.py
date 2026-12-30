@@ -17,6 +17,7 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from .audit import record_standalone_event
 import logging
+import threading
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 CSRF_COOKIE = "oc_csrf"
@@ -24,6 +25,26 @@ CSRF_HEADER = "x-xaciona-csrf"
 SETUP_TOKEN_HEADER = "x-xaciona-setup-token"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 DEFAULT_ALLOWED_HOSTS = ("localhost", "127.0.0.1", "::1", "xaciona.local")
+_runtime_hosts: set[str] = set()
+_runtime_hosts_lock = threading.Lock()
+
+
+def runtime_hosts():
+    with _runtime_hosts_lock:
+        return tuple(_runtime_hosts)
+
+
+def set_runtime_host(address, enabled):
+    """Register a single verified LAN IP while its listener is active."""
+    ip = ipaddress.ip_address(address)
+    if ip.version != 4 or not any(ip in ipaddress.ip_network(n) for n in
+                                  ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise ValueError("A private IPv4 address is required")
+    with _runtime_hosts_lock:
+        if enabled:
+            _runtime_hosts.add(str(ip))
+        else:
+            _runtime_hosts.discard(str(ip))
 _HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", re.IGNORECASE)
 
 
@@ -74,6 +95,7 @@ def _header_values(scope: Scope, name: str) -> list[str]:
 
 def configured_allowed_hosts(raw: str | None = None) -> tuple[str, ...]:
     """Return normalized host patterns. Wildcards are opt-in and narrowly scoped."""
+    include_runtime = raw is None
     if raw is None:
         raw = os.environ.get("XACIONA_ALLOWED_HOSTS", ",".join(DEFAULT_ALLOWED_HOSTS))
     values = [part.strip() for part in raw.split(",") if part.strip()]
@@ -100,6 +122,8 @@ def configured_allowed_hosts(raw: str | None = None) -> tuple[str, ...]:
                 pattern = hostname
         if pattern not in normalized:
             normalized.append(pattern)
+    if include_runtime:
+        normalized.extend(host for host in runtime_hosts() if host not in normalized)
     return tuple(normalized)
 
 
@@ -132,7 +156,7 @@ class AllowedHostMiddleware:
         if scope["type"] not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
-        if host_allowed(scope, self.allowed_hosts):
+        if host_allowed(scope, self.allowed_hosts + runtime_hosts()):
             await self.app(scope, receive, send)
             return
         client = scope.get("client") or ("", 0)

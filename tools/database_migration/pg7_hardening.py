@@ -300,7 +300,7 @@ def run_pg76(*, target_database: str, staging_data_dir: Path,
                 raise PG76Error("Staged audit key has an invalid format.")
         applied = {v["version"] for v in versions}
         current = max(applied) if applied else None
-        pending = [m.version for m in POSTGRESQL_MIGRATIONS if m.version not in applied]
+        pending = [m.version for m in POSTGRESQL_MIGRATIONS[:4] if m.version not in applied]
         if mode == "dry_run":
             # Existing PG-7 staging databases already have 0003. Fresh staging
             # databases may still have 0002 and will receive both forward-only
@@ -337,7 +337,10 @@ def run_pg76(*, target_database: str, staging_data_dir: Path,
                 conn.execute("SET LOCAL lock_timeout='20s'")
                 conn.execute("SET LOCAL statement_timeout='600s'")
                 conn.execute("SET LOCAL synchronous_commit=on")
-                status = initialize_postgresql_schema_and_migrations(conn, backend)
+                # PG-7.6 authorizes through 0004 only. Later migrations require
+                # their own acceptance and must never be applied by this phase.
+                status = initialize_postgresql_schema_and_migrations(
+                    conn, backend, migrations=POSTGRESQL_MIGRATIONS[:4])
                 if status.current_version != "0004" or status.pending:
                     raise PG76Error("PostgreSQL authentication runtime privilege migration 0004 did not finish cleanly.")
             with backend.transaction() as conn:

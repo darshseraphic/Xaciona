@@ -7,6 +7,7 @@ transaction.  The module reuses PG-5.1's reviewed table specifications and
 canonical digest encoding; it does not alter application routes or schema.
 """
 from __future__ import annotations
+from .exclusive_publication import publish_exclusive
 
 import argparse
 import hashlib
@@ -538,20 +539,23 @@ def _write_report(path: Path, report: Mapping[str, Any]) -> None:
     if temporary.exists() or temporary.is_symlink():
         raise MessagingMigrationError("A partial PG-5 report already exists; inspect it before retrying.")
     payload = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+    created = False
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, destination)
+        created = publish_exclusive(temporary, destination)
     except FileExistsError as exc:
         raise MessagingMigrationError("The PG-5 report destination was created concurrently; no report was overwritten.") from exc
     except OSError as exc:
         raise MessagingMigrationError("The sanitized PG-5 report could not be written securely.") from exc
     finally:
         try:
-            temporary.unlink(missing_ok=True)
+            if created:
+                temporary.unlink(missing_ok=True)
         except OSError:
             pass
 

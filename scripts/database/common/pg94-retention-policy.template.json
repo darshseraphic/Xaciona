@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "backup_retention_days": null,
+  "log_retention_days": null,
+  "owner": "",
+  "enforcement": "",
+  "approved_by": "",
+  "approved_utc": "",
+  "notes": "Template only. This declaration does not create a scheduler, rotate logs, delete backups, or prove enforcement. Actual evidence must include the configured backup directory, log directory and a read-only Task Scheduler query."
+}

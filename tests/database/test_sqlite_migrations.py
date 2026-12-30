@@ -17,7 +17,7 @@ from app.database.errors import DatabaseMigrationError
 
 
 def _backend(tmp_path):
-    return SQLiteBackend(load_database_settings({"XACIONACHAT_DATA": str(tmp_path)}))
+    return SQLiteBackend(load_database_settings({"XACIONA_DB_BACKEND": "sqlite", "XACIONACHAT_DATA": str(tmp_path)}))
 
 
 def test_fresh_database_records_legacy_baseline_and_is_idempotent(tmp_path):

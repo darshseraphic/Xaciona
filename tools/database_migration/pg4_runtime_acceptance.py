@@ -7,6 +7,7 @@ probe rows are removed in finally; no real user's credentials or session tokens
 are inspected or emitted.
 """
 from __future__ import annotations
+from .exclusive_publication import publish_exclusive
 
 import hashlib
 import json
@@ -39,16 +40,19 @@ def _write_report(path: Path, report: dict[str, Any]) -> None:
     if temporary.exists() or temporary.is_symlink():
         raise RuntimeAcceptanceError("A partial PG-4.6 runtime report already exists.")
     payload = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+    created = False
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, destination)
+        created = publish_exclusive(temporary, destination)
     finally:
         try:
-            temporary.unlink(missing_ok=True)
+            if created:
+                temporary.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -115,12 +119,15 @@ def run_pg46_runtime_acceptance(*, report_path: Path) -> dict[str, Any]:
                 or identity["effective_role"] != "xaciona_owner"
             ):
                 raise RuntimeAcceptanceError("Migrator role identity does not match the PG-4.6 staging contract.")
-            row = connection.execute(
-                "SELECT id FROM xaciona.users WHERE is_active=1 ORDER BY is_admin,id LIMIT 1"
-            ).fetchone()
-            if row is None:
-                raise RuntimeAcceptanceError("PG-4.6 requires at least one active migrated account for the application session-resolver probe.")
-            probe_user_id = int(row["id"])
+            from .pg10_runtime_fixture_guard import account_fixture
+            probe_user_id = account_fixture(connection)
+            if probe_user_id is None:
+                row = connection.execute(
+                    "SELECT id FROM xaciona.users WHERE is_active=1 ORDER BY is_admin,id LIMIT 1"
+                ).fetchone()
+                if row is None:
+                    raise RuntimeAcceptanceError("PG-4.6 requires at least one active migrated account for the application session-resolver probe.")
+                probe_user_id = int(row["id"])
 
             now = int(time.time())
             connection.execute(
@@ -199,8 +206,9 @@ def run_pg46_runtime_acceptance(*, report_path: Path) -> dict[str, Any]:
                 "DELETE FROM xaciona.sessions WHERE token_hash IN (?,?)",
                 (valid_hash, expired_hash),
             )
-        report["probe"]["temporary_sessions_removed"] = max(0, int(delete_cursor.rowcount))
-        report["checks"]["probe_session_cleanup_count"] = int(delete_cursor.rowcount) == 2
+            removed = int(delete_cursor.rowcount)
+        report["probe"]["temporary_sessions_removed"] = max(0, removed)
+        report["checks"]["probe_session_cleanup_count"] = removed == 2
 
         # A fresh application backend must no longer resolve the revoked probe.
         # Keep the same import order as the first probe to avoid the

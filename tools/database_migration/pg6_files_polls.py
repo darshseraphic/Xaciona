@@ -6,6 +6,7 @@ private staging storage before their metadata transaction is committed. Redis is
 not used. Production cutover is never authorized by this migration.
 """
 from __future__ import annotations
+from .exclusive_publication import publish_exclusive
 
 import argparse
 import hashlib
@@ -538,17 +539,19 @@ def _target_digest_pg5(connection: Any, spec: TableSpec) -> tuple[int, str]:
     return count, digest.hexdigest()
 
 
-def _check_pg6_schema_migration(connection: Any, backend: Any, *, apply: bool) -> dict[str, Any]:
+def _check_pg6_schema_migration(connection: Any, backend: Any, *, apply: bool,
+                               rehearsal_boundary: bool = False) -> dict[str, Any]:
     from app.database.backends.postgresql_migrations import (
-        PG6_REQUIRED_INDEXES,
+        PG6_REQUIRED_INDEXES, POSTGRESQL_MIGRATIONS,
         initialize_postgresql_schema_and_migrations,
         postgresql_migration_status,
     )
 
+    registry = POSTGRESQL_MIGRATIONS[:2] if rehearsal_boundary else POSTGRESQL_MIGRATIONS
     if apply:
-        status = initialize_postgresql_schema_and_migrations(connection, backend)
+        status = initialize_postgresql_schema_and_migrations(connection, backend, migrations=registry)
     else:
-        status = postgresql_migration_status(connection, backend)
+        status = postgresql_migration_status(connection, backend, migrations=registry)
     rows = connection.execute(
         "SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname='xaciona'"
     ).fetchall()
@@ -749,10 +752,9 @@ def _copy_blob(source_dir: Path, target_dir: Path, blob_id: str, expected_size: 
         # Recheck the directory entry before atomic promotion.
         if target_path.exists() or target_path.is_symlink():
             raise PG6MigrationError("A destination blob appeared concurrently; refusing to overwrite it.")
-        # A hard-link promotion is atomic and never overwrites a concurrently
-        # created destination object (unlike POSIX rename/replace semantics).
-        os.link(part, target_path)
-        part.unlink()
+        # Publication is atomic and cannot overwrite a concurrent destination.
+        if publish_exclusive(part, target_path):
+            part.unlink()
         try:
             os.chmod(target_path, 0o600)
         except OSError:
@@ -980,11 +982,16 @@ def run_pg6(
     pg5_runtime_report: Path, report_path: Path, apply: bool = False,
     verify_only: bool = False, state_migration_report: Path | None = None,
     metadata_only: bool = False,
+    rehearsal_boundary: bool = False,
 ) -> dict[str, Any]:
     if apply and verify_only:
         raise PG6MigrationError("Choose only one mode: apply or verify-only.")
     mode = "apply" if apply else "verify_only" if verify_only else "dry_run"
     settings = load_database_settings()
+    if rehearsal_boundary:
+        from tools.database_migration.pg7_rehearsal_target import permits_disposable_port
+        if not permits_disposable_port(settings):
+            raise PG6MigrationError("A verified disposable rehearsal endpoint is required for a phase boundary.")
     pg5_report = _validate_pg5_acceptance(pg5_data_report, pg5_runtime_report, settings.postgres_database)
     source_db = _safe_regular_file(sqlite_path, "SQLite source database")
     source_files = _safe_directory(source_files_dir, "Source files directory")
@@ -1101,7 +1108,8 @@ def run_pg6(
         settings, backend, connection = _target_connect(read_only=True)
         target_preflight = _target_preflight(connection, source_digests, pg5_report, verify=verify_only)
         _check_target_file_dependencies(connection, source)
-        schema_migration = _check_pg6_schema_migration(connection, backend, apply=False)
+        schema_migration = _check_pg6_schema_migration(connection, backend, apply=False,
+                                                      rehearsal_boundary=rehearsal_boundary)
         if verify_only and schema_migration["pending_versions"]:
             raise PG6MigrationError("VerifyOnly found pending PostgreSQL schema migrations; complete schema migrations before verification.")
         report["target_preflight"] = target_preflight
@@ -1153,7 +1161,8 @@ def run_pg6(
             report["blob_reconciliation"] = blob_results
             # Start a fresh short database transaction only after blob verification.
             settings, backend, connection = _target_connect(read_only=False)
-            schema_migration_apply = _check_pg6_schema_migration(connection, backend, apply=True)
+            schema_migration_apply = _check_pg6_schema_migration(connection, backend, apply=True,
+                                                                rehearsal_boundary=rehearsal_boundary)
             report["schema_migration"] = schema_migration_apply
             target_counts = {name: _target_table_count(connection, name) for name in PG6_TABLES}
             if any(target_counts[name] != 0 for name in PG6_TABLES if name != "files"):

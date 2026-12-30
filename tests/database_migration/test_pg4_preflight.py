@@ -326,6 +326,7 @@ def _install_fake_psycopg(monkeypatch, connection: _FakePostgreSQLConnection):
 
 
 def test_postgresql_readiness_uses_read_only_transaction_and_restricted_app_role(monkeypatch) -> None:
+    import sys
     from types import SimpleNamespace
     from tools.database_migration import pg4_preflight
 
@@ -347,9 +348,15 @@ def test_postgresql_readiness_uses_read_only_transaction_and_restricted_app_role
         "database_temp": False,
     })
     _install_fake_psycopg(monkeypatch, connection)
+    options = {}
+    def connect(**kwargs):
+        options.update(kwargs)
+        return connection
+    monkeypatch.setattr(sys.modules["psycopg"], "connect", connect)
     monkeypatch.setattr(pg4_preflight, "load_database_settings", lambda: SimpleNamespace(
         postgres_database="xaciona_pg39_test", postgres_host="127.0.0.1", postgres_user="xaciona_app",
-        postgres_password="not-reported-test-secret", postgres_port=5432, postgres_ssl_mode="disable",
+        postgres_password="not-reported-test-secret", postgres_port=5432, postgres_ssl_mode="verify-full",
+        postgres_ssl_root_cert="synthetic-ca.crt",
     ))
 
     result = pg4_preflight._inspect_postgresql_readiness()
@@ -365,6 +372,8 @@ def test_postgresql_readiness_uses_read_only_transaction_and_restricted_app_role
     assert result["schema"]["valid"] is True
     assert connection.statements[0] == "BEGIN READ ONLY"
     assert connection.statements[-1] == "ROLLBACK"
+    assert options["sslmode"] == "verify-full" and options["gssencmode"] == "disable"
+    assert options["sslrootcert"] == "synthetic-ca.crt"
     assert "not-reported-test-secret" not in json.dumps(result)
 
 

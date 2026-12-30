@@ -7,6 +7,7 @@ removed in a finally block. No fixture content, token, cookie, user identity or
 message body is written to the report.
 """
 from __future__ import annotations
+from .exclusive_publication import publish_exclusive
 
 import hashlib
 import json
@@ -108,20 +109,23 @@ def _write_report(path: Path, report: Mapping[str, Any]) -> None:
     if temporary.exists() or temporary.is_symlink():
         raise RuntimeAcceptanceError("A partial PG-5.6 runtime report already exists; inspect it before retrying.")
     payload = json.dumps(report, sort_keys=True, indent=2, ensure_ascii=True) + "\n"
+    created = False
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, destination)
+        created = publish_exclusive(temporary, destination)
     except FileExistsError as exc:
         raise RuntimeAcceptanceError("The PG-5.6 report destination was created concurrently.") from exc
     except OSError as exc:
         raise RuntimeAcceptanceError("The sanitized PG-5.6 runtime report could not be written.") from exc
     finally:
         try:
-            temporary.unlink(missing_ok=True)
+            if created:
+                temporary.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -142,6 +146,10 @@ def _eligible_user(core: Any, user: Mapping[str, Any]) -> bool:
 
 
 def _select_runtime_fixture(connection: Any, core: Any) -> tuple[int, int, int, int]:
+    from .pg10_runtime_fixture_guard import conversation_fixture
+    synthetic = conversation_fixture(connection)
+    if synthetic is not None:
+        return synthetic
     rows = connection.execute(
         "SELECT g.id AS group_id,g.kind,m.user_id,m.role,u.* "
         "FROM xaciona.groups g "

@@ -10,7 +10,7 @@ from app.database.contracts import DatabaseBackend, DatabaseConnection, Database
 
 
 def _backend(tmp_path):
-    settings = load_database_settings({"XACIONACHAT_DATA": str(tmp_path), "XACIONA_DB_TIMEOUT": "4.5"})
+    settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite", "XACIONACHAT_DATA": str(tmp_path), "XACIONA_DB_TIMEOUT": "4.5"})
     return SQLiteBackend(settings)
 
 

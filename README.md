@@ -1,11 +1,24 @@
-# XACIONA
-
-**Self-hosted messaging and collaboration, with account management, groups, direct conversations, file sharing, polls, administrator controls, and layered security.**
-
-XACIONA is a Python/FastAPI application intended to be operated by the server owner. It combines a browser-based collaboration interface with a backend that manages identity, sessions, conversations, messages, uploads, polls, server administration, and security records.
+<div align="center">
+  <img src="assets/logo.png" alt="XACIONA logo" width="120" style="width: 120px; max-width: 25%; height: auto;">
+  
+  <h1>XACIONA</h1>
+  <p><strong>XACIONA is a self-hosted messaging and collaboration platform for teams that want to operate their own workspace.</strong> It brings direct conversations, group messaging, file sharing, polls, account management, and administrator security controls into one browser-based application.</p>
+  <p>Use XACIONA to keep team communication and shared files on infrastructure you control. The server owner manages access, storage, and security settings. The application is built with Python and FastAPI and uses PostgreSQL 18 by default for new installations.</p>
+  <h2>Deployment and administration</h2>
+  <p>Start with the <a href="docs/GUIDE.md">Guide</a> for deployment links, first launch, and administrator workflows. Choose the deployment path that fits your environment.</p>
+  <p><a href="docs/WINDOWS-NATIVE-POSTGRESQL.md">Native Windows deployment</a> uses <code>start.bat</code> to provision a private PostgreSQL instance. Docker and a system PostgreSQL installation are unnecessary.</p>
+  <p><a href="docs/DOCKER-DEPLOYMENT.md">Docker Compose deployment</a> covers setup, HTTPS, external PostgreSQL, and recovery.</p>
+  <p><a href="docs/SQLITE-TO-POSTGRESQL.md">SQLite migration</a> explains how to explicitly migrate an existing installation. Existing data is preserved during a fresh installation.</p>
+</div>
 
 > [!IMPORTANT]
-> **Database migration status (28 December 2026):** PG-3 through PG-8 have passed their reported staging acceptance. PG-6 retains an explicit, operator-approved exclusion for five unavailable historical file payloads; their metadata and message relationships were preserved, and PG-9.3 now reconciles those exact five missing file identities against a SHA-256 waiver manifest. **PG-9.1, PG-9.2 and PG-9.3 are accepted.** PG-9.2 passed 22 disposable PostgreSQL application-runtime tests on migrations 0001–0008. PG-9.3 passed a final PostgreSQL backup/restore and recovery run: 34 tables restored, source/restore migration ledgers matched at 0006, audit-chain and cryptographic checks passed, two TOTP ciphertexts were decrypted, durable-data manifests matched, all five missing payloads matched the historical PG-6 waiver identities, and the existing connection pool recovered after an operator-controlled PostgreSQL restart. PG-9.4 operational readiness, PG-9.5 HTTP/WebSocket load and soak testing, and PG-9.6 consolidated acceptance remain. **SQLite remains the production application database. PostgreSQL is the isolated migration/validation target; production cutover is not authorized.** PG-10 remains a separate authorization gate.
+> **PostgreSQL 18 is the default application database for new installations.**
+> The Windows launcher provisions a private PostgreSQL instance automatically.
+> Docker Compose is available for container deployments. SQLite is an explicit
+> legacy option with `start.bat --sqlite-only`. Existing SQLite data is preserved
+> and requires the [explicit migration procedure](docs/SQLITE-TO-POSTGRESQL.md).
+> Historical migration evidence and outstanding operational approvals are recorded
+> in the [migration roadmap](docs/POSTGRESQL-MIGRATION-ROADMAP.md).
 
 ---
 
@@ -89,7 +102,7 @@ These are design goals and implementation boundaries, not a claim that the appli
 | Administration | Join-request review, user and group management, server settings, storage information, live server monitoring, and security dashboards. |
 | Security operations | Persistent rate limiting, security telemetry, central security audit history, integrity checks, and administrator audit tools. |
 
-For administrator instructions and current UI workflows, see [`GUIDE.md`](GUIDE.md). For the implementation’s security controls and limitations, see [`SECURITY.md`](SECURITY.md) and [`docs/security/`](docs/security/).
+For administrator instructions and current UI workflows, see [`docs/GUIDE.md`](docs/GUIDE.md). For the implementation’s security controls and limitations, see [`SECURITY.md`](SECURITY.md) and [`docs/security/`](docs/security/).
 
 ## 4. How XACIONA works
 
@@ -97,9 +110,9 @@ This section describes the principal runtime path from launching the server to h
 
 ### 4.1 Startup and application lifecycle
 
-The normal Windows entry point is `start.bat`. It invokes the Windows bootstrap workflow, prepares the local Python environment and required dependencies, and performs the configured PostgreSQL preparation checks. PostgreSQL preparation is infrastructure preparation; it does **not** by itself import application data or authorize PostgreSQL production traffic.
+The normal Windows entry point is `start.bat`. It prepares the local Python environment, provisions or resumes the private native PostgreSQL installation, and starts the application with the restricted database role. Existing SQLite data is not imported automatically.
 
-The application process is launched by `run.py`, which configures the listening address, HTTPS options, allowed hosts, and Uvicorn startup. FastAPI application composition is in `app/main.py`; startup and shutdown behavior is in `app/lifecycle.py`.
+The Windows PostgreSQL launcher manages the private database and starts the HTTPS application. `run.py` supports explicit legacy and configured development startup. FastAPI application composition is in `app/main.py`; startup and shutdown behavior is in `app/lifecycle.py`.
 
 During the FastAPI lifespan, XACIONA:
 
@@ -113,7 +126,7 @@ During the FastAPI lifespan, XACIONA:
 
 On shutdown, XACIONA cancels maintenance, closes active WebSocket connections, clears runtime semaphores, closes Redis resources, and closes the selected database backend/pool.
 
-The database backend defaults to SQLite. The application does not silently fall back from a selected PostgreSQL backend to SQLite when PostgreSQL fails; startup should fail visibly instead.
+PostgreSQL is the default backend. SQLite requires explicit selection. PostgreSQL failures stop startup without falling back to SQLite.
 
 ### 4.2 HTTP request lifecycle
 
@@ -153,7 +166,7 @@ The application uses a metadata-plus-filesystem model:
 - The database stores file metadata, ownership, group/message relationships, upload state, and approval state.
 - The configured data directory contains the physical file objects under `files/` and temporary upload objects under `uploads_tmp/`.
 
-File access is authorized by the application; a storage path is not intended to be a public URL. The file policy in `app/file_policy.py` decides which file types may follow the ordinary attachment path and which require a restricted-file approval workflow. See `GUIDE.md` for the operator approval flow.
+File access is authorized by the application; a storage path is not intended to be a public URL. The file policy in `app/file_policy.py` decides which file types may follow the ordinary attachment path and which require a restricted-file approval workflow. See `docs/GUIDE.md` for the operator approval flow.
 
 A completed upload is not equivalent to approval for every restricted file type. Approval requirements and download authorization remain application-level controls.
 
@@ -205,7 +218,7 @@ Audit archival errors are logged and cause the relevant archive operation to be 
      in the protected XACIONA data directory.
 ```
 
-The diagram shows the logical target architecture. In the current migration period, SQLite is the production source and PostgreSQL is the isolated staging target. The two database engines must not be treated as active dual-writers.
+The diagram shows the application architecture. New installations use PostgreSQL. Existing SQLite installations remain independent until an explicitly authorized migration; the engines are never dual-writers.
 
 ## 6. Database architecture and data ownership
 
@@ -224,12 +237,12 @@ The database package contains:
 
 The project does not use an ORM as its primary database abstraction. Runtime SQL is issued through the shared database connection interface and must be reviewed for backend-specific transaction, placeholder, row, and conflict-handling semantics.
 
-### 6.2 Current production and staging roles
+### 6.2 Installation and historical migration roles
 
 | System | Current role | Authority |
 |---|---|---|
-| SQLite `officechat.db` | Existing production/source database | Production source of truth until the approved cutover. |
-| PostgreSQL staging database `xaciona_pg42_test` | Migration and runtime acceptance target used in the current work | Staging copy; not production authority yet. |
+| SQLite `officechat.db` | Explicit legacy installation | Remains unchanged until an owner-authorized migration. |
+| PostgreSQL 18 | Default new installation | Owns application records in a fresh installation. Historical staging targets are separate. |
 | Redis | Optional ephemeral authentication helper/cache | Never authoritative for durable application records. |
 | Filesystem | Physical upload and attachment bytes | Stores bytes; database stores metadata and authorization relationships. |
 
@@ -253,6 +266,8 @@ Redis does not own durable users, sessions, TOTP secrets, messages, files metada
 
 ## 7. PostgreSQL modernization roadmap
 
+The following phase records describe the historical migration programme. New installations use PostgreSQL 18. Operational acceptance and authorization for a particular existing installation remain separate.
+
 The PG labels are project migration milestones, not application security-layer numbers.
 
 | Phase | Scope | Current status |
@@ -263,7 +278,7 @@ The PG labels are project migration milestones, not application security-layer n
 | PG-6 | File metadata, uploads, approvals, polls, options, and votes | **Complete with the explicit PG-6.3 waiver:** five unavailable historical file payloads were not transferred; their metadata and message references were preserved. Their identities are now independently reconciled in PG-9.3. |
 | PG-7 | Security state, rate limits, recovery state, cryptographic continuity, and audit history | **Complete — staging accepted.** |
 | PG-8 | PostgreSQL connection-pool configuration, lifecycle, health, observability, query/index profiling, and database-layer load | **Complete — staging accepted.** The PG-8.7 workload was database-layer testing, not HTTP/WebSocket end-to-end load testing. |
-| PG-9 | SQLite-to-PostgreSQL migration utility and operational readiness (PG-9.1–PG-9.6) | **In progress — PG-9.1, PG-9.2, and PG-9.3 accepted; PG-9.4–PG-9.6 remain.** |
+| PG-9 | SQLite-to-PostgreSQL migration utility and operational readiness (PG-9.1–PG-9.6) | **In progress — PG-9.1–9.3 accepted; PG-9.4.1–9.4.6 implementation delivered but host evidence, approvals and drills remain; PG-9.5–9.6 remain.** |
 | PG-10 | Full regression testing and controlled production cutover | **Not started; production cutover not authorized.** |
 | PG-11 | PostgreSQL backup and recovery management | **Separate follow-on phase.** PG-9.3 proves a tested backup/restore path; PG-11 addresses ongoing backup management and recovery operations. |
 | PG-12 | SQLite legacy-mode retirement (optional) | **Deferred / optional.** |
@@ -275,7 +290,9 @@ The PG labels are project migration milestones, not application security-layer n
 | PG-9.1 | Cross-system evidence, migration ledger, schema/integrity checks, drift inventory, scoped administrator operations | **Accepted.** Historical report recorded ledger version `0005` at its point in time. |
 | PG-9.2 | Application runtime acceptance on a generated disposable PostgreSQL clone using `xaciona_app` | **Accepted — 22 passed, 0 failed, 0 errors, 0 skipped; migrations 0001–0008 verified on the disposable clone; zero known runtime gaps.** |
 | PG-9.3 | PostgreSQL backup/restore, key and durable-data continuity, PG-6 waiver identity reconciliation, controlled pool recovery | **Accepted — final backup/restore report status `passed`; controlled restart drill passed.** |
-| PG-9.4 | Operational readiness: service health, credentials, monitoring, alerts, diagnostics, capacity and runbooks | Planned — next phase |
+| PG-9.4 | Operational readiness: service health, credentials, monitoring, alerts, diagnostics, capacity and runbooks | **Implementation delivered for PG-9.4.1–9.4.6; Windows execution, operator policy, alert delivery, integrity/retention evidence, worker/runbook review, drills and sign-off pending.** |
+
+The detailed Windows operator procedure is [`docs/PG-9.4-HOST-EXECUTION-CHECKLIST.md`](docs/PG-9.4-HOST-EXECUTION-CHECKLIST.md). It covers the local staging inventory, DPAPI identity verification, policy completion, evidence capture, non-destructive drills and final consolidated acceptance.
 | PG-9.5 | HTTP/WebSocket application load and soak testing | Planned |
 | PG-9.6 | Consolidated PG-9 acceptance and migration closure | Planned |
 
@@ -299,7 +316,7 @@ The final accepted recovery report is `PG93-recovery-20261228-112903-965-f1949fd
 
 The final runner printed `PG-9.3 BACKUP/RESTORE AND RECOVERY ACCEPTANCE PASSED`. Source staging, source files, source key files and production SQLite remained unchanged. Production cutover remained unauthorized. Detailed machine-specific reports stay under `%LOCALAPPDATA%\XACIONA\PG9-Reports` and must not be committed to Git.
 
-## 8. Current migration state and accepted scope exclusions
+## 8. Historical migration evidence and scope exclusions
 
 The latest PG-9.2 runtime acceptance verified the application on a disposable database at migrations `0001`–`0008`. The live staging baseline used by PG-9.3 was independently read and verified at `0001`–`0006`. The fact that the current application registry contains `0007` and `0008` does not require those migrations to be applied to staging for backup/restore acceptance: PG-9.3 requires a contiguous, checksum-valid applied prefix and an exact source-to-restore ledger match.
 
@@ -368,7 +385,7 @@ Typical runtime layout:
 
 ```text
 data/
-├── officechat.db        # SQLite database (current production/source database)
+├── officechat.db        # legacy SQLite database
 ├── files/               # Physical uploaded file objects, keyed by storage ID
 ├── uploads_tmp/         # Incomplete/chunked upload objects
 ├── audit.key            # HMAC audit key; never commit
@@ -400,40 +417,45 @@ Physical file bytes are separate from database metadata. Back up `files/` and an
 
 ### 11.1 Windows quick start
 
-The supported one-click Windows path uses 64-bit Windows and Windows PowerShell 5.1.
+The Windows launcher requires 64-bit Windows, Windows PowerShell 5.1 and internet access on first use. Docker and a system PostgreSQL installation are unnecessary.
 
-1. Install/extract the project so `start.bat`, `run.py`, `app/`, `scripts/`, and `requirements.txt` are in the same project root.
-2. Double-click `start.bat` (or run it from PowerShell).
-3. Allow the bootstrap to create/use the project-local Python environment and install declared dependencies.
-4. If PostgreSQL preparation is required by the bootstrap, review its installer/service/database/role/schema checks. A UAC prompt may appear during PostgreSQL service setup or repair.
-5. The launcher starts XACIONA after required preparation succeeds.
-6. Keep the terminal open while the server is running.
+1. Extract or clone the repository and double-click `start.bat`.
+2. The launcher provisions a private PostgreSQL 18.7 cluster for the current Windows user. It prompts for the first administrator's credentials in the console.
+3. Open [https://xaciona.local:8484/](https://xaciona.local:8484/) in your normal browser. The first launch asks for consent to trust the installation's web CA. Press Ctrl+C or use `start.bat --stop` to stop the application and its private database.
 
-Use the same Windows account that owns the DPAPI-protected credentials used by local migration/provisioning tools.
-
-By default, the launcher uses HTTPS and the default local port is `8484`. A locally generated self-signed certificate may cause a first-use browser warning. For real network deployments, configure trusted certificates and the appropriate proxy/network controls.
+Existing SQLite data is preserved while the default launcher creates or resumes a separate PostgreSQL installation. Use `--sqlite-only` to run the legacy installation. Transferring its data requires the [migration procedure](docs/SQLITE-TO-POSTGRESQL.md). The launcher does not change the Windows PostgreSQL service.
 
 ### 11.2 Windows launcher options
 
 ```powershell
 .\start.bat --help
-.\start.bat --download-postgresql
+.\start.bat --check
+.\start.bat --status
+.\start.bat --stop
 .\start.bat --prepare-postgresql
 .\start.bat --sqlite-only
+.\start.bat --lan
+.\start.bat --disable-lan
+.\start.bat --create-admin
+.\start.bat --compose
 ```
 
 | Command | Behavior |
 |---|---|
 | `--help` | Displays launcher options. |
-| `--download-postgresql` | Downloads and verifies the pinned PostgreSQL installer; does not install it or start XACIONA. |
-| `--prepare-postgresql` | Runs PostgreSQL preparation without starting the application. |
+| `--check` | Checks whether the native installation marker exists. |
+| `--status` / `--stop` | Inspect or gracefully stop the private instance. |
+| `--prepare-postgresql` | Provisions or verifies the private native database without starting the application. |
+| `--create-admin` | Explicitly provisions the first administrator if none exists. |
+| `--compose` | Starts the optional Docker Compose deployment. |
+| `--lan` / `--disable-lan` | Opt in to private-subnet HTTPS or remove the managed firewall rules after stopping. See the [LAN guide](docs/WINDOWS-NATIVE-POSTGRESQL.md#optional-private-lan-access). |
 | `--sqlite-only` | Explicitly skips PostgreSQL preparation and starts XACIONA with the SQLite backend. |
 
-The regular bootstrap automatically detects and prepares PostgreSQL 18 unless `--sqlite-only` is explicitly requested. It does not add Python to the machine-wide `PATH`. PostgreSQL preparation does not by itself migrate application records or switch normal application traffic. The application remains on SQLite until the PostgreSQL migration and cutover acceptance phases are complete. Keep the distinction between “PostgreSQL is installed/prepared” and “PostgreSQL is the selected production backend.”
+The native installation defaults to `%LOCALAPPDATA%\XACIONA\native-postgresql`. Set `XACIONA_NATIVE_HOME` to a separate absolute path to select another installation. The directory is created with a protected Windows DACL. The launcher verifies the pinned EDB archive, creates a loopback-only cluster on a private port, and protects its credentials with Windows CurrentUser DPAPI. PostgreSQL uses installation-specific TLS and the application connects as `xaciona_app` with `verify-full`. Existing SQLite data is never imported automatically. See [native Windows deployment and recovery](docs/WINDOWS-NATIVE-POSTGRESQL.md).
 
 ### 11.3 Manual and other-platform startup
 
-For manual or non-Windows startup, use the platform guidance in [`start.sh`](start.sh) and [`GUIDE.md`](GUIDE.md). A basic development launch is:
+For manual or non-Windows startup, use the platform guidance in [`start.sh`](start.sh) and [`docs/GUIDE.md`](docs/GUIDE.md). A basic development launch is:
 
 ```bash
 python -m venv .venv
@@ -442,13 +464,13 @@ python -m pip install -r requirements.txt
 python run.py
 ```
 
-For local HTTPS, `run.py` supports the HTTPS startup flow used by the Windows launcher. See `python run.py --help` for available runtime options. Do not expose plain HTTP over an untrusted network; the launcher warns that passwords are not encrypted on a non-HTTPS network connection. For a cross-platform container path, see the next section.
+For legacy SQLite HTTPS, use `start.bat --sqlite-only`. Manual PostgreSQL startup requires an explicitly provisioned target, role, TLS and matching storage. See `python run.py --help` for runtime options. Do not expose plain HTTP over an untrusted network. The container deployment uses a trusted HTTPS reverse proxy for remote access.
 
 ### 11.4 Docker Compose deployment
 
-The repository also includes a Dockerfile and `compose.yaml` for Linux-based and cross-platform self-hosting. This path is deliberately SQLite-only: it persists the current production database and related runtime files in the named `xaciona-data` volume. It does not start PostgreSQL or change the PG-10 cutover gate.
+The default `compose.yaml` provisions PostgreSQL 18, restricted database roles, verified TLS and persistent application storage. Existing SQLite installations remain supported through the explicit migration procedure. The PG-10 production cutover gate remains separate.
 
-The Compose port is bound to `127.0.0.1` by default. For the first start, run `docker compose up` in an attached terminal and complete the interactive administrator setup. After stopping that first run, subsequent starts may use `docker compose up -d`. The persistent volume survives `docker compose down`; do not use `docker compose down --volumes` unless deleting the application data is intended.
+The Compose port is bound to `127.0.0.1` by default. Run setup and use its printed project name with `docker compose -p PROJECT` for administration. Volumes survive `docker compose down`; `docker compose down --volumes` destroys installation data and secrets.
 
 See [`docs/DOCKER-DEPLOYMENT.md`](docs/DOCKER-DEPLOYMENT.md) for requirements, first-run setup, host allowlisting, TLS reverse-proxy guidance, and backup notes.
 
@@ -461,6 +483,7 @@ Configuration is read from environment variables. XACIONA-prefixed database vari
 | Variable | Default | Purpose |
 |---|---|---|
 | `XACIONA_DB_BACKEND` / `DATABASE_BACKEND` | `sqlite` | Selects `sqlite` or `postgresql`. |
+| `XACIONA_POSTGRES_DATA` | Unset | Dedicated PostgreSQL application-data directory. Takes precedence over `XACIONACHAT_DATA` in PostgreSQL mode only. |
 | `XACIONA_DB_TIMEOUT` / `DATABASE_TIMEOUT` | `15` | SQLite connection timeout in seconds. |
 | `XACIONA_DB_HOST` / `DATABASE_HOST` | Driver/platform default | PostgreSQL host/address. |
 | `XACIONA_DB_PORT` / `DATABASE_PORT` | `5432` | PostgreSQL port. |
@@ -527,7 +550,7 @@ XACIONA distinguishes the global server administrator role from group-level memb
 
 A global administrator is not automatically a member of every private group. Membership and role checks still apply to private group content.
 
-Common administrator tasks are documented in [`GUIDE.md`](GUIDE.md), including:
+Common administrator tasks are documented in [`docs/GUIDE.md`](docs/GUIDE.md), including:
 
 - First administrator setup and mandatory TOTP enrollment.
 - Reviewing join requests.
@@ -615,16 +638,17 @@ Xaciona/
 ├── tests/                      # Application, security, database, and integration tests
 ├── docs/
 │   ├── architecture/            # Architecture and backend documentation
+│   ├── GUIDE.md                 # Administrator guide
+│   ├── development/             # Developer handoff
 │   ├── security/                # Security-layer implementation notes
 │   ├── account-management/      # Account lifecycle documentation
 │   └── ...                      # Migration reports, runbooks, and implementation notes
 ├── data/                        # Local runtime data (ignored by Git except .gitkeep)
-├── Dockerfile                   # Unprivileged SQLite-first container image
+├── Dockerfile                   # Unprivileged PostgreSQL-first container image
 ├── compose.yaml                 # Loopback-bound Docker Compose deployment
 ├── run.py                       # Application command-line launcher
 ├── start.bat                    # Windows one-click bootstrap/start
 ├── start.sh                     # Unix-like launcher
-├── GUIDE.md                     # Administrator guide
 ├── SECURITY.md                  # Security policy and limitations
 ├── CONTRIBUTING.md              # Contribution process
 ├── requirements.txt             # Runtime dependencies
@@ -635,7 +659,7 @@ Xaciona/
 
 A useful backup is a **consistent recovery set**, not just a copy of one database file.
 
-For the current SQLite production deployment, coordinate backups of:
+For a legacy SQLite deployment, coordinate backups of:
 
 - `data/officechat.db`.
 - `data/files/` and any required upload state.
@@ -680,7 +704,7 @@ This is staging recovery evidence only. It does not constitute production backup
 
 ### PostgreSQL is installed but XACIONA still uses SQLite
 
-PostgreSQL preparation and application-backend selection are separate. Check `XACIONA_DB_BACKEND` / `DATABASE_BACKEND`. The default is `sqlite`. Do not select the staging database for production before the PG-10 cutover process is authorized.
+The default backend is PostgreSQL. Use `start.bat --sqlite-only` for the separate legacy installation. A configured external PostgreSQL deployment requires its own restricted role and verified TLS. Never point a new installation at an operational staging database.
 
 ### Upload or download fails
 
@@ -710,9 +734,9 @@ Redis is optional. Confirm that `XACIONA_REDIS_ENABLED` was intentionally set, t
 - **Local audit key trust boundary:** the HMAC audit chain is tamper-evident, but an attacker controlling both the host and the audit key may be able to defeat local verification. Consider protected/off-host backup and independent monitoring for stronger assurance.
 - **Historical PG-6 attachment exclusion:** five legacy file payloads were missing and explicitly excluded from migration. Metadata was preserved; content was not. The migration report records this scope exclusion.
 - **Redis is optional and non-authoritative:** Redis outages must not remove durable database protections or records.
-- **Production migration is not complete:** PG-9.1, PG-9.2 and PG-9.3 are accepted on isolated staging/disposable targets, but PG-9.4 operational readiness, PG-9.5 HTTP/WebSocket load and soak testing, and PG-9.6 consolidated acceptance remain. PG-10 production cutover requires separate explicit authorization. The target PostgreSQL architecture has not been proven under live production traffic; no production PostgreSQL cutover has occurred.
-- **Load-testing boundary:** PG-8.7 covered synthetic read-only database-layer load, not HTTP/WebSocket end-to-end traffic. PG-9.5 must perform that application-level validation. PG-9.3's controlled restart drill validates staging pool recovery, not production high availability.
-- **Container deployment boundary:** the provided Compose deployment uses SQLite and is an additional packaging path, not a PostgreSQL production deployment. The CI workflow verifies tests and image build only; it does not publish images or deploy to production.
+- **Historical deployment acceptance:** PG-9.1, PG-9.2 and PG-9.3 are accepted on isolated staging/disposable targets, but PG-9.4.1–PG-9.4.6 implementation is now present: read-only staging inventory, consolidated threshold/alert policy checks, DPAPI credential evidence validation, TLS/retention/integrity policy checks, worker-aware capacity/runbook checks, and eight-drill/final-approval validation. PG-9.4 remains operationally open: Windows host execution, policy/owner approvals, actual alert delivery, retention/legal-hold and integrity evidence, worker-topology confirmation, runbook reviews, drills and consolidated sign-off are still required. PG-9.5 disposable technical load and soak testing passed; PG-9.6 consolidated acceptance remains pending. PG-10 production cutover remains a separate, unauthorized gate and requires explicit authorization. These records do not establish a production cutover for an existing installation.
+- **Load-testing boundary:** PG-8.7 covered synthetic read-only database-layer load, not HTTP/WebSocket end-to-end traffic. PG-9.5 subsequently completed disposable application-level validation. PG-9.3's controlled restart drill validates staging pool recovery, not production high availability.
+- **Container deployment:** New Compose installations use PostgreSQL 18. Existing installations require an explicit migration; production cutover remains separately authorized.
 - **No malware-scanning guarantee:** restricted-file approval is a policy workflow, not proof that an uploaded file is safe.
 
 ## 19. Contributing
@@ -735,3 +759,11 @@ Read [`SECURITY.md`](SECURITY.md) before reporting a vulnerability. Do not publi
 ## 21. License
 
 See [`LICENSE.md`](LICENSE.md) for the project's license terms.
+
+### Public GitHub Actions CI scope
+
+The GitHub Actions workflow runs SQLite compatibility tests, PostgreSQL 18 Compose integration checks and browser syntax validation. It uploads JUnit and coverage reports.
+
+PostgreSQL application runtime acceptance, PostgreSQL backup/restore, local Windows DPAPI credential access, PostgreSQL Windows service/restart drills, and production database operations are **not run by public CI**. Those checks require operator-managed local staging infrastructure and remain separate manual acceptance gates. Public CI does not publish container images or deploy to production.
+
+Visitors can inspect individual runs, job logs, and the JUnit/coverage artifacts in the [GitHub Actions workflow history](https://github.com/darshseraphic/Xaciona/actions/workflows/ci.yml).

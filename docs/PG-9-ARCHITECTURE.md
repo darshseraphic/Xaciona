@@ -1,7 +1,7 @@
 # XACIONA PG-9 — Cross-System Acceptance and Operational Readiness
 
 **Last updated:** 28 December 2026 (Asia/Kolkata)  
-**Overall status:** In progress — PG-9.1, PG-9.2 and PG-9.3 accepted; PG-9.4–PG-9.6 remain  
+**Historical staging status:** PG-9.1/9.2/9.3 accepted; PG-9.4 operational evidence and owner approval remained outstanding at this review. See the migration roadmap for subsequent work.
 **PG-10 production cutover:** Not authorized; SQLite remains the production source of truth.
 
 ## Objective
@@ -15,10 +15,21 @@ PG-9 establishes cross-system migration evidence and operational readiness for t
 | PG-9.1 | Cross-system evidence, migration ledger, integrity, drift inventory and scoped administrator operations | **Accepted.** Historical report recorded ledger `0005` at its generation time. |
 | PG-9.2 | Full application runtime on a generated disposable PostgreSQL clone using `xaciona_app` | **Accepted.** 22 passed, zero failures/errors/skips, migrations `0001`–`0008` on the disposable clone, zero known runtime gaps. |
 | PG-9.3 | Backup/restore, crypto/durable-data continuity, PG-6 waiver identity reconciliation and controlled pool recovery | **Accepted.** Final report status `passed`; final restore and restart evidence recorded below. |
-| PG-9.4 | Operational readiness: service health, credentials, monitoring, diagnostics, capacity and runbooks | **Next phase — planned.** |
+| PG-9.4 | Operational readiness: service health, credentials, monitoring, diagnostics, capacity and runbooks | **Implementation delivered for PG-9.4.1–PG-9.4.6; actual host evidence and operator acceptance remain.** |
 | PG-9.5 | HTTP/WebSocket application load and soak testing | Planned |
 | PG-9.6 | Consolidated PG-9 acceptance and migration closure | Planned |
 | PG-10 | Separately authorized production cutover | Not authorized |
+
+### PG-9.4 subphase status
+
+| Subphase | Scope | Status |
+|---|---|---|
+| PG-9.4.1 | Read-only local-staging inventory: service/server posture, role ownership, TLS observation, pool diagnostics, connection budget, locks/transactions/deadlocks, database/WAL and disk capacity, DPAPI evidence and PG-9.3 linkage | **Implementation delivered; actual Windows staging inventory and review pending** |
+| PG-9.4.2 | Warning/critical thresholds, alert routing, on-call ownership and escalation | **Consolidated evaluator delivered; thresholds, live telemetry source, routes and actual delivery test need operator evidence** |
+| PG-9.4.3 | DPAPI/service-account operations, credential/key ownership and rotation/recovery runbooks | **Verifier and ownership validation delivered; exact runtime identity/DPAPI verification and owner approval pending** |
+| PG-9.4.4 | TLS/certificate policy, retention, audit and durable-file integrity operations | **Policy validation delivered; approved TLS scope, retention/legal-hold and integrity-review evidence pending** |
+| PG-9.4.5 | Worker-aware connection budget and startup/shutdown/pool exhaustion runbooks | **Capacity/runbook validator delivered; actual worker topology, capacity evidence and runbook reviews pending** |
+| PG-9.4.6 | Execute operational drills, collect evidence, close critical gaps and issue consolidated acceptance | **Drill contract and final validator delivered; eight non-destructive drills and formal acceptance pending** |
 
 ## PG-9.1 result
 

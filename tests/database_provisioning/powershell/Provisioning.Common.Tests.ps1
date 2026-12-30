@@ -412,7 +412,7 @@ Describe 'XACIONA PostgreSQL module graph and scope contract' {
     It 'keeps standalone detector and resolver imports local and non-forced' {
         foreach ($relativePath in @('detect-postgresql.ps1', 'resolve-installer.ps1')) {
             $source = Get-Content -LiteralPath (Join-Path $scriptRoot $relativePath) -Raw
-            $source | Should -Match 'Import-Module -Name \$provisioningModulePath -Scope Local -PassThru -ErrorAction Stop'
+            $source | Should -Match 'Import-Module -Name \$provisioningModulePath -Scope Local -DisableNameChecking -PassThru -ErrorAction Stop'
             $source | Should -Not -Match 'Import-Module[^\r\n]*Xaciona\.PostgreSQLProvisioning\.psm1[^\r\n]*-Force'
             $source | Should -Match '\$Module\.ExportedFunctions\[\$FunctionName\]'
             $source | Should -Match '& \$functionInfo @ArgumentTable'

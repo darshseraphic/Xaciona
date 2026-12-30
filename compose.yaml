@@ -1,29 +1,139 @@
+name: ${XACIONA_PROJECT_NAME:-xaciona}
+
+x-image: &image
+  image: xaciona:${XACIONA_IMAGE_TAG:-local}
+  build: .
+
 services:
-  xaciona:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: xaciona:local
-    init: true
-    stdin_open: true
-    tty: true
+  initialize-secrets:
+    <<: *image
+    user: "0:0"
+    command: ["python", "-m", "deployment.initialize_secrets"]
+    network_mode: none
+    read_only: true
+    healthcheck:
+      disable: true
+    volumes:
+      - admin-secret:/state/admin
+      - migrator-secret:/state/migrator
+      - app-secret:/state/app
+      - server-tls:/state/tls
+      - ca-public:/state/ca
+      # Refuse to generate new secrets over existing database/application data.
+      - postgres-data:/state/postgres-data:ro
+      - xaciona-data:/app/data:ro
+    restart: "no"
+
+  db:
+    image: postgres:18
+    depends_on:
+      initialize-secrets:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: xaciona
+      POSTGRES_PASSWORD_FILE: /run/admin/password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=peer"
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/tls/server.crt
+      - -c
+      - ssl_key_file=/run/tls/server.key
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - hba_file=/etc/xaciona/pg_hba.conf
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - admin-secret:/run/admin:ro
+      - server-tls:/run/tls:ro
+      - ./deployment/pg_hba.conf:/etc/xaciona/pg_hba.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d xaciona"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [database]
     restart: unless-stopped
-    stop_grace_period: 30s
+    stop_grace_period: 60s
+
+  migrate:
+    <<: *image
+    command: ["python", "-m", "deployment.provision"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      XACIONA_DB_BACKEND: postgresql
+      XACIONA_DB_HOST: db
+      XACIONA_DB_PORT: "5432"
+      XACIONA_DB_NAME: xaciona
+      XACIONA_DB_SSL_MODE: verify-full
+      XACIONA_DB_SSL_ROOT_CERT: /run/ca/ca.crt
+      XACIONACHAT_DATA: /app/data
+      XACIONA_POSTGRES_DATA: /app/data
+    volumes:
+      - admin-secret:/run/admin:ro
+      - migrator-secret:/run/migrator:ro
+      - app-secret:/run/app-secret:ro
+      - ca-public:/run/ca:ro
+      # Dedicated PostgreSQL application storage, never the host's legacy data.
+      - xaciona-data:/app/data
+    networks: [database]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    healthcheck:
+      disable: true
+
+  xaciona:
+    <<: *image
+    init: true
+    command: ["python", "-m", "deployment.serve"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      XACIONA_DB_BACKEND: postgresql
+      XACIONA_DB_HOST: db
+      XACIONA_DB_PORT: "5432"
+      XACIONA_DB_NAME: xaciona
+      XACIONA_DB_USER: xaciona_app
+      XACIONA_DB_PASSWORD_FILE: /run/app-secret/password
+      XACIONA_DB_SSL_MODE: verify-full
+      XACIONA_DB_SSL_ROOT_CERT: /run/ca/ca.crt
+      XACIONACHAT_DATA: /app/data
+      XACIONA_POSTGRES_DATA: /app/data
+      XACIONA_ALLOWED_HOSTS: "${XACIONA_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}"
+      XACIONA_TRUSTED_PROXY_IPS: "${XACIONA_TRUSTED_PROXY_IPS:-}"
     ports:
       - "${XACIONA_BIND_ADDRESS:-127.0.0.1}:${XACIONA_PORT:-8000}:8000"
-    environment:
-      XACIONA_DB_BACKEND: sqlite
-      XACIONACHAT_DATA: /app/data
-      XACIONA_ALLOWED_HOSTS: "${XACIONA_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}"
     volumes:
+      - app-secret:/run/app-secret:ro
+      - ca-public:/run/ca:ro
       - xaciona-data:/app/data
+    networks: [database]
     read_only: true
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,size=64m
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+networks:
+  database:
+    internal: true
 
 volumes:
-  xaciona-data: {}
+  # Compose scopes every volume to the installation project name.
+  postgres-data:
+  xaciona-data:
+  admin-secret:
+  migrator-secret:
+  app-secret:
+  server-tls:
+  ca-public:

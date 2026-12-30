@@ -10,7 +10,7 @@ from app.database.config import load_database_settings
 
 
 def test_manager_returns_cached_sqlite_backend_for_same_settings(tmp_path):
-    settings = load_database_settings({"XACIONACHAT_DATA": str(tmp_path)})
+    settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite", "XACIONACHAT_DATA": str(tmp_path)})
     first = get_database_backend(settings)
     second = get_database_backend(settings)
     assert first is second
@@ -19,8 +19,8 @@ def test_manager_returns_cached_sqlite_backend_for_same_settings(tmp_path):
 
 
 def test_manager_uses_separate_backend_instances_for_different_settings(tmp_path):
-    first_settings = load_database_settings({"XACIONACHAT_DATA": str(tmp_path / "one")})
-    second_settings = load_database_settings({"XACIONACHAT_DATA": str(tmp_path / "two")})
+    first_settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite", "XACIONACHAT_DATA": str(tmp_path / "one")})
+    second_settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite", "XACIONACHAT_DATA": str(tmp_path / "two")})
     first = get_database_backend(first_settings)
     second = get_database_backend(second_settings)
     assert first is not second
@@ -30,7 +30,7 @@ def test_manager_uses_separate_backend_instances_for_different_settings(tmp_path
 
 
 def test_manager_health_check_uses_selected_backend(tmp_path):
-    settings = load_database_settings({"XACIONACHAT_DATA": str(tmp_path)})
+    settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite", "XACIONACHAT_DATA": str(tmp_path)})
     backend = get_database_backend(settings)
     connection = backend.connect()
     connection.close()
@@ -43,7 +43,7 @@ def test_close_all_backend_instances_is_safe():
 
 
 def test_manager_pool_diagnostics_reports_sqlite_as_not_applicable(tmp_path):
-    settings = load_database_settings({"XACIONACHAT_DATA": str(tmp_path)})
+    settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite", "XACIONACHAT_DATA": str(tmp_path)})
     diagnostics = database_pool_diagnostics(settings)
     assert diagnostics["backend"] == "sqlite"
     assert diagnostics["pool_initialized"] is False

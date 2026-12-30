@@ -23,17 +23,17 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.13", "3.14"]
     env:
-      # Public CI must never connect to a maintainer's staging PostgreSQL or
-      # require local Windows services, DPAPI credentials, or production data.
+      # Public CI is deliberately isolated from local PostgreSQL staging,
+      # DPAPI credentials, and production application data.
       XACIONA_DB_BACKEND: sqlite
       XACIONA_DISABLE_BACKGROUND_MAINTENANCE: "true"
       PYTHONUTF8: "1"
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -43,6 +43,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
+          python -m pip check
+
+      - name: Verify test and coverage tooling
+        run: |
+          python --version
+          python -m pytest --version
+          python -c "import pytest_cov, coverage; print('pytest-cov', pytest_cov.__version__); print('coverage', coverage.__version__)"
 
       - name: Compile Python sources
         run: python -m compileall -q app tests
@@ -50,6 +57,8 @@ jobs:
       - name: Run SQLite-backed test suite and collect reports
         run: >-
           python -m pytest tests/ -q
+          --tb=long
+          -ra
           --junitxml=test-results.xml
           --cov=app
           --cov-report=term-missing
@@ -57,7 +66,7 @@ jobs:
 
       - name: Upload test and coverage reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports-${{ matrix.os }}-py${{ matrix.python-version }}
           path: |
@@ -72,12 +81,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js for syntax validation only
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
+          package-manager-cache: false
 
       - name: Validate browser JavaScript files
         shell: bash
@@ -90,16 +100,99 @@ jobs:
             node --check "${file}"
           done
 
+      - name: Run XACIONA browser unit tests
+        run: node --test tests/server-monitor-ui.test.js
+
+  macos-compose-config:
+    name: macOS Compose configuration
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Validate Compose configuration
+        run: |
+          brew install docker-compose
+          docker-compose config --quiet
+
+  windows-native-postgresql:
+    name: Windows native PostgreSQL 18 deployment
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Verify standard browser localhost resolution
+        shell: pwsh
+        env:
+          XACIONA_WEB_RESOLUTION_TEST: "1"
+        run: python -m tests.integration.windows_web_resolution
+      - name: Exercise isolated native installation
+        shell: pwsh
+        env:
+          XACIONA_NATIVE_INTEGRATION: "1"
+          XACIONA_CI_WEB_TRUST: "1"
+        run: python -m tests.integration.windows_native_rehearsal
+
   container-build:
-    name: Validate SQLite-first container build
+    name: PostgreSQL 18 Compose integration
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate Docker Compose configuration
         run: docker compose config --quiet
 
       - name: Build container image
         run: docker build --pull --tag xaciona:ci .
+
+      - name: Start clean disposable deployment
+        shell: pwsh
+        run: |
+          # The legacy fixture is synthetic and must remain untouched by setup.
+          New-Item -ItemType Directory -Force data | Out-Null
+          python3 -c "import sqlite3; c=sqlite3.connect('data/officechat.db'); c.execute('create table legacy(id integer)'); c.commit(); c.close()"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create legacy fixture' }
+          $before = (Get-FileHash data/officechat.db -Algorithm SHA256).Hash
+          ./scripts/deploy/setup.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Setup failed' }
+          $marker = Get-Content deployment-state/compose-install.json -Raw | ConvertFrom-Json
+          "COMPOSE_PROJECT_NAME=$($marker.project)" >> $env:GITHUB_ENV
+          ./scripts/deploy/setup.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Resume failed' }
+          if ((Get-FileHash data/officechat.db -Algorithm SHA256).Hash -ne $before) {
+            throw 'Legacy SQLite fixture changed'
+          }
+
+      - name: Verify runtime database and TLS
+        run: docker compose exec -T xaciona python -c "from deployment.serve import validate; validate()"
+
+      - name: Exercise authentication and storage
+        run: |
+          docker compose run --rm -T --no-deps -e XACIONA_CI_SMOKE=1 migrate python - seed < .github/scripts/compose_smoke.py
+          docker compose exec -T -e XACIONA_CI_SMOKE=1 xaciona python - verify < .github/scripts/compose_smoke.py
+
+      - name: Verify restart preserves deployment
+        run: |
+          docker compose restart db
+          docker compose up -d --wait --wait-timeout 120
+          docker compose exec -T xaciona python -c "from deployment.serve import validate; validate()"
+
+      - name: Remove CI-only volumes
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path deployment-state/compose-install.json) {
+            $marker = Get-Content deployment-state/compose-install.json -Raw | ConvertFrom-Json
+            docker compose -p $marker.project down --volumes
+          }

@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "phase": "PG-9.4.2",
+  "policy_name": "XACIONA PostgreSQL staging monitoring policy",
+  "approval": {
+    "status": "draft",
+    "policy_owner": null,
+    "approved_by": null,
+    "approved_at_utc": null,
+    "on_call_group": null,
+    "incident_authority": null,
+    "alert_recipients": []
+  },
+  "escalation": {
+    "warning_ack_minutes": null,
+    "critical_ack_minutes": null,
+    "escalate_after_minutes": null,
+    "escalate_to": []
+  },
+  "routing": {
+    "delivery_mode": "manual_operator",
+    "warning_webhook_env": "XACIONA_PG94_WARNING_WEBHOOK_URL",
+    "critical_webhook_env": "XACIONA_PG94_CRITICAL_WEBHOOK_URL",
+    "escalation_webhook_env": "XACIONA_PG94_ESCALATION_WEBHOOK_URL",
+    "timeout_seconds": 8
+  },
+  "thresholds": {
+    "connection_utilization_percent": {
+      "warning": null,
+      "critical": null,
+      "unit": "percent",
+      "direction": "above"
+    },
+    "pool_utilization_percent": {
+      "warning": null,
+      "critical": null,
+      "unit": "percent",
+      "direction": "above"
+    },
+    "pool_requests_waiting": {
+      "warning": null,
+      "critical": null,
+      "unit": "requests",
+      "direction": "above"
+    },
+    "lock_waits": {
+      "warning": null,
+      "critical": null,
+      "unit": "locks",
+      "direction": "above"
+    },
+    "oldest_open_transaction_seconds": {
+      "warning": null,
+      "critical": null,
+      "unit": "seconds",
+      "direction": "above"
+    },
+    "oldest_active_query_seconds": {
+      "warning": null,
+      "critical": null,
+      "unit": "seconds",
+      "direction": "above"
+    },
+    "deadlocks_since_stats_reset": {
+      "warning": null,
+      "critical": null,
+      "unit": "deadlocks",
+      "direction": "above"
+    },
+    "postgresql_data_free_percent": {
+      "warning": null,
+      "critical": null,
+      "unit": "percent",
+      "direction": "below"
+    },
+    "xaciona_data_free_percent": {
+      "warning": null,
+      "critical": null,
+      "unit": "percent",
+      "direction": "below"
+    },
+    "backup_workspace_free_percent": {
+      "warning": null,
+      "critical": null,
+      "unit": "percent",
+      "direction": "below"
+    },
+    "application_query_max_duration_ms": {
+      "warning": null,
+      "critical": null,
+      "unit": "milliseconds",
+      "direction": "above"
+    },
+    "pool_checkout_failures": {
+      "warning": null,
+      "critical": null,
+      "unit": "failures",
+      "direction": "above"
+    },
+    "pool_reconnect_failure_events": {
+      "warning": null,
+      "critical": null,
+      "unit": "events",
+      "direction": "above"
+    }
+  },
+  "notes": [
+    "This is an unapproved template. Do not populate or activate thresholds without operator approval.",
+    "The evaluator writes local alert findings only. Optional HTTPS dispatch is a separate explicit command and requires approved routing plus process environment webhook URLs.",
+    "Never store webhook URLs, tokens, passwords, or contact destinations in this policy. Use environment variable names only.",
+    "deadlocks_since_stats_reset is a cumulative PostgreSQL statistics counter and resets with PostgreSQL statistics resets/restarts."
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "target": {"database": "", "system_identifier": "", "environment": "staging"},
+  "evidence": {
+    "PG-9.1": {
+      "file": "",
+      "sha256": "",
+      "max_age_seconds": 0,
+      "identity": {"database": "", "system_identifier": "", "environment": "staging"},
+      "approval": {
+        "approved": false,
+        "owner": "",
+        "reference": "",
+        "approved_at_utc": "",
+        "sha256": "",
+        "evidence_identity": {},
+        "target": {},
+        "scope": "staging_acceptance"
+      }
+    },
+    "PG-9.2": {},
+    "PG-9.3": {},
+    "PG-9.4": {},
+    "PG-9.5": {},
+    "OA6": {}
+  }
+}

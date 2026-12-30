@@ -1,0 +1,85 @@
+name: ${XACIONA_PROJECT_NAME:-xaciona-external}
+
+# Dedicated, empty database named xaciona on an externally managed cluster.
+# The operator supplies protected files and a trusted CA.
+x-image: &image
+  image: xaciona:${XACIONA_IMAGE_TAG:-local}
+  build: .
+
+x-db: &db
+  XACIONA_DB_BACKEND: postgresql
+  XACIONA_DB_HOST: ${XACIONA_EXTERNAL_HOST:?Set the certificate-matching hostname}
+  XACIONA_DB_PORT: "${XACIONA_EXTERNAL_PORT:-5432}"
+  XACIONA_DB_NAME: xaciona
+  XACIONA_DB_SSL_MODE: verify-full
+  XACIONA_DB_SSL_ROOT_CERT: /run/ca/ca.crt
+  XACIONACHAT_DATA: /app/data
+  XACIONA_POSTGRES_DATA: /app/data
+
+services:
+  migrate:
+    <<: *image
+    command: ["python", "-m", "deployment.provision"]
+    environment:
+      <<: *db
+      XACIONA_PROVISION_EXTERNAL: approved
+    volumes:
+      - type: bind
+        source: ${XACIONA_EXTERNAL_SECRET_DIR:?Set protected secret directory}
+        target: /run/admin
+        read_only: true
+      - type: bind
+        source: ${XACIONA_EXTERNAL_MIGRATOR_DIR:?Set migrator secret directory}
+        target: /run/migrator
+        read_only: true
+      - type: bind
+        source: ${XACIONA_EXTERNAL_APP_DIR:?Set application secret directory}
+        target: /run/app
+        read_only: true
+      - type: bind
+        source: ${XACIONA_EXTERNAL_CA_DIR:?Set CA directory}
+        target: /run/ca
+        read_only: true
+      - xaciona-data:/app/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  xaciona:
+    <<: *image
+    command: ["python", "-m", "deployment.serve"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *db
+      XACIONA_DB_USER: xaciona_app
+      XACIONA_DB_PASSWORD_FILE: /run/app/password
+      XACIONA_ALLOWED_HOSTS: "${XACIONA_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}"
+      XACIONA_TRUSTED_PROXY_IPS: "${XACIONA_TRUSTED_PROXY_IPS:-}"
+    volumes:
+      - type: bind
+        source: ${XACIONA_EXTERNAL_APP_DIR:?Set application secret directory}
+        target: /run/app
+        read_only: true
+      - type: bind
+        source: ${XACIONA_EXTERNAL_CA_DIR:?Set CA directory}
+        target: /run/ca
+        read_only: true
+      - xaciona-data:/app/data
+    ports:
+      - "${XACIONA_BIND_ADDRESS:-127.0.0.1}:${XACIONA_PORT:-8000}:8000"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+volumes:
+  xaciona-data:

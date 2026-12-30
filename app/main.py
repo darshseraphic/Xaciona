@@ -161,6 +161,8 @@ from .middleware import security
 app.middleware("http")(security)
 # Host protection is outermost and applies to both HTTP and WebSocket ASGI scopes.
 app.add_middleware(AllowedHostMiddleware, allowed_hosts=configured_allowed_hosts())
+from .maintenance import maintenance_http
+app.middleware("http")(maintenance_http)
 
 
 SESSION_ACTIVITY_TOUCH_SECONDS = 45

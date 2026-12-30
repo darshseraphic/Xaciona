@@ -243,7 +243,7 @@ def test_postgresql_backend_satisfies_shared_backend_contract(tmp_path):
 
 
 def test_backend_rejects_wrong_backend_settings(tmp_path):
-    settings = load_database_settings({"XACIONACHAT_DATA": str(tmp_path)})
+    settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite", "XACIONACHAT_DATA": str(tmp_path)})
     with pytest.raises(ValueError, match="requires PostgreSQL"):
         PostgreSQLBackend(settings)
 
@@ -271,6 +271,7 @@ def test_driver_connection_uses_keyword_parameters_and_fixed_application_search_
         "application_name": "xaciona",
         "options": "-c search_path=xaciona",
         "sslmode": "verify-full",
+        "gssencmode": "disable",
     }
     connection.close()
     pool = fake_driver.pool_instances[-1]
@@ -291,6 +292,16 @@ def test_empty_ssl_mode_is_omitted_so_libpq_uses_its_default(tmp_path, fake_driv
     backend = PostgreSQLBackend(_settings(tmp_path, XACIONA_DB_SSL_MODE=""))
     connection = backend.connect()
     assert "sslmode" not in fake_driver.connect_kwargs
+    assert "gssencmode" not in fake_driver.connect_kwargs
+    connection.close()
+
+
+def test_configured_root_ca_is_forwarded_to_postgresql(tmp_path, fake_driver):
+    certificate = str(tmp_path / "root-ca.pem")
+    backend = PostgreSQLBackend(_settings(tmp_path, XACIONA_DB_SSL_ROOT_CERT=certificate))
+    connection = backend.connect()
+    assert fake_driver.connect_kwargs["sslmode"] == "verify-full"
+    assert fake_driver.connect_kwargs["sslrootcert"] == certificate
     connection.close()
 
 

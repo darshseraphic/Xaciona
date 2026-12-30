@@ -6,16 +6,20 @@ from app.database.config import DatabaseSettings, load_database_settings
 from app.database.errors import DatabaseConfigurationError
 
 
-def test_defaults_to_existing_sqlite_data_location(tmp_path, monkeypatch):
+def test_legacy_sqlite_data_location(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
-    settings = load_database_settings({})
+    settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite"})
 
     assert isinstance(settings, DatabaseSettings)
     assert settings.backend == "sqlite"
     assert settings.data_dir == (tmp_path / "data").resolve()
     assert settings.sqlite_path == (tmp_path / "data" / "officechat.db").resolve()
     assert settings.sqlite_timeout == 15.0
+
+
+def test_default_backend_is_postgresql():
+    assert load_database_settings({}).backend == "postgresql"
 
 
 def test_xacionachAT_data_is_preferred_and_resolved(tmp_path):
@@ -71,7 +75,7 @@ def test_database_backend_name_is_normalized():
 def test_invalid_backend_values_are_rejected_or_defaulted(backend):
     if backend == "":
         # An empty setting intentionally selects the default backend.
-        assert load_database_settings({"XACIONA_DB_BACKEND": backend}).backend == "sqlite"
+        assert load_database_settings({"XACIONA_DB_BACKEND": backend}).backend == "postgresql"
         return
     with pytest.raises(DatabaseConfigurationError):
         load_database_settings({"XACIONA_DB_BACKEND": backend})

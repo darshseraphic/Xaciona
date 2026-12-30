@@ -1,0 +1,8 @@
+{
+  "status": "",
+  "boundary_id": "",
+  "source_sha256": "",
+  "writers_stopped": false,
+  "paired_storage_same_boundary": false,
+  "checkpoint": {"mode": "", "busy": null, "log_frames": null, "checkpointed_frames": null}
+}

@@ -54,7 +54,8 @@ def _accepted_report(source: Path, target_database: str, path: Path) -> Path:
     report = {
         "report_version": 1,
         "phase": "PG-4.1",
-        "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        # Match the test's fixed clock even when earlier suite tests take minutes.
+        "generated_at": datetime.fromtimestamp(NOW, timezone.utc).isoformat().replace("+00:00", "Z"),
         "status": "passed",
         "source": {"backend": "sqlite", "file_name": source.name, "read_only": True, "snapshot_started": True},
         "source_preflight": current["source_preflight"],
@@ -228,6 +229,19 @@ def test_pg42_rejects_warning_or_modified_preflight_report(tmp_path: Path):
     data["writes_performed"] = True
     report_path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(pg42.MigrationError, match="read-only/no-cutover"):
+        pg42._load_preflight_report(
+            report_path, source_path=source, target_database="xaciona_pg42_test", now_epoch=NOW
+        )
+
+
+@pytest.mark.parametrize("offset", [-86401, 301])
+def test_pg42_rejects_stale_or_future_preflight_report(tmp_path: Path, offset: int):
+    source = _source(tmp_path / "officechat.db")
+    report_path = _accepted_report(source, "xaciona_pg42_test", tmp_path / "pg41.json")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["generated_at"] = datetime.fromtimestamp(NOW + offset, timezone.utc).isoformat()
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(pg42.MigrationError, match="24 hours old"):
         pg42._load_preflight_report(
             report_path, source_path=source, target_database="xaciona_pg42_test", now_epoch=NOW
         )

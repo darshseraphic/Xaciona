@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "source_kind": "owner-provided-offline-copy",
+  "offline_copy_attested": false,
+  "no_cloud_sync_attested": false,
+  "approved_by": "",
+  "approval_reference": "",
+  "expires_at": "",
+  "allowed_actions": [],
+  "encryption_at_rest": {
+    "status": "",
+    "evidence_reference": ""
+  },
+  "source_path": "",
+  "source_sha256": "",
+  "boundary_id": "",
+  "capture_sha256": "",
+  "key_access_reference": "",
+  "key_bundle_directory": "",
+  "recovery_directory": "",
+  "expected_schema_sha256": "",
+  "files_path": "",
+  "uploads_path": "",
+  "target": {
+    "disposable_attested": false,
+    "host": "",
+    "port": 0,
+    "database": "",
+    "system_identifier": "",
+    "ca_certificate": "",
+    "ca_sha256": ""
+  },
+  "recovery": {
+    "key_reference": "",
+    "configuration_reference": "",
+    "pairing_reference": "",
+    "dump_path": "",
+    "dump_sha256": "",
+    "files_path": "",
+    "files_sha256": "",
+    "uploads_path": "",
+    "uploads_sha256": ""
+  }
+}

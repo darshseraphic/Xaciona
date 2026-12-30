@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "phase": "PG-9.4",
+  "workstreams": ["OA-1", "OA-2", "OA-3", "OA-4", "OA-5", "OA-6"],
+  "entrypoint": "scripts/database/windows/Invoke-PG94BulkAcceptance.ps1",
+  "implementation_test_entrypoint": "scripts/database/windows/Test-PG94OperationalAcceptance.ps1",
+  "python_runner": "scripts/database/pg94_operational_acceptance.py",
+  "default_database_target": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "database": "xaciona_pg42_test",
+    "role": "xaciona_app"
+  },
+  "safety": {
+    "database_queries_read_only": true,
+    "production_sqlite_modified": false,
+    "service_changes_performed": false,
+    "acl_changes_performed": false,
+    "credential_rotation_performed": false,
+    "database_migrations_performed": false,
+    "backend_cutover_performed": false,
+    "retention_deletions_performed": false,
+    "cutover_authorized": false
+  },
+  "acceptance_status": "IMPLEMENTATION_PREPARED_HOST_VERIFICATION_PENDING"
+}

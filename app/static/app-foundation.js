@@ -422,3 +422,11 @@ function avatar(name, id, imageUrl = null, bio = "") {
 }
 const activeGroup = () => state.groups.find((g) => g.id === state.activeId) || null;
 const userById = (id) => state.users.find((u) => u.id === id);
+// Swap counters can be unavailable while the remaining system metrics are live.
+function formatServerSwap(monitor) {
+  if (monitor.swap_available === false || !Number.isFinite(monitor.swap_used_bytes) ||
+      !Number.isFinite(monitor.swap_total_bytes) || !Number.isFinite(monitor.swap_percent)) {
+    return "Process RAM · Swap unavailable";
+  }
+  return `Process RAM · Swap ${fmtSize(monitor.swap_used_bytes)} of ${fmtSize(monitor.swap_total_bytes)} (${monitor.swap_percent.toFixed(1)}%)`;
+}

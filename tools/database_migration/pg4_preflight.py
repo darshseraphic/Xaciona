@@ -11,6 +11,7 @@ contain usernames, password hashes, session tokens, challenge tokens, TOTP
 secrets, encryption keys, IP addresses, user-agent strings, or avatar bytes.
 """
 from __future__ import annotations
+from .exclusive_publication import publish_exclusive
 
 import argparse
 import json
@@ -592,6 +593,11 @@ def _inspect_postgresql_readiness() -> dict[str, Any]:
         raise PreflightError("Psycopg 3 is required for the PostgreSQL destination check.") from exc
 
     try:
+        tls_options = {}
+        if getattr(settings, "postgres_ssl_root_cert", ""):
+            tls_options["sslrootcert"] = settings.postgres_ssl_root_cert
+        if settings.postgres_ssl_mode == "verify-full":
+            tls_options["gssencmode"] = "disable"
         with psycopg.connect(
             host=settings.postgres_host,
             port=settings.postgres_port,
@@ -603,6 +609,7 @@ def _inspect_postgresql_readiness() -> dict[str, Any]:
             options="-c default_transaction_read_only=on -c statement_timeout=5000",
             row_factory=dict_row,
             autocommit=True,
+            **tls_options,
         ) as connection:
             connection.execute("BEGIN READ ONLY")
             connection.execute("SET LOCAL search_path TO xaciona")
@@ -779,19 +786,22 @@ def _write_report(path: Path, report: Mapping[str, Any]) -> None:
     if temporary.exists() or temporary.is_symlink():
         raise PreflightError("A temporary report path already exists; inspect it before retrying.")
     payload = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+    created = False
     try:
         with temporary.open("x", encoding="utf-8", newline="\n") as stream:
+            created = True
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         # Atomic no-overwrite creation: link fails if another process created
         # the destination after our initial existence check.
-        os.link(temporary, path)
+        created = publish_exclusive(temporary, path)
     except FileExistsError as exc:
         raise PreflightError("The report destination was created concurrently; no report was overwritten.") from exc
     finally:
         try:
-            temporary.unlink(missing_ok=True)
+            if created:
+                temporary.unlink(missing_ok=True)
         except OSError:
             pass
 

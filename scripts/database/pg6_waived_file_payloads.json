@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "phase": "PG-6.3",
+  "identity_algorithm": "sha256-utf8-file-id",
+  "provenance": "PG-6 verify-only acceptance evidence; operator-approved historical payload waiver",
+  "file_id_sha256": [
+    "49fc113c25e275705cf48dfe75de3fecff11e8cba316d1df105191a1597aa495",
+    "1dea178bc257285d0e23847a52e81d4fd9f6577cbfb19a97143972199365026b",
+    "710874b6a6149390b5a4c60324a05cc9ec940f86eaf3b051124202f776d30216",
+    "4c1d1580a22437dfe6e3ee84eb7337b3c73d5c33dc8a53f2b2f95a33c1bfac9e",
+    "82ffde7a08a12d1c22d95ba157bdb0ecd3908cc3ded8e3e1b362c0e64bb1d11f"
+  ]
+}

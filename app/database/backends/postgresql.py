@@ -228,6 +228,11 @@ class PostgreSQLBackend:
         }
         if self.settings.postgres_ssl_mode:
             options["sslmode"] = self.settings.postgres_ssl_mode
+        if self.settings.postgres_ssl_mode == "verify-full":
+            # libpq may otherwise prefer GSS encryption even with verify-full.
+            options["gssencmode"] = "disable"
+        if self.settings.postgres_ssl_root_cert:
+            options["sslrootcert"] = self.settings.postgres_ssl_root_cert
         return options
 
     def _get_pool(self):

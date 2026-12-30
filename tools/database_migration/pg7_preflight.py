@@ -949,8 +949,15 @@ def _validate_pg6_reports(data_path: Path, runtime_path: Path, target_database: 
         raise PG71PreflightError("Required PG-6 acceptance reports could not be parsed.") from exc
     if data.get("phase") != "PG-6.1-6.6" or data.get("mode") != "verify_only":
         raise PG71PreflightError("PG-6 data verification report is not a verify-only PG-6 report.")
-    if data.get("status") != "passed_with_scope_exclusions" or data.get("metadata_only") is not True:
-        raise PG71PreflightError("PG-6 data verification is not accepted with the metadata-only scope.")
+    metadata_scope = data.get("status") == "passed_with_scope_exclusions" and data.get("metadata_only") is True
+    full_scope = (
+        data.get("status") == "passed" and data.get("metadata_only") is False
+        and data.get("migration_scope") == "full_metadata_and_blob_transfer"
+        and all(data.get("blob_reconciliation", {}).get(name, {}).get("matches_source") is True
+                for name in ("files", "active_upload_blobs"))
+    )
+    if not (metadata_scope or full_scope):
+        raise PG71PreflightError("PG-6 data verification lacks an accepted scope and payload evidence.")
     if data.get("target", {}).get("database") != target_database:
         raise PG71PreflightError("PG-6 data report targets a different PostgreSQL database.")
     if data.get("source", {}).get("file_name") != sqlite_path.name:
@@ -966,7 +973,7 @@ def _validate_pg6_reports(data_path: Path, runtime_path: Path, target_database: 
     return {
         "data_report": {"phase": data.get("phase"), "status": data.get("status"), "generated_at": data.get("generated_at")},
         "runtime_report": {"phase": runtime.get("phase"), "status": runtime.get("status"), "generated_at": runtime.get("generated_at")},
-        "metadata_only_legacy_blob_exclusion": True,
+        "metadata_only_legacy_blob_exclusion": metadata_scope,
     }
 
 
@@ -985,7 +992,8 @@ def run_pg71_preflight(*, sqlite_path: Path, data_directory: Path, pg6_data_repo
         host_is_loopback = ipaddress.ip_address(host).is_loopback
     except ValueError:
         host_is_loopback = host.lower() == "localhost"
-    if not host_is_loopback or settings.postgres_port != 5432:
+    from tools.database_migration.pg7_rehearsal_target import permits_disposable_port
+    if not host_is_loopback or (settings.postgres_port != 5432 and not permits_disposable_port(settings)):
         raise PG71PreflightError("PG-7.1 only permits the local staging PostgreSQL listener on loopback port 5432.")
     sqlite_path = _safe_path(sqlite_path, "SQLite security source")
     data_directory = _safe_path(data_directory, "XACIONA source data directory")

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-28 — PG-9.4.1 through PG-9.4.3 operational readiness implementation
+
+- Retain the existing PG-9.4.1 read-only operational inventory and its regression coverage; Windows staging execution and operator acceptance remain pending.
+- Add an offline PG-9.4.2 evaluator that consumes sanitized PG-9.4.1 reports, validates operator-approved thresholds, classifies warning/critical conditions and records local-only findings without sending alerts or connecting to PostgreSQL.
+- Add a draft monitoring-policy template with null thresholds and unassigned ownership/recipients; no operational thresholds or alert recipients are invented.
+- Add a PG-9.4.3 Windows CurrentUser DPAPI credential-store verifier for credential presence, ACL scope, reparse-point rejection and decryptability without emitting plaintext or changing PostgreSQL credentials.
+- Document credential role separation, DPAPI identity dependencies, controlled rotation/revocation/recovery procedures and paired cryptographic-key continuity; add an unapproved owner/identity register template.
+- Update PG-9 handoff and roadmap status. Windows DPAPI/ACL execution, PG-9.4.1 host inventory, policy approvals and owner sign-offs remain outstanding. No production cutover or database/credential/key changes are performed.
+
 ## 2026-12-28 — PG-9.3 backup, restore and recovery acceptance
 
 - Accept the PG-9.3 custom-format PostgreSQL backup and disposable restore against local staging `xaciona_pg42_test`.

@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "notes": "OBSERVED VALUES ONLY. Both approvals remain false. Review the actual listener scope, service ACLs, and confidentiality impact before changing any approval to true. This file is an example and is not loaded automatically.",
+  "postgres_service_exception": {
+    "approved": false,
+    "host_name": "NON-CHALANT",
+    "service_name": "postgresql-x64-18",
+    "service_account": "NT AUTHORITY\\NetworkService",
+    "service_account_sid": "S-1-5-20",
+    "data_directory": "C:\\Program Files\\PostgreSQL\\18\\data",
+    "approved_by": "",
+    "rationale": ""
+  },
+  "application_data_reader_exception": {
+    "approved": false,
+    "host_name": "NON-CHALANT",
+    "data_directory": "C:\\Users\\Darshvici\\StudioProjects\\Xaciona\\data",
+    "group_name": "CodexSandboxUsers",
+    "group_sid": "S-1-5-21-1361336345-3207149167-4003628194-1005",
+    "members": [
+      "NON-CHALANT\\CodexSandboxOffline",
+      "NON-CHALANT\\CodexSandboxOnline"
+    ],
+    "accepted_rights": "ReadAndExecute, Synchronize",
+    "approved_by": "",
+    "rationale": ""
+  }
+}

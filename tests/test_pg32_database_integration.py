@@ -355,11 +355,11 @@ class PostgreSQLManagerIntegrationTests(unittest.TestCase):
         self.manager_module.close_database_backend(self.settings)
         self.assertTrue(pool.closed)
 
-    def test_default_configuration_remains_sqlite(self) -> None:
+    def test_explicit_legacy_configuration_selects_sqlite(self) -> None:
         from app.database.config import load_database_settings
         from app.database.backends.sqlite import SQLiteBackend
 
-        sqlite_settings = load_database_settings({})
+        sqlite_settings = load_database_settings({"XACIONA_DB_BACKEND": "sqlite"})
         self.assertEqual(sqlite_settings.backend, "sqlite")
         self.assertIsInstance(
             self.manager_module.get_database_backend(sqlite_settings), SQLiteBackend

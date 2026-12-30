@@ -281,6 +281,15 @@ function confirmDialog(title, message, confirmLabel = "Confirm", danger = false)
   });
 }
 
+// The standalone legacy bundle mirrors the split bundle's swap formatter.
+function formatServerSwap(monitor) {
+  if (monitor.swap_available === false || !Number.isFinite(monitor.swap_used_bytes) ||
+      !Number.isFinite(monitor.swap_total_bytes) || !Number.isFinite(monitor.swap_percent)) {
+    return "Process RAM · Swap unavailable";
+  }
+  return `Process RAM · Swap ${fmtSize(monitor.swap_used_bytes)} of ${fmtSize(monitor.swap_total_bytes)} (${monitor.swap_percent.toFixed(1)}%)`;
+}
+
 function fmtSize(n) {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let i = 0;
@@ -1529,7 +1538,7 @@ function updateServerMonitor(monitor) {
   setServerMeter("server-ram-meter", ram);
   updateServerSparkline(document.getElementById("server-ram-chart"), history.ram, 100);
   setServerMetric("server-memory-value", fmtSize(processMemory));
-  setServerMetric("server-memory-sub", `Process RAM · Swap ${fmtSize(monitor.swap_used_bytes)} of ${fmtSize(monitor.swap_total_bytes)} (${Number(monitor.swap_percent || 0).toFixed(1)}%)`);
+  setServerMetric("server-memory-sub", formatServerSwap(monitor));
   updateServerSparkline(document.getElementById("server-memory-chart"), history.processMemory);
   setServerMetric("server-gpu-value", gpu.available ? `${gpuUsage.toFixed(1)}%` : "Unavailable");
   setServerMetric("server-gpu-sub", gpu.available ? `${gpu.name} · ${fmtSize(gpu.memory_used_bytes)} / ${fmtSize(gpu.memory_total_bytes)} VRAM` : "GPU metrics require a supported NVIDIA driver and nvidia-smi");

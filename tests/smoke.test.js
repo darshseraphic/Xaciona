@@ -19,6 +19,16 @@ const crypto = require('node:crypto');
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const SERVER_PATH = path.join(PROJECT_ROOT, 'src', 'server.js');
 
+function testHostDataEnvironment(home) {
+  return { HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home };
+}
+
+function testHostDataDirectory(home) {
+  if (process.platform === 'win32') return path.join(home, 'SPECRI', 'data');
+  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'SPECRI', 'data');
+  return path.join(home, 'specri', 'data');
+}
+
 function decodeBase32(value) {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   let bits = 0;
@@ -86,12 +96,14 @@ async function readUntil(reader, needle, timeoutMs = 5_000) {
 
 test('SPECRI server, authentication, room APIs, SSE and static files', async (t) => {
   const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), 'specri-test-data-home-'));
-  const dataDirectory = path.join(dataHome, 'specri', 'data');
+  const dataDirectory = testHostDataDirectory(dataHome);
   let output = '';
   const child = spawn(process.execPath, [SERVER_PATH], {
     cwd: PROJECT_ROOT,
     env: {
       ...process.env,
+      SPECRI_HOST: '127.0.0.1',
+      ...testHostDataEnvironment(dataHome),
       PORT: '0',
       NO_OPEN: '1',
       SPECRI_DATA_DIR: '',
@@ -288,7 +300,7 @@ test('SPECRI server, authentication, room APIs, SSE and static files', async (t)
   let restartOutput = '';
   const restartChild = spawn(process.execPath, [SERVER_PATH], {
     cwd: PROJECT_ROOT,
-    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: '', XDG_DATA_HOME: dataHome },
+    env: { ...process.env, ...testHostDataEnvironment(dataHome), SPECRI_HOST: '127.0.0.1', PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   restartChild.stdout.setEncoding('utf8');
@@ -426,7 +438,7 @@ test('SPECRI supports TOTP-based password reset and rejects replayed authenticat
   let output = '';
   const child = spawn(process.execPath, [SERVER_PATH], {
     cwd: PROJECT_ROOT,
-    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: dataDirectory },
+    env: { ...process.env, SPECRI_HOST: '127.0.0.1', PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: dataDirectory },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.setEncoding('utf8');
@@ -505,6 +517,7 @@ test('SPECRI serves the app over HTTPS and exposes only the public CA through th
     cwd: PROJECT_ROOT,
     env: {
       ...process.env,
+      SPECRI_HOST: '127.0.0.1',
       PORT: '0',
       NO_OPEN: '1',
       SPECRI_MDNS: '0',
@@ -599,6 +612,7 @@ test('SPECRI proxies same-origin LiveKit WebSocket upgrade requests to the host-
     cwd: PROJECT_ROOT,
     env: {
       ...process.env,
+      SPECRI_HOST: '127.0.0.1',
       PORT: '0',
       NO_OPEN: '1',
       SPECRI_MDNS: '0',
@@ -666,6 +680,7 @@ test('SPECRI issues signed LiveKit tokens only to admitted room participants whe
     cwd: PROJECT_ROOT,
     env: {
       ...process.env,
+      SPECRI_HOST: '127.0.0.1',
       PORT: '0',
       NO_OPEN: '1',
       SPECRI_MDNS: '0',
@@ -774,7 +789,7 @@ test('SPECRI migrates a legacy in-project admin password into the persistent hos
   let output = '';
   const child = spawn(process.execPath, [path.join(projectSrc, 'server.js')], {
     cwd: temporaryRoot,
-    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: '', XDG_DATA_HOME: dataHome },
+    env: { ...process.env, ...testHostDataEnvironment(dataHome), SPECRI_HOST: '127.0.0.1', PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.setEncoding('utf8');
@@ -793,7 +808,7 @@ test('SPECRI migrates a legacy in-project admin password into the persistent hos
 
   const port = await waitForServer(child, () => output);
   const baseUrl = `http://127.0.0.1:${port}`;
-  const migratedConfig = path.join(dataHome, 'specri', 'data', 'config.json');
+  const migratedConfig = path.join(testHostDataDirectory(dataHome), 'config.json');
   assert.equal(fs.existsSync(migratedConfig), true, 'legacy host config should be copied into OS application data');
   assert.match(output, /Migrated existing administrator settings/);
   const bootstrap = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
@@ -812,13 +827,14 @@ test('SPECRI migrates a legacy in-project admin password into the persistent hos
   assert.equal(enrollment.status, 200, 'legacy account should be able to resume authenticator enrollment');
 });
 
-test('SPECRI handles SIGTERM and exits cleanly', async (t) => {
+test('SPECRI handles SIGTERM and exits cleanly', { skip: process.platform === 'win32' ? 'Windows process termination does not deliver POSIX SIGTERM' : false }, async (t) => {
   const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'specri-shutdown-data-'));
   let output = '';
   const child = spawn(process.execPath, [SERVER_PATH], {
     cwd: PROJECT_ROOT,
     env: {
       ...process.env,
+      SPECRI_HOST: '127.0.0.1',
       PORT: '0',
       NO_OPEN: '1',
       SPECRI_DATA_DIR: dataDirectory,

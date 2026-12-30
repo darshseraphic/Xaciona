@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "source_kind": "owner-approved-quiesced-source",
+  "quiescence_attested": false,
+  "wal_checkpoint_complete_attested": false,
+  "quiescence_evidence": {"path": "", "sha256": ""},
+  "paired_storage_boundary_attested": false,
+  "no_cloud_sync_attested": false,
+  "approved_by": "",
+  "approval_reference": "",
+  "expires_at": "",
+  "allowed_actions": [],
+  "encryption_at_rest": {"status": "", "evidence_reference": ""},
+  "source_path": "",
+  "source_sha256": "",
+  "files_path": "",
+  "uploads_path": ""
+}

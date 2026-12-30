@@ -271,7 +271,8 @@ def test_plain_text_messages_never_receive_deleted_media_placeholder(admin):
 def test_moderated_message_notice_cannot_be_deleted_again(admin):
     """Moderation notices remain visible and are not eligible for another delete."""
     general = next(g for g in admin.get("/api/groups").json() if g["name"] == "General")
-    alice, login_response = login("alice")
+    assert admin.post("/api/admin/users", json={"username": "notice_member", "password": PW}).status_code == 200
+    alice, login_response = login("notice_member")
     assert login_response.status_code == 200
     cookie = {"Cookie": f"oc_session={alice.cookies.get('oc_session')}"}
     with TestClient(app) as shared:

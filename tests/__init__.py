@@ -1,1 +1,0 @@
-"""XACIONA automated tests."""

@@ -26,6 +26,7 @@ from typing import Any, Mapping, Sequence
 
 from app.database.config import load_database_settings
 from app.database.backends.postgresql import PostgreSQLBackend
+from .exclusive_publication import publish_exclusive
 
 from .pg4_preflight import _open_source, run_preflight
 
@@ -487,19 +488,22 @@ def _write_report(path: Path, report: Mapping[str, Any]) -> None:
     if temporary.exists() or temporary.is_symlink():
         raise MigrationError("A partial PG-4.2 report already exists; inspect it before retrying.")
     payload = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+    created = False
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, destination)
+        created = publish_exclusive(temporary, destination)
     except FileExistsError as exc:
         raise MigrationError("PG-4.2 report destination was created concurrently; no report was overwritten.") from exc
     except OSError as exc:
         raise MigrationError("PG-4.2 report could not be written securely.") from exc
     finally:
         try:
-            temporary.unlink(missing_ok=True)
+            if created:
+                temporary.unlink(missing_ok=True)
         except OSError:
             pass

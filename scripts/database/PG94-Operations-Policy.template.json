@@ -1,0 +1,337 @@
+{
+  "schema_version": 1,
+  "target": {
+    "database": "xaciona_pg42_test",
+    "environment": "staging"
+  },
+  "pg94_2": {
+    "approval": {
+      "owner": "OWNER_REQUIRED",
+      "approved": false,
+      "approved_at_utc": null
+    },
+    "thresholds": {
+      "connection_utilization_percent": {
+        "warning": 80,
+        "critical": 95
+      },
+      "postgresql_data_free_percent": {
+        "warning": 20,
+        "critical": 10
+      },
+      "durable_storage_free_percent": {
+        "warning": 20,
+        "critical": 10
+      },
+      "backup_workspace_free_percent": {
+        "warning": 20,
+        "critical": 10
+      },
+      "pool_utilization_percent": {
+        "warning": 80,
+        "critical": 95
+      },
+      "pool_waiting_requests": {
+        "warning": 1,
+        "critical": 5
+      },
+      "idle_in_transaction_connections": {
+        "warning": 1,
+        "critical": 3
+      },
+      "oldest_open_transaction_seconds": {
+        "warning": 300,
+        "critical": 900
+      },
+      "oldest_active_query_seconds": {
+        "warning": 30,
+        "critical": 120
+      },
+      "ungranted_lock_waits": {
+        "warning": 1,
+        "critical": 5
+      },
+      "deadlocks_since_stats_reset": {
+        "warning": 1,
+        "critical": 5
+      },
+      "connection_headroom_connections": {
+        "warning": 15,
+        "critical": 5
+      },
+      "application_query_max_duration_ms": {
+        "warning": 500,
+        "critical": 2000
+      },
+      "pool_checkout_failures": {
+        "warning": 1,
+        "critical": 5
+      },
+      "pool_reconnect_failure_events": {
+        "warning": 1,
+        "critical": 5
+      }
+    },
+    "alert_routes": [],
+    "escalation": [
+      {
+        "after_minutes": 0,
+        "owner_ref": "PRIMARY_ON_CALL_REQUIRED"
+      },
+      {
+        "after_minutes": 15,
+        "owner_ref": "SECONDARY_ON_CALL_REQUIRED"
+      }
+    ],
+    "delivery_check": {
+      "status": "pending",
+      "performed_at_utc": null,
+      "evidence_ref": null
+    },
+    "runtime_metrics_source": "TODO",
+    "runtime_telemetry_evidence": {
+      "status": "pending",
+      "performed_at_utc": null,
+      "evidence_ref": null
+    }
+  },
+  "pg94_3": {
+    "approval": {
+      "owner": "OWNER_REQUIRED",
+      "approved": false,
+      "approved_at_utc": null
+    },
+    "credential_provider": "windows_dpapi_current_user",
+    "credential_owner": "OWNER_REQUIRED",
+    "rotation_interval_days": null,
+    "last_rotation_at_utc": null,
+    "next_rotation_due_at_utc": null,
+    "runtime_identity": "RUNTIME_IDENTITY_REQUIRED",
+    "migration_identity": "MIGRATION_IDENTITY_REQUIRED",
+    "admin_identity": "DB_ADMIN_IDENTITY_REQUIRED",
+    "dpapi_identity_matches_runtime": false,
+    "runtime_credential_check": {
+      "status": "pending",
+      "performed_at_utc": null,
+      "evidence_ref": null
+    },
+    "recovery_owner": "OWNER_REQUIRED",
+    "recovery_steps": [],
+    "recovery_drill": {
+      "status": "pending",
+      "performed_at_utc": null,
+      "evidence_ref": null
+    }
+  },
+  "pg94_4": {
+    "approval": {
+      "owner": "OWNER_REQUIRED",
+      "approved": false,
+      "approved_at_utc": null
+    },
+    "tls_policy": {
+      "remote_deployment_enabled": false,
+      "minimum_tls_version": "TLS1.2",
+      "certificate_chain_validation": true,
+      "hostname_validation": true,
+      "reject_expired_certificates": true,
+      "renewal_owner": "OWNER_REQUIRED",
+      "expiry_alert_days": 30,
+      "certificate_evidence": {
+        "status": "not_applicable",
+        "performed_at_utc": null,
+        "evidence_ref": null,
+        "justification": "Remote deployment is not enabled; this report covers loopback staging only."
+      }
+    },
+    "retention_policy": {
+      "audit_event_retention_days": null,
+      "security_event_retention_days": null,
+      "durable_file_retention_days": null,
+      "backup_retention_days": null,
+      "retention_owner": "OWNER_REQUIRED",
+      "legal_hold_process_defined": false,
+      "legal_hold_procedure_evidence": {
+        "status": "pending",
+        "performed_at_utc": null,
+        "evidence_ref": null
+      }
+    },
+    "integrity_monitoring": {
+      "review_owner": "OWNER_REQUIRED",
+      "audit_chain_review_interval_days": null,
+      "durable_file_manifest_review_interval_days": null,
+      "audit_chain_review_evidence": {
+        "status": "pending",
+        "performed_at_utc": null,
+        "evidence_ref": null
+      },
+      "durable_file_manifest_review_evidence": {
+        "status": "pending",
+        "performed_at_utc": null,
+        "evidence_ref": null
+      }
+    }
+  },
+  "pg94_5": {
+    "approval": {
+      "owner": "OWNER_REQUIRED",
+      "approved": false,
+      "approved_at_utc": null
+    },
+    "worker_process_count": null,
+    "worker_topology_confirmed": false,
+    "worker_topology_evidence_ref": null,
+    "pool_max_per_process": 10,
+    "other_cluster_consumers_reserve": 0,
+    "maintenance_connection_reserve": 5,
+    "minimum_headroom_connections": 10,
+    "runbooks": {
+      "service_startup": {
+        "owner": "OWNER_REQUIRED",
+        "steps": [
+          "Confirm the approved change window, impact scope, and incident owner.",
+          "Inspect PostgreSQL service state, startup mode, and sanitized logs without starting or restarting services.",
+          "Check protected credential availability under the application runtime identity and run the read-only backend health probe.",
+          "Confirm the pool initializes and a read-only application health probe succeeds.",
+          "Obtain separate authorization before any service or configuration change; record rollback criteria."
+        ],
+        "reviewed": false,
+        "evidence_ref": null
+      },
+      "service_shutdown": {
+        "owner": "OWNER_REQUIRED",
+        "steps": [
+          "Confirm the owner, maintenance window, and impact notice.",
+          "Drain application work using the approved deployment procedure and observe active requests and transactions.",
+          "Capture pool waiters, active connections, and sanitized logs before shutdown.",
+          "Stop the application through its approved service manager after in-flight work drains.",
+          "Require separate operator authorization for PostgreSQL service stop/restart and preserve recovery evidence."
+        ],
+        "reviewed": false,
+        "evidence_ref": null
+      },
+      "pool_exhaustion": {
+        "owner": "OWNER_REQUIRED",
+        "steps": [
+          "Capture pool size, maximum, available connections, waiters, checkout failures, and request latency.",
+          "Recalculate worker count multiplied by per-process pool maximum plus all other and maintenance consumers.",
+          "Inspect long transactions, idle-in-transaction sessions, lock waits, and slow queries with sanitized diagnostics.",
+          "Do not increase pool maximum until server slots, reserves, and host resources have been reviewed.",
+          "Escalate persistent saturation to the application/database owner and validate any approved change in staging."
+        ],
+        "reviewed": false,
+        "evidence_ref": null
+      },
+      "database_unavailable": {
+        "owner": "OWNER_REQUIRED",
+        "steps": [
+          "Classify the scope as application, host/network, PostgreSQL service, authentication, or database-specific.",
+          "Collect service state, endpoint reachability, startup/log status, storage capacity, and sanitized connection errors.",
+          "Check recovery state, connection-slot exhaustion, and storage pressure without restarting services.",
+          "Do not repeatedly restart PostgreSQL, remove PID files, or improvise recovery commands.",
+          "Escalate to the database owner and use the approved PG-9.3/PG-11 recovery procedure when restoration is required."
+        ],
+        "reviewed": false,
+        "evidence_ref": null
+      },
+      "credential_unavailable": {
+        "owner": "OWNER_REQUIRED",
+        "steps": [
+          "Identify the Windows identity and loaded profile used by the failing application process.",
+          "Check the credential verifier status and protected-file ACL metadata without printing or copying secret material.",
+          "Compare the runtime identity with the CurrentUser DPAPI identity and escalate to the credential owner on mismatch.",
+          "Do not hard-code a database secret, substitute a personal account, or reset a database role as an exploratory fix.",
+          "Restore credential access only through the approved recovery/change procedure and verify authentication without logging secrets."
+        ],
+        "reviewed": false,
+        "evidence_ref": null
+      }
+    },
+    "worker_topology_evidence": {
+      "status": "pending",
+      "performed_at_utc": null,
+      "evidence_ref": null
+    }
+  },
+  "pg94_6": {
+    "approval": {
+      "owner": "OWNER_REQUIRED",
+      "approved": false,
+      "approved_at_utc": null
+    },
+    "drills": {
+      "alert_route_test": {
+        "status": "pending",
+        "completed_at_utc": null,
+        "facilitator": "FACILITATOR_REQUIRED",
+        "evidence_ref": null,
+        "non_destructive": true
+      },
+      "connection_budget_overcommit_simulation": {
+        "status": "pending",
+        "completed_at_utc": null,
+        "facilitator": "FACILITATOR_REQUIRED",
+        "evidence_ref": null,
+        "non_destructive": true
+      },
+      "pool_exhaustion_tabletop": {
+        "status": "pending",
+        "completed_at_utc": null,
+        "facilitator": "FACILITATOR_REQUIRED",
+        "evidence_ref": null,
+        "non_destructive": true
+      },
+      "service_startup_shutdown_tabletop": {
+        "status": "pending",
+        "completed_at_utc": null,
+        "facilitator": "FACILITATOR_REQUIRED",
+        "evidence_ref": null,
+        "non_destructive": true
+      },
+      "credential_recovery_tabletop": {
+        "status": "pending",
+        "completed_at_utc": null,
+        "facilitator": "FACILITATOR_REQUIRED",
+        "evidence_ref": null,
+        "non_destructive": true
+      },
+      "tls_certificate_expiry_tabletop": {
+        "status": "pending",
+        "completed_at_utc": null,
+        "facilitator": "FACILITATOR_REQUIRED",
+        "evidence_ref": null,
+        "non_destructive": true
+      },
+      "backup_restore_recovery_review": {
+        "status": "pending",
+        "completed_at_utc": null,
+        "facilitator": "FACILITATOR_REQUIRED",
+        "evidence_ref": null,
+        "non_destructive": true
+      },
+      "audit_and_durable_file_integrity_review": {
+        "status": "pending",
+        "completed_at_utc": null,
+        "facilitator": "FACILITATOR_REQUIRED",
+        "evidence_ref": null,
+        "non_destructive": true
+      }
+    },
+    "final_approval": {
+      "owner": "OWNER_REQUIRED",
+      "accepted": false,
+      "accepted_at_utc": null
+    }
+  },
+  "notes": [
+    "This is an operator template. Starter threshold numbers are examples only and must be reviewed and explicitly approved before acceptance.",
+    "Run PG94-Test-CredentialStore.ps1 under the application identity and PG94-Test-RoleCredentialStore.ps1 under the distinct migration and database-administration identities; supply all three sanitized reports to the acceptance validator.",
+    "The acceptance validator writes findings only; it does not deliver notifications, rotate credentials, change TLS configuration, control services, or perform database writes.",
+    "deadlocks_since_stats_reset is a cumulative PostgreSQL counter; interpret it with the statistics reset/restart timeline.",
+    "Runbook steps are populated as a review starting point. Assign owners, review the steps against the actual deployment, and add local evidence references before acceptance.",
+    "PG-10 production cutover remains a separate explicit authorization gate.",
+    "PG-9.4.1 pool/application metrics are produced by the read-only inventory probe process; identify the actual live application telemetry source and attach evidence separately for PG-9.4.2.",
+    "Worker topology confirmation must reference deployment/service-manager evidence; the process count supplied to PG-9.4.1 is an operator input, not auto-discovery."
+  ]
+}

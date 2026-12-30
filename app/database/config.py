@@ -1,10 +1,7 @@
 """Centralized database configuration.
 
-PostgreSQL connectivity, schema, versioned migrations, SQL compatibility and
-connection pooling are implemented. PG-4 through PG-7 have passed their
-reported staging acceptance; PG-8 pooling optimization is in progress. SQLite
-remains the production backend and PostgreSQL production cutover is not
-authorized.
+PostgreSQL connectivity, schema, migrations and pooling are implemented.
+PostgreSQL is the default. SQLite requires explicit selection for legacy use.
 """
 from __future__ import annotations
 
@@ -17,7 +14,7 @@ from typing import Mapping
 
 from .errors import DatabaseConfigurationError
 
-_DEFAULT_BACKEND = "sqlite"
+_DEFAULT_BACKEND = "postgresql"
 _SUPPORTED_BACKENDS = frozenset({"sqlite", "postgresql"})
 _DEFAULT_DATA_DIR = "data"
 _DEFAULT_SQLITE_TIMEOUT = 15.0
@@ -71,6 +68,7 @@ class DatabaseSettings:
     postgres_pool_close_timeout: float = _DEFAULT_POOL_CLOSE_TIMEOUT
     postgres_pool_max_lifetime: float = _DEFAULT_POOL_MAX_LIFETIME
     postgres_pool_max_idle: float = _DEFAULT_POOL_MAX_IDLE
+    postgres_ssl_root_cert: str = ""
 
     def estimated_postgres_pool_connection_budget(self, process_count: int = 1) -> int:
         """Return the pool's theoretical max connections across app processes.
@@ -104,7 +102,21 @@ def _secret_setting(
     xaciona_name: str,
     standard_name: str,
 ) -> str:
-    """Read a secret verbatim; leading/trailing spaces can be significant."""
+    """Read a secret verbatim, or from an explicitly configured protected file."""
+    file_name = xaciona_name + "_FILE"
+    if file_name in environ:
+        if xaciona_name in environ or standard_name in environ:
+            raise DatabaseConfigurationError("Configure either a database password file or a password, not both.")
+        try:
+            path = Path(environ[file_name])
+            if not path.is_absolute() or not path.is_file():
+                raise OSError("invalid secret file")
+            value = path.read_text(encoding="utf-8").removesuffix("\n").removesuffix("\r")
+        except (OSError, UnicodeError, ValueError):
+            raise DatabaseConfigurationError("Database password file is unavailable or invalid.") from None
+        if not value or "\x00" in value:
+            raise DatabaseConfigurationError("Database password file is empty or invalid.")
+        return value
     if xaciona_name in environ:
         return str(environ[xaciona_name])
     if standard_name in environ:
@@ -154,14 +166,20 @@ def _parse_float_setting(
     return parsed
 
 
-def _resolve_data_dir(environ: Mapping[str, str]) -> Path:
+def _resolve_data_dir(environ: Mapping[str, str], backend: str = "sqlite") -> Path:
     """Resolve the application data directory using the current XACIONA name.
 
     XACIONACHAT_DATA is the preferred replacement for OFFICECHAT_DATA.
     XACIONA_DATA remains supported for installations already using the newer
     XACIONA-prefixed setting. OFFICECHAT_DATA is retained as a deprecated
     fallback for older installations so their data is not silently relocated.
+    PostgreSQL can use XACIONA_POSTGRES_DATA to keep its storage independent
+    of the legacy SQLite directory.
     """
+    if backend == "postgresql":
+        postgres = environ.get("XACIONA_POSTGRES_DATA", "").strip()
+        if postgres:
+            return Path(postgres).expanduser().resolve()
     preferred = environ.get("XACIONACHAT_DATA", "").strip()
     if preferred:
         return Path(preferred).expanduser().resolve()
@@ -348,7 +366,7 @@ def load_database_settings(
     if not postgres_database:
         raise DatabaseConfigurationError("DATABASE_NAME must not be empty.")
 
-    data_dir = _resolve_data_dir(source)
+    data_dir = _resolve_data_dir(source, backend)
     return DatabaseSettings(
         backend=backend,
         data_dir=data_dir,
@@ -363,6 +381,7 @@ def load_database_settings(
         postgres_pool_max_size=pool_max_size,
         postgres_pool_timeout=pool_timeout,
         postgres_ssl_mode=ssl_mode,
+        postgres_ssl_root_cert=_setting(source, "XACIONA_DB_SSL_ROOT_CERT", "DATABASE_SSL_ROOT_CERT", ""),
         postgres_pool_max_waiting=pool_max_waiting,
         postgres_connect_timeout=postgres_connect_timeout,
         postgres_pool_reconnect_timeout=pool_reconnect_timeout,

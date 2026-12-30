@@ -16,8 +16,9 @@ production SQLite were not modified. PG-9.3.1 recovery preflight and migration-l
 reconciliation are implemented: the historical PG-9.1 report remains a point-in-time
 0005 record, passed PG-9.2 evidence is required, and the live staging/restore ledgers
 are checked dynamically and read-only against the migration registry. PG-9.3
-backup/restore host acceptance and controlled restart drill remain pending. See `../../docs/POSTGRESQL-MIGRATION-ROADMAP.md`
-and `../../codex.md` for the current handoff. PG-4 began with a read-only
+backup/restore and controlled restart acceptance are recorded in the roadmap.
+PG-9.4 operational acceptance remains incomplete. See `../../docs/POSTGRESQL-MIGRATION-ROADMAP.md`
+and `../../docs/development/AI-HANDOFF.md` for the current handoff. PG-4 began with a read-only
 authentication/account inventory before data import.
 
 The normal Windows user entry point is to double-click `start.bat`. It invokes
@@ -393,8 +394,13 @@ checks.
 **Production cutover is not complete.** PostgreSQL infrastructure (PG-3.1–PG-3.8)
 and PG-3.9 runtime/regression acceptance are complete for the isolated test
 configuration. PG-4 through PG-8 staging migrations are accepted. PG-9.1,
-PG-9.2 and PG-9.3 are accepted. PG-9.4 operational readiness, PG-9.5
-HTTP/WebSocket load/soak testing, and PG-9.6 consolidated acceptance remain.
+PG-9.2 and PG-9.3 are accepted. Implementation for PG-9.4.1–PG-9.4.6 is
+present: staging inventory, monitoring/alert policy checks, DPAPI evidence,
+TLS/retention/integrity controls, capacity/runbook checks, drills and final
+acceptance validation. Actual Windows staging evidence, policy/owner approvals,
+alert delivery, integrity/retention evidence, worker confirmation, runbook
+reviews, drills and sign-off remain. PG-9.5 HTTP/WebSocket load/soak testing
+and PG-9.6 consolidated acceptance remain.
 PG-11 backup/recovery management remains a separate follow-on phase. PG-9.3
 verified a valid contiguous staging migration prefix and an exact source/restore
 ledger match; staging does not need to be at the newest migration registered by
@@ -577,4 +583,68 @@ The restart drill verified an operator-performed PostgreSQL restart, changed pos
 
 The source staging database and paired source keys/files were not modified. Production SQLite was not modified. The accepted source ledger remains `0001`–`0006`; `0007` and `0008` were applied to the PG-9.2 disposable runtime clone, not staging. Do not advance staging simply to make it match the newest application migration registry.
 
-See `docs/PG-9.3-DISASTER-RECOVERY.md` for the full runbook, `docs/PG-9.3-ACCEPTANCE.md` for the accepted evidence, and `docs/POSTGRESQL-MIGRATION-ROADMAP.md` for subsequent PG-9.4–PG-9.6 work. PG-11 remains the broader ongoing backup-management phase; PG-10 production cutover remains unauthorized.
+See `docs/PG-9.3-DISASTER-RECOVERY.md` for the full runbook, `docs/PG-9.3-ACCEPTANCE.md` for the accepted evidence, and `docs/POSTGRESQL-MIGRATION-ROADMAP.md` for subsequent PG-9.4–PG-9.6 work. PG-9.4.1–PG-9.4.6 implementation is delivered; host evidence and operator acceptance remain. PG-11 remains the broader ongoing backup-management phase; PG-10 production cutover remains unauthorized.
+
+## PG-9.4.2 — monitoring policy evaluation
+
+The standalone monitoring pipeline is:
+
+```powershell
+python .\scripts\database\pg94_monitoring.py `
+  --inventory-report "$env:LOCALAPPDATA\XACIONA\PG9-Reports\<inventory>.json" `
+  --policy "$env:LOCALAPPDATA\XACIONA\PG9-Operations\PG94-Monitoring-Policy.json" `
+  --output-report "$env:LOCALAPPDATA\XACIONA\PG9-Reports\<monitoring>.json"
+
+# Dry-run first. No network request is made without --dispatch.
+python .\scripts\database\pg94_alert_dispatch.py `
+  --monitoring-report "$env:LOCALAPPDATA\XACIONA\PG9-Reports\<monitoring>.json" `
+  --policy "$env:LOCALAPPDATA\XACIONA\PG9-Operations\PG94-Monitoring-Policy.json" `
+  --state-file "$env:LOCALAPPDATA\XACIONA\PG9-Operations\PG94-Alert-State.json" `
+  --output-report "$env:LOCALAPPDATA\XACIONA\PG9-Reports\<dispatch>.json"
+
+# Only after policy approval and endpoint review, run the same command with --dispatch.
+# Acknowledge an active metric with --ack-metric <metric_name>.
+python .\scripts\database\pg94_dashboard.py `
+  --monitoring-report "$env:LOCALAPPDATA\XACIONA\PG9-Reports\<monitoring>.json" `
+  --dispatch-report "$env:LOCALAPPDATA\XACIONA\PG9-Reports\<dispatch>.json" `
+  --output-html "$env:LOCALAPPDATA\XACIONA\PG9-Reports\PG94-dashboard.html"
+```
+
+Set `delivery_mode=https_webhook` only after approval. Configure the URL values in the three named process environment variables (`XACIONA_PG94_WARNING_WEBHOOK_URL`, `XACIONA_PG94_CRITICAL_WEBHOOK_URL`, `XACIONA_PG94_ESCALATION_WEBHOOK_URL`) using the approved secret store. The policy stores environment variable names only. The dispatcher validates HTTPS endpoints, does not follow redirects, and never writes endpoint values to reports. Keep the state and reports in the restricted local operations directory.
+
+`pg94_monitoring.py` evaluates sanitized PG-9.4.1 inventory reports against the standalone monitoring policy. `pg94_alert_dispatch.py` optionally dispatches approved warning/critical HTTPS webhooks and manages acknowledgement/escalation state; it requires an explicit `--dispatch` flag and uses webhook URLs only from process environment variables. `pg94_dashboard.py` produces a static HTML snapshot without scripts or external assets. The consolidated PG-9.4 acceptance path is `pg94_operations.py` with `PG94-Operations-Policy.template.json`; it validates all PG-9.4.2–PG-9.4.6 policy/evidence in one report and requires three Windows identity verifier reports: application runtime (`PG94-Test-CredentialStore.ps1`), migration (`PG94-Test-RoleCredentialStore.ps1 -RoleName xaciona_migrator`), and database administration (`PG94-Test-RoleCredentialStore.ps1 -RoleName postgres`). The consolidated evaluator remains offline and verifies the three identities are distinct.
+
+```powershell
+$policy = Join-Path $env:LOCALAPPDATA 'XACIONA\PG9-Reports\pg94-monitoring-policy.json'
+$inventory = Join-Path $env:LOCALAPPDATA 'XACIONA\PG9-Reports\PG94-operational-readiness-<timestamp>-<runid>.json'
+$output = Join-Path $env:LOCALAPPDATA 'XACIONA\PG9-Reports\PG942-monitoring-<timestamp>.json'
+& ".\.venv\Scripts\python.exe" ".\scripts\database\pg94_monitoring.py" `
+    --inventory-report $inventory --policy $policy --output-report $output
+```
+
+For consolidated acceptance, start from `scripts/database/PG94-Operations-Policy.template.json`; the PowerShell acceptance launcher copies it to `%LOCALAPPDATA%\XACIONA\PG9-Operations\PG94-Operations-Policy.json` on first use. The starter threshold numbers are examples only and require operator review/approval. The legacy standalone template remains documented for direct use of `pg94_monitoring.py`; do not confuse its exit codes/schema with the consolidated validator. The consolidated validator returns exit code 1 and writes a `review_required` report for incomplete/pending evidence, and exit code 0 only when all six subphases pass.
+
+## PG-9.4.3 — credential-store verification
+
+Run the application credential check on Windows under the exact application runtime Windows identity and loaded profile. The expected identity must come from the operator-approved identity register:
+
+```powershell
+& ".\scripts\database\windows\PG94-Test-CredentialStore.ps1" `
+    -ExpectedWindowsIdentity "DOMAIN\approved-app-identity"
+```
+
+The verifier checks the `xaciona_app` credential's regular-file/reparse status, directory/file ACL restrictions and CurrentUser DPAPI decryption without reporting plaintext. It also confirms that `xaciona_migrator` and `postgres` credentials are absent from the application runtime profile; keep those elevated credentials under separately controlled migration/administrator identities. It does not access PostgreSQL, change role passwords, grant privileges, rotate or revoke credentials, or touch cryptographic keys. See `docs/PG-9.4-CREDENTIAL-OPERATIONS.md` and complete the ownership register in `docs/templates/PG-9.4.3-credential-ownership.template.json`.
+
+Keep all generated `PG94*` reports in `%LOCALAPPDATA%\XACIONA\PG9-Reports`; reports may contain host metrics or the current Windows identity and must not be committed or broadly shared. These implementations and cross-platform unit tests do not substitute for Windows DPAPI/ACL execution and operator sign-off.
+
+
+## PG-9.4.4–PG-9.4.6 — TLS, retention, capacity, runbooks and drills
+
+The consolidated `pg94_operations.py` evaluator validates the TLS scope/remote certificate policy, retention and legal-hold evidence, audit-chain and durable-file review evidence, worker-aware pool connection budget plus timestamped topology evidence, five runbooks, eight non-destructive drills, live runtime telemetry source evidence, prerequisite subphase results and separate final approval. Start with `scripts/database/PG94-Operations-Policy.template.json`; keep the completed policy and machine evidence outside source control. See `docs/PG-9.4-OPERATIONS-AND-ACCEPTANCE.md`, `docs/PG-9.4-CREDENTIAL-TLS-RETENTION.md`, `docs/PG-9.4-ALERT-AND-INCIDENT-RUNBOOKS.md` and `docs/PG-9.4-DRILL-PLAN.md`.
+
+## PG-9.4 consolidated acceptance runner
+
+Use [`docs/PG-9.4-HOST-EXECUTION-CHECKLIST.md`](../../docs/PG-9.4-HOST-EXECUTION-CHECKLIST.md) for the full Windows host procedure and field-by-field evidence requirements.
+
+
+On the Windows staging host, run `PG94-Run-OperationalReadiness.ps1` under the application identity; run `PG94-Test-CredentialStore.ps1` under that identity; then run `PG94-Test-RoleCredentialStore.ps1` separately under the migration and DBA identities. Transfer only the sanitized privileged verifier JSON files to a restricted evidence location. Complete the local operations policy and run `PG94-Run-OperationsAcceptance.ps1` with the three credential-report paths. The runner links all evidence and writes a sanitized consolidated result. All six subphases must pass; a passing local unit-test suite is not host acceptance. Notification delivery is handled separately by the explicit PG-9.4.2 dispatch command. No tool rotates credentials, changes TLS, controls services, or performs production cutover.

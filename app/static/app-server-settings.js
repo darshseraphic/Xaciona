@@ -404,7 +404,7 @@ function updateServerMonitor(monitor) {
   setServerMeter("server-ram-meter", ram);
   updateServerSparkline(document.getElementById("server-ram-chart"), history.ram, 100);
   setServerMetric("server-memory-value", fmtSize(processMemory));
-  setServerMetric("server-memory-sub", `Process RAM · Swap ${fmtSize(monitor.swap_used_bytes)} of ${fmtSize(monitor.swap_total_bytes)} (${Number(monitor.swap_percent || 0).toFixed(1)}%)`);
+  setServerMetric("server-memory-sub", formatServerSwap(monitor));
   updateServerSparkline(document.getElementById("server-memory-chart"), history.processMemory);
   setServerMetric("server-gpu-value", gpu.available ? `${gpuUsage.toFixed(1)}%` : "Unavailable");
   setServerMetric("server-gpu-sub", gpu.available ? `${gpu.name} · ${fmtSize(gpu.memory_used_bytes)} / ${fmtSize(gpu.memory_total_bytes)} VRAM` : "GPU metrics require a supported NVIDIA driver and nvidia-smi");

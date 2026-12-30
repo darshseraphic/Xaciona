@@ -3,11 +3,15 @@ from __future__ import annotations
 from fastapi import APIRouter
 from .. import main as core
 from ..request_security import same_origin_request, host_allowed, valid_csrf_pair
+from ..maintenance import maintenance_active
 
 router = APIRouter()
 
 @router.websocket("/ws")
 async def socket(ws: core.WebSocket):
+    if maintenance_active():
+        await ws.close(code=1013, reason="Maintenance")
+        return
     if not host_allowed(ws.scope, core.configured_allowed_hosts()) or not same_origin_request(ws.scope, require_origin_header=True):
         await ws.close(code=1008, reason="WebSocket origin is not allowed")
         return
@@ -38,6 +42,9 @@ async def socket(ws: core.WebSocket):
             try:
                 raw = await core.asyncio.wait_for(ws.receive_text(), timeout=core.WS_SESSION_REVALIDATE_SECONDS)
             except core.asyncio.TimeoutError:
+                if maintenance_active():
+                    await ws.close(code=1013, reason="Maintenance")
+                    return
                 # This server-side timeout runs even when mobile browsers suspend
                 # their JavaScript timers and stop sending heartbeat pings.
                 refreshed = core.auth_context_from_token(token)
@@ -49,6 +56,9 @@ async def socket(ws: core.WebSocket):
             except core.WebSocketDisconnect:
                 break
 
+            if maintenance_active():
+                await ws.close(code=1013, reason="Maintenance")
+                return
             # Revalidate every inbound event, including pings and unknown event
             # types. A revoked or expired cookie must not keep a live socket.
             refreshed = core.auth_context_from_token(token)

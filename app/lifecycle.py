@@ -8,6 +8,9 @@ from . import main as core
 
 
 async def _run_maintenance_jobs() -> None:
+    from .maintenance import maintenance_active
+    if maintenance_active():
+        return
     jobs = (
         core.cleanup_expired_messages,
         core.cleanup_stale_uploads,
@@ -33,6 +36,12 @@ async def _upload_cleanup_loop() -> None:
 async def lifespan(_: FastAPI):
     maintenance_task = None
     try:
+        from .maintenance import block_until_restart, maintenance_active
+        if maintenance_active():
+            core.logger.info("XACIONA startup held in maintenance without database initialization")
+            with block_until_restart():
+                yield
+            return
         backend = core.get_database_backend()
         core.logger.info(
             "XACIONA startup: initializing %s database and applying schema migrations",

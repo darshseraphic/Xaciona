@@ -1,4 +1,4 @@
 -r requirements.txt
 httpx
 pytest
-pytest-cov>=6.0
+pytest-cov>=7.1,<8

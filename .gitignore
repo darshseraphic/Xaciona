@@ -14,6 +14,10 @@ __pycache__/
 .nox/
 
 # Test coverage and generated reports
+PG9-Reports/
+PG94-operational-readiness-*.json
+PG942-monitoring-*.json
+PG943-credential-store-*.json
 .coverage
 .coverage.*
 htmlcov/
@@ -25,6 +29,12 @@ tests/windows/reports/
 .env
 .env.*
 !.env.example
+/deployment-state/
+/compose.local.yaml
+/artifacts/
+/SHA256SUMS.txt
+/SHA256SUMS-PG94-*.txt
+/docs/PG94-EVIDENCE-REVIEW-*.md
 .secrets/
 secrets/
 *.dpapi
@@ -32,6 +42,8 @@ secrets/
 *.pem
 *.pfx
 *.p12
+*.cer
+*.crt
 *.key
 
 # Local application data and databases
@@ -72,3 +84,43 @@ desktop.ini
 
 # Local historical project snapshots
 /archive/legacy_backups/
+
+# Regression fixture trees contain generated databases and synthetic secrets.
+/artifacts/pg94-regression/*/tmp/
+
+# Disposable PG-10 clusters contain synthetic credentials and private TLS keys.
+/artifacts/pg10-wp4-live-*/
+/artifacts/pg10-wp4-baseline/
+/artifacts/pg10-wp5-*/
+/artifacts/pg10-wp6-*/
+/artifacts/pg94-wp8-*/
+/artifacts/pg95-private-*/
+
+# Local CI downloads, database exports and protected backup archives
+/.ci-failure-reports/
+*.pgdump
+*.sql.gz
+*.backup.enc
+
+# Additional local credential stores and database sidecars
+.pgpass
+.pg_service.conf
+.netrc
+.pypirc
+.npmrc
+id_rsa
+id_ed25519
+*.ppk
+*.p8
+*.jks
+*.keystore
+*.kdbx
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*dump*.sql
+*backup*.sql
+*.dump.enc
+*.pgdump.enc
+*.sql.enc

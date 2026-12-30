@@ -96,7 +96,15 @@ def _server_monitor_snapshot() -> dict:
         return {"available": False, "captured_at": int(timestamp), "error": "Install psutil to enable system monitoring."}
     cpu = psutil.cpu_percent(interval=None)
     vm = psutil.virtual_memory()
-    swap = psutil.swap_memory()
+    try:
+        swap = psutil.swap_memory()
+    except (OSError, NotImplementedError):
+        swap = None
+    except RuntimeError as exc:
+        # Windows PDH can be unavailable even when other psutil metrics work.
+        if "Pdh" not in str(exc) or "counter" not in str(exc).lower():
+            raise
+        swap = None
     process = psutil.Process(core.os.getpid())
     process_memory = process.memory_info().rss
     process_cpu = process.cpu_percent(interval=None)
@@ -119,9 +127,10 @@ def _server_monitor_snapshot() -> dict:
         "ram_used_bytes": int(vm.used),
         "ram_available_bytes": int(vm.available),
         "ram_percent": round(float(vm.percent), 1),
-        "swap_total_bytes": int(swap.total),
-        "swap_used_bytes": int(swap.used),
-        "swap_percent": round(float(swap.percent), 1),
+        "swap_available": swap is not None,
+        "swap_total_bytes": int(swap.total) if swap is not None else None,
+        "swap_used_bytes": int(swap.used) if swap is not None else None,
+        "swap_percent": round(float(swap.percent), 1) if swap is not None else None,
         "process_memory_bytes": int(process_memory),
         "network_rx_bytes_per_sec": round(rx_rate, 1),
         "network_tx_bytes_per_sec": round(tx_rate, 1),

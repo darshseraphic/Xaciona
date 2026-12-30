@@ -801,7 +801,8 @@ def run_pg73_migration(
         is_loopback = ipaddress.ip_address(host).is_loopback
     except ValueError:
         is_loopback = host.lower() == "localhost"
-    if not is_loopback or settings.postgres_port != 5432:
+    from tools.database_migration.pg7_rehearsal_target import permits_disposable_port
+    if not is_loopback or (settings.postgres_port != 5432 and not permits_disposable_port(settings)):
         raise PG73MigrationError("PG-7.3 only permits the local staging PostgreSQL listener on loopback port 5432.")
 
     sqlite_path = Path(sqlite_path).resolve(strict=True)
