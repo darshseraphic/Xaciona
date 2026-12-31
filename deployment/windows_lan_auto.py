@@ -201,6 +201,7 @@ class Controller:
         import uvicorn
         from app.main import app
         from app.request_security import AllowedHostMiddleware, set_runtime_host
+        from app.ws_security import WS_MAX_MESSAGE_BYTES
         address, subnet = row["address"], row["subnet"]
         class LanServer(uvicorn.Server):
             @contextmanager
@@ -216,6 +217,7 @@ class Controller:
                                            allowed_hosts=(address, web.PRIMARY, lan.hostname(self.marker)))
             self.server = LanServer(uvicorn.Config(target, host=address, port=self.port,
                 ssl_certfile=str(material[2]), ssl_keyfile=str(material[3]), lifespan="off",
+                ws="websockets", ws_max_size=WS_MAX_MESSAGE_BYTES,
                 proxy_headers=False, log_level="warning", access_log=False, timeout_graceful_shutdown=10))
             await self.server.serve(sockets=[sock])
         finally:

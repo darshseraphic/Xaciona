@@ -45,6 +45,7 @@ async def run_workload(port: int, workers: int, seconds: float, password: str, n
     metrics = Measurements()
     clients, sockets, readers = [], [], []
     pending = {}
+    next_send = {}
     reader_errors = []
     closing = set()
     pong = asyncio.Event()
@@ -89,6 +90,10 @@ async def run_workload(port: int, workers: int, seconds: float, password: str, n
         return ws, asyncio.create_task(read_socket(index, ws))
 
     async def send(index, group, body, recipients, operation):
+        # Model legitimate senders within the WebSocket session refill rate.
+        # The dedicated security tests exercise deliberate flooding separately.
+        await asyncio.sleep(max(0, next_send.get(index, 0) - time.monotonic()))
+        next_send[index] = time.monotonic() + 1.5
         event = asyncio.Event()
         pending[body] = (set(), set(recipients), event)
         before = time.monotonic()

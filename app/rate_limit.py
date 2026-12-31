@@ -35,6 +35,8 @@ _KEY: bytes | None = None
 # Fixed, conservative first-release defaults. Admin visibility is read-only;
 # bounded policy editing can be introduced after live validation.
 POLICIES: dict[str, dict] = {
+    "websocket_send_user": {"label": "WebSocket sends per user", "kind": "request", "limit": 10, "period": 10, "description": "Burst of 10 sends, refilling at 60 per minute across sessions."},
+    "websocket_send_session": {"label": "WebSocket sends per session", "kind": "request", "limit": 6, "period": 9, "description": "Burst of 6 sends, refilling at 40 per minute across tabs."},
     "setup_source": {"label": "First-run administrator setup", "kind": "request", "limit": 5, "period": 900, "description": "5 setup requests per 15 minutes per source address; successful setup remains one-time only."},
     "login_source": {"label": "Password login requests per source", "kind": "request", "limit": 30, "period": 300, "description": "30 attempts per 5 minutes per source address."},
     "totp_source": {"label": "2FA verification requests per source", "kind": "request", "limit": 30, "period": 300, "description": "30 attempts per 5 minutes per source address."},
@@ -263,6 +265,50 @@ def consume_request_budget(scope: str, raw_key: str, limit: int, period_seconds:
         value = redis_ephemeral.consume_request_budget(key_hash, limit, period_seconds, ts)
         redis_retry = max(0, int(value or 0))
     return max(database_retry, redis_retry)
+
+
+def consume_request_budgets(budgets: Iterable[tuple[str, str]]) -> int:
+    """Consume configured request policies together, using one transaction.
+
+    A rejected request consumes no tokens from the other buckets. Locks are
+    acquired in a stable order across workers. Keys are stored as HMACs only.
+    """
+    entries = []
+    for scope, raw_key in budgets:
+        policy = POLICIES[scope]
+        if policy["kind"] != "request":
+            raise ValueError("A request policy is required")
+        entries.append((scope, fingerprint(scope, raw_key), policy["limit"], policy["period"]))
+    if len({(scope, key) for scope, key, _, _ in entries}) != len(entries):
+        raise ValueError("Duplicate rate-limit bucket")
+    ts = int(time.time())
+    pending = []
+    retry = 0
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        for scope, key, limit, period in sorted(entries):
+            _lock_rate_limit_bucket(c, scope, key)
+            row = c.execute("SELECT tokens,updated_at FROM rate_limit_buckets WHERE scope=? AND key_hash=?",
+                            (scope, key)).fetchone()
+            previous = int(row["updated_at"]) if row else ts
+            tokens = (min(float(limit), max(0.0, float(row["tokens"]) +
+                      max(0, ts - previous) * limit / period)) if row else float(limit))
+            if tokens < 1:
+                retry = max(retry, max(1, int((1 - tokens) * period / limit) + 1))
+            pending.append((scope, key, tokens, max(ts, previous), limit, period))
+        if retry:
+            for scope, key, tokens, _, limit, period in pending:
+                if tokens < 1:
+                    _event(c, scope, key, "request_throttled", retry, None,
+                           metadata={"limit": limit, "period_seconds": period}, timestamp=ts)
+            return retry
+        for scope, key, tokens, updated, _, _ in pending:
+            c.execute(
+                "INSERT INTO rate_limit_buckets (scope,key_hash,tokens,updated_at,window_started_at,counter,consecutive_failures,blocked_until,penalty_level) "
+                "VALUES (?,?,?,?,0,0,0,0,0) ON CONFLICT(scope,key_hash) DO UPDATE SET tokens=excluded.tokens,updated_at=excluded.updated_at",
+                (scope, key, tokens - 1, updated),
+            )
+    return 0
 
 
 def failure_block_remaining(scope: str, raw_key: str, *, timestamp: int | None = None) -> int:

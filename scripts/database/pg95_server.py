@@ -8,6 +8,7 @@ import time
 def main():
     import uvicorn
     from app.main import app
+    from app.ws_security import WS_MAX_MESSAGE_BYTES
     from app.db import db, get_database_backend
     from app.config import TMP_DIR
     from fastapi import Header, HTTPException
@@ -98,7 +99,8 @@ def main():
     app.add_api_route("/_pg95_saturation", saturation, methods=["POST"], include_in_schema=False)
     app.add_api_route("/_pg95_shutdown", shutdown, methods=["POST"], include_in_schema=False)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1",
-        port=int(os.environ["XACIONA_PG95_HTTP_PORT"]), access_log=False, log_level="critical"))
+        port=int(os.environ["XACIONA_PG95_HTTP_PORT"]), ws="websockets", ws_max_size=WS_MAX_MESSAGE_BYTES,
+        access_log=False, log_level="critical"))
     server.run()
 
 

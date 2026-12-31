@@ -516,7 +516,9 @@ def serve(home, marker, paths, creds, *, no_browser=False, access=None, lan=None
                     await controller.close()
                 await super().shutdown(sockets=[] if wildcard else sockets)
 
+        from app.ws_security import WS_MAX_MESSAGE_BYTES
         config = uvicorn.Config(target, host="0.0.0.0" if wildcard else "127.0.0.1",
+            ws="websockets", ws_max_size=WS_MAX_MESSAGE_BYTES,
             port=port, ssl_certfile=str(cert), ssl_keyfile=str(key), proxy_headers=False,
             timeout_graceful_shutdown=45, log_level="warning", access_log=False)
         if wildcard:
