@@ -76,8 +76,9 @@ async def socket(ws: core.WebSocket):
     if not await core.hub.add(user["id"], session_id, ws):
         await ws.close(code=1008, reason="Connection limit reached")
         return
-    frames = TokenBucket(120, 60)
-    heartbeats = TokenBucket(10, 60)
+    # Capacity and refill period give 2 frames/second and 10 pings/minute.
+    frames = TokenBucket(20, 10)
+    heartbeats = TokenBucket(2, 12)
     heartbeat_violations = 0
     try:
         # Close the registration/revocation race: a session may have been
@@ -147,14 +148,26 @@ async def socket(ws: core.WebSocket):
                 continue
             if kind != "send":
                 continue
-            retry = await core.asyncio.to_thread(consume_request_budgets, (
-                ("websocket_send_user", str(fresh["id"])),
-                ("websocket_send_session", session_id),
-            ))
-            if retry:
-                await ws.close(code=1013, reason="Message rate exceeded")
-                return
             gid = msg.get("group_id")
+            body = msg.get("body")
+            if type(gid) is not int or gid < 1 or not isinstance(body, str) or not body.strip():
+                continue
+            if len(body.strip()) > core.MAX_MESSAGE_CHARS:
+                await core.hub._send(ws, {"type": "error", "group_id": gid,
+                                           "message": f"Messages are limited to {core.MAX_MESSAGE_CHARS} characters"})
+                continue
+            try:
+                retry = await core.asyncio.to_thread(consume_request_budgets, (
+                    ("websocket_send_user", str(fresh["id"])),
+                    ("websocket_send_session", session_id),
+                ))
+            except Exception as exc:
+                core.logger.warning("WebSocket message quota unavailable (%s)", type(exc).__name__)
+                await ws.close(code=1013, reason="Message quota unavailable")
+                return
+            if retry:
+                await ws.close(code=1013, reason=f"Message rate exceeded; retry in {retry}s")
+                return
             error, ids, stored, authorized = await core.asyncio.to_thread(
                 _process_send, msg, fresh, session_id, token)
             if not authorized:

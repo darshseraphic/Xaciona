@@ -7,6 +7,8 @@ import json
 import os
 from contextlib import ExitStack
 from pathlib import Path
+import subprocess
+import sys
 import time
 
 import pytest
@@ -68,3 +70,65 @@ def test_postgresql_websocket_flood_and_fanout():
                 print(f"Private PostgreSQL WebSocket sends={len(latencies)}, "
                       f"median_ms={sorted(latencies)[len(latencies)//2]:.1f}, "
                       f"max_ms={max(latencies):.1f}")
+
+
+@pytest.mark.skipif(not (os.environ.get("XACIONA_WS_PG_BIN") and os.environ.get("XACIONA_WS_OPENSSL")),
+                    reason="Requires explicit disposable PostgreSQL 18 binaries and OpenSSL")
+def test_postgresql_concurrent_message_budgets():
+    from scripts.database.pg95_disposable import private_cluster
+
+    # A separate process loads the private cluster's configuration before
+    # importing the application database module.
+    probe = """
+from concurrent.futures import ThreadPoolExecutor
+import subprocess
+import sys
+from uuid import uuid4
+from app.rate_limit import consume_request_budgets, fingerprint
+from app.db import db
+
+user, first, second = (uuid4().hex for _ in range(3))
+def consume(i):
+    session = first if i % 2 else second
+    return session, consume_request_budgets(
+        (("websocket_send_user", user), ("websocket_send_session", session)),
+        timestamp=1800000000)
+with ThreadPoolExecutor(max_workers=12) as pool:
+    results = list(pool.map(consume, range(30)))
+assert sum(retry == 0 for _, retry in results) == 10
+assert all(sum(s == session and retry == 0 for s, retry in results) <= 6
+           for session in (first, second))
+available = min((first, second), key=lambda session: sum(
+    s == session and retry == 0 for s, retry in results))
+assert consume_request_budgets(
+    (("websocket_send_user", user), ("websocket_send_session", available)),
+    timestamp=1800000002) == 0
+worker = '''
+from app.rate_limit import consume_request_budgets
+import sys
+user, session = sys.argv[1:]
+print(sum(consume_request_budgets(
+    (("websocket_send_user", user), ("websocket_send_session", session)),
+    timestamp=1800000000) == 0 for _ in range(10)))
+'''
+shared = uuid4().hex
+processes = [subprocess.Popen([sys.executable, "-c", worker, shared, uuid4().hex],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+             for _ in range(2)]
+counts = []
+for process in processes:
+    out, err = process.communicate(timeout=30)
+    assert process.returncode == 0, err
+    counts.append(int(out.strip()))
+assert sum(counts) == 10 and max(counts) <= 6
+with db() as conn:
+    assert conn.execute("SELECT 1 FROM security_events WHERE scope=?",
+                        ("websocket_send_user",)).fetchone()
+    assert not conn.execute("SELECT 1 FROM rate_limit_buckets WHERE key_hash=?",
+                            (user,)).fetchone()
+"""
+    with private_cluster(Path(os.environ["XACIONA_WS_PG_BIN"]),
+                         Path(os.environ["XACIONA_WS_OPENSSL"]), 2) as (env, _):
+        result = subprocess.run([sys.executable, "-c", probe], env=env,
+                                capture_output=True, text=True, timeout=90)
+        assert result.returncode == 0, result.stderr

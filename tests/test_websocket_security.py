@@ -131,7 +131,10 @@ def test_persistent_budgets_are_atomic_across_sessions(admin, monkeypatch):
     assert row["tokens"] >= 2  # A user denial did not consume the session bucket.
 
 
-def test_authenticated_flood_is_not_stored(admin):
+def test_authenticated_flood_is_not_stored(admin, monkeypatch):
+    from types import SimpleNamespace
+    from app import rate_limit
+    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: 1_800_000_000))
     group = next(g for g in admin.get("/api/groups").json() if g["name"] == "General")
     cookie = {"Cookie": f"oc_session={admin.cookies.get('oc_session')}"}
     with TestClient(app) as client:
@@ -151,7 +154,7 @@ def test_heartbeat_flood_is_throttled(admin):
     cookie = {"Cookie": f"oc_session={admin.cookies.get('oc_session')}"}
     with TestClient(app) as client:
         with client.websocket_connect("/ws", headers=cookie) as ws:
-            for _ in range(10):
+            for _ in range(2):
                 ws.send_json({"type": "ping"})
                 _next(ws, "pong")
             for _ in range(3):
