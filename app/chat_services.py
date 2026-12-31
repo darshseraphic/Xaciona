@@ -219,7 +219,11 @@ def viewer_message_dict(r, viewer_id: int) -> dict:
 def store_message(c, gid: int, uid: int, body: str, file_id: str | None = None,
                   reply_to_id: int | None = None, forwarded_from_id: int | None = None) -> dict:
     created = core.now()
-    group = c.execute("SELECT kind, disappearing_seconds FROM groups WHERE id=?", (gid,)).fetchone()
+    # Serialize message writes within one conversation on PostgreSQL. Updating
+    # and inserting member state rows in different orders otherwise deadlocks
+    # when several senders post concurrently. Key-share FK checks remain compatible.
+    lock = " FOR NO KEY UPDATE" if core.get_database_backend().name == "postgresql" else ""
+    group = c.execute("SELECT kind, disappearing_seconds FROM groups WHERE id=?" + lock, (gid,)).fetchone()
     duration = group["disappearing_seconds"] if group and group["kind"] == "dm" else 0
     expires = created + duration if duration else None
     file_row = c.execute("SELECT name,mime FROM files WHERE id=?", (file_id,)).fetchone() if file_id else None

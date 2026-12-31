@@ -30,10 +30,13 @@ class Hub:
         self._closing: set[WebSocket] = set()
         self._close_tasks: set[asyncio.Task] = set()
         self._cleanup_tasks: set[asyncio.Task] = set()
+        self._presence_task: asyncio.Task | None = None
+        self._presence_dirty = False
         self._shutting_down = False
 
-    def _visible_online(self, viewer_id: int) -> list[int]:
-        online = self.online_ids()
+    def _visible_online(self, viewer_id: int, online=None) -> list[int]:
+        if online is None:
+            online = self.online_ids()
         if self.presence_filter:
             try:
                 return self.presence_filter(viewer_id, online)
@@ -98,9 +101,11 @@ class Hub:
                 self._renewals[ws] = asyncio.create_task(self._renew(ws, lease))
         try:
             if first:
-                await self.broadcast_presence()
+                self._request_presence()
             else:
-                await self._send(ws, {"type": "presence", "online": self._visible_online(user_id)})
+                online = self.online_ids()
+                visible = await asyncio.to_thread(self._visible_online, user_id, online)
+                await self._send(ws, {"type": "presence", "online": visible})
         except BaseException:
             await self.remove(user_id, session_id, ws)
             raise
@@ -192,16 +197,46 @@ class Hub:
                 if lease:
                     await self._lease("release", lease)
             if sockets is not None and not sockets and not self._shutting_down:
-                await self.broadcast_presence()
+                self._request_presence()
 
         cleanup = asyncio.create_task(finish())
         self._cleanup_tasks.add(cleanup)
         cleanup.add_done_callback(self._cleanup_tasks.discard)
         await asyncio.shield(cleanup)
 
+    def _request_presence(self) -> asyncio.Task:
+        # Visibility checks use the database. Coalesce concurrent changes and
+        # keep those checks off the event loop so lease renewal and senders run.
+        self._presence_dirty = True
+        task = self._presence_task
+        if task is None or task.done():
+            task = self._presence_task = asyncio.create_task(self._broadcast_presence())
+            task.add_done_callback(self._presence_finished)
+        return task
+
+    def _presence_finished(self, task):
+        if self._presence_task is task:
+            self._presence_task = None
+        if not task.cancelled():
+            task.exception()  # Retrieve failures even when no caller awaits it.
+
     async def broadcast_presence(self) -> None:
-        for user_id in list(self.conns):
-            await self.send_to_users([user_id], {"type": "presence", "online": self._visible_online(user_id)})
+        await asyncio.shield(self._request_presence())
+
+    async def _broadcast_presence(self) -> None:
+        while self._presence_dirty and not self._shutting_down:
+            self._presence_dirty = False
+            online = self.online_ids()
+            # A socket added while a visibility query is running receives its
+            # own initial presence. Do not deliver an older broadcast to it.
+            targets = {uid: tuple(self.conns.get(uid, ())) for uid in online}
+            for user_id in online:
+                visible = await asyncio.to_thread(self._visible_online, user_id, online)
+                if self._presence_dirty or self._shutting_down:
+                    break
+                text, size = self._encode({"type": "presence", "online": visible})
+                for ws in targets[user_id]:
+                    await self._send_encoded(ws, text, size)
 
     async def _send(self, ws: WebSocket, payload: dict) -> None:
         await self._send_encoded(ws, *self._encode(payload))
@@ -277,6 +312,11 @@ class Hub:
             await asyncio.gather(*tuple(self._close_tasks), return_exceptions=True)
         if self._cleanup_tasks:
             await asyncio.gather(*tuple(self._cleanup_tasks), return_exceptions=True)
+        if self._presence_task:
+            self._presence_task.cancel()
+            await asyncio.gather(self._presence_task, return_exceptions=True)
+            self._presence_task = None
+        self._presence_dirty = False
         self._shutting_down = False
 
     async def _shutdown_one(self, ws, binding):

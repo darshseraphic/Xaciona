@@ -28,3 +28,37 @@ Shared admission fails closed if Redis is unavailable. Leases renew every 20 sec
 ## Verification
 
 `tests/test_websocket_security.py` exercises the local controls and a real WebSocket transport. The CI Redis job tests shared leases against a disposable Redis service. To run the PostgreSQL integration test locally, set `XACIONA_WS_PG_BIN` to the PostgreSQL 18 binary directory and `XACIONA_WS_OPENSSL` to the OpenSSL executable, then run `python -m pytest tests/integration/test_websocket_postgresql.py -q -s`. It creates and removes its own private cluster and never accepts an existing database target.
+
+| Scenario | Coverage |
+| --- | --- |
+| Flooding, separate sessions and token refill | `tests/test_websocket_rate_limits.py`, `tests/test_websocket_security.py`, PostgreSQL integration |
+| Multiple tabs and cleanup | Security and backpressure tests, Redis integration |
+| Payload boundary and UTF-8 | Real Uvicorn transport and route tests in `tests/test_websocket_security.py` |
+| Slow clients and history recovery | `tests/test_websocket_backpressure.py` and the history recovery test in the security suite |
+| Authentication and session integrity | `tests/test_04_sessions.py`, `tests/test_08_host_csrf.py`, `tests/test_01_accounts.py` |
+| Redis and PostgreSQL outages, worker death | Opt-in `tests/integration/test_websocket_failure_recovery.py` |
+| Cross-process quota and admission | PostgreSQL and Redis integration tests |
+
+The live failure tests also require `XACIONA_WS_VALIDATION_REDIS_URL` pointing to a dedicated disposable loopback Redis instance. They wait for real lease expiry after terminating a verified test worker. Redis recovery currently requires restarting the affected application process after a Redis operation fails. Never point these tests at a shared or production service.
+
+For an isolated load run, provide that same Redis URL in the environment and run `python -m scripts.testing.ws_validation --pg-bin <postgresql-18-bin> --openssl <openssl-executable>`. The runner creates its own PostgreSQL cluster, seeds synthetic sessions and measures staged connections, delivery latency, database transactions and process resources. It reports aggregate values only. The load run uses a single application worker for message delivery. Use the integration tests for cross-worker admission.
+
+## Phase 5 and 6 verification
+
+The isolated PostgreSQL 18 and Redis run opened 10, 25, 50, 100 and 250 connections without unexpected closures. The final stage used 50 synthetic users and two sessions per user. A seven-send session flood accepted six messages, closed with 1013, and produced no denied message row or observed broadcast. All connection, sender, renewal and active Redis lease counts returned to zero, and a new connection succeeded.
+
+At 250 connections, sampled peak application RSS was 193.7 MiB, compared with 91.4 MiB before the run. RSS remained at 193.7 MiB at the last sample after five seconds idle. Queue and sender state was released, but a return to the original RSS was not demonstrated. Sampled peak queue depth was 8 and peak queued payload per connection was 5,525 bytes. The sampler observed at most five database connections, two active connections, no lock waiters and three pool waiters. Sampling can miss short peaks. Peak PostgreSQL CPU was 84.71% of one core, summed across its processes.
+
+| 250-connection workload | Accepted/s | Mean ms | P50 ms | P95 ms | P99 ms | Max ms | Observed commits per accepted message |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quiet | 7.94 | 125.56 | 126.84 | 181.18 | 181.18 | 181.18 | 3.33 |
+| Moderate | 12.32 | 206.73 | 239.09 | 380.86 | 405.25 | 405.25 | 3.08 |
+| Heavy permitted | 16.12 | 511.26 | 542.59 | 668.89 | 671.17 | 671.17 | 3.10 |
+
+These short workloads include three, twelve and thirty messages respectively. Commit deltas include background and diagnostic work. The flood attempted 8.35 sends/s and rejected 1.19 sends/s. Denial auditing can write to the database.
+
+The matched, settled 50-connection comparison used the historical pre-protection revision and the current revision with the same workload. P95 was 50.16 versus 77.33 ms for quiet, 115.49 versus 115.14 ms for moderate, and 149.82 versus 139.81 ms for heavy traffic. The quiet sample exceeded the 20% target by reaching 54.2% overhead. The other two samples were within target. The sample counts were 6, 24 and 30, so a longer representative run is needed before drawing a stable latency conclusion.
+
+Concurrent PostgreSQL sends exposed a deadlock in conversation-state updates. Message writes now serialize per conversation on PostgreSQL. Presence visibility checks use batched read-only queries and run off the event loop. The privacy regression test compares the batched decisions with the existing per-user rules.
+
+Compose configuration validation does not establish container runtime acceptance. Run the Compose integration job and the macOS CI check on their supported hosts before release. Multi-worker admission is shared through Redis, while real-time broadcasting remains worker-local.

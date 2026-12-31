@@ -118,6 +118,9 @@ def main():
         command(env, "prepare")
         marker = native.read_marker(home)
         paths = native.layout(home)
+        # A deployment rehearsal must not request host firewall changes.
+        from deployment.windows_lan_auto import preference
+        preference(home, enabled=False)
         creds = rt.credentials(paths["credentials"] / "database.dpapi")
         password = secrets.token_urlsafe(24)
         # Seed only this verified private target, using its migration role.

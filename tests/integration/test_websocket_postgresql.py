@@ -16,6 +16,35 @@ import pytest
 
 @pytest.mark.skipif(not (os.environ.get("XACIONA_WS_PG_BIN") and os.environ.get("XACIONA_WS_OPENSSL")),
                     reason="Requires explicit disposable PostgreSQL 18 binaries and OpenSSL")
+def test_postgresql_concurrent_group_messages_do_not_deadlock():
+    import asyncio
+    import psycopg
+    from scripts.database.pg95_disposable import private_cluster
+    from scripts.database.pg95_load import application
+    from scripts.testing.ws_validation import connect, seed_sessions
+
+    with private_cluster(Path(os.environ["XACIONA_WS_PG_BIN"]),
+                         Path(os.environ["XACIONA_WS_OPENSSL"]), 5) as (env, identity):
+        group, sessions = seed_sessions(identity, 5)
+        with application(env, identity["database"]) as (_, port, _):
+            async def exercise():
+                clients = await asyncio.gather(*(connect(port, pair[0]) for pair in sessions))
+                try:
+                    for round_number in range(3):
+                        async def send(index, client):
+                            body = f"concurrent-group-{round_number}-{index}"
+                            await client.ws.send(json.dumps({"type": "send", "group_id": group, "body": body}))
+                            await client.wait_body(body, timeout=15)
+                        await asyncio.gather(*(send(i, client) for i, client in enumerate(clients)))
+                finally:
+                    await asyncio.gather(*(client.close() for client in clients))
+            asyncio.run(exercise())
+            with psycopg.connect(dbname=identity["database"], **identity["admin"]) as conn:
+                assert conn.execute("SELECT count(*) FROM xaciona.messages WHERE body LIKE 'concurrent-group-%'").fetchone()[0] == 15
+
+
+@pytest.mark.skipif(not (os.environ.get("XACIONA_WS_PG_BIN") and os.environ.get("XACIONA_WS_OPENSSL")),
+                    reason="Requires explicit disposable PostgreSQL 18 binaries and OpenSSL")
 def test_postgresql_websocket_flood_and_fanout():
     import httpx
     from websockets.sync.client import connect

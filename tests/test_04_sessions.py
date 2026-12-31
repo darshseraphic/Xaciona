@@ -4,6 +4,17 @@ from __future__ import annotations
 import pytest
 from tests.helpers import TestClient, _FastAPITestClient, app, PW, login, _next, _test_totp_code
 
+
+def _expect_policy_close(socket):
+    from starlette.websockets import WebSocketDisconnect
+    # A presence update queued before revocation may already be in transit.
+    # No chat message may be delivered while waiting for the policy close.
+    with pytest.raises(WebSocketDisconnect) as closed:
+        while True:
+            assert socket.receive_json()["type"] == "presence"
+    assert closed.value.code == 1008
+
+
 def test_active_sessions_are_owner_scoped_and_revocable(admin):
     created = admin.post("/api/admin/users", json={"username": "session_owner", "password": PW})
     assert created.status_code == 200
@@ -77,8 +88,7 @@ def test_logout_revokes_websocket_session_immediately(admin):
             assert _next(ws, "pong")["type"] == "pong"
             signed_out = shared.post("/api/logout", headers=cookie)
             assert signed_out.status_code == 200
-            with pytest.raises(Exception):
-                ws.receive_json()
+            _expect_policy_close(ws)
         assert shared.get("/api/me", headers=cookie).status_code == 401
 
 
@@ -153,8 +163,7 @@ def test_revoking_one_session_closes_only_its_websocket(admin):
             assert _next(remote_ws, "pong")["type"] == "pong"
             response = shared.delete(f"/api/me/sessions/{remote['session_id']}", headers=first_cookie)
             assert response.status_code == 200
-            with pytest.raises(Exception):
-                remote_ws.receive_json()
+            _expect_policy_close(remote_ws)
             # The remaining browser is still authenticated and keeps the
             # account online after the other session is revoked.
             current_ws.send_json({"type": "ping"})
@@ -179,8 +188,7 @@ def test_revoked_or_expired_session_cannot_use_websocket(admin):
                 conn.execute("UPDATE sessions SET expires_at=? WHERE token_hash=(SELECT token_hash FROM sessions WHERE user_id=(SELECT id FROM users WHERE username='ws_expiry_user'))",
                              (now() - 1,))
             ws.send_json({"type": "ping"})
-            with pytest.raises(Exception):
-                ws.receive_json()
+            _expect_policy_close(ws)
         assert shared.get("/api/me", headers=cookie).status_code == 401
 
 
@@ -247,10 +255,8 @@ def test_password_rotation_closes_all_pre_rotation_websockets(admin):
                 "old_password": PW, "new_password": "rotated password 456",
             })
             assert result.status_code == 200, result.text
-            with pytest.raises(Exception):
-                current_ws.receive_json()
-            with pytest.raises(Exception):
-                remote_ws.receive_json()
+            for socket in (current_ws, remote_ws):
+                _expect_policy_close(socket)
             assert current.get("/api/me").status_code == 200
             assert remote.get("/api/me").status_code == 401
 
@@ -288,8 +294,7 @@ def test_idle_websocket_revalidates_without_client_ping(admin, monkeypatch):
                 )
             # No ping or message is sent. The server-side timeout must still
             # notice that the session row disappeared and close this socket.
-            with pytest.raises(Exception):
-                ws.receive_json()
+            _expect_policy_close(ws)
 
 
 def test_admin_manage_accounts_and_permanently_purge_user_data(admin):
