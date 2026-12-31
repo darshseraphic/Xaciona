@@ -28,7 +28,7 @@ def ensure(home, namespace, names, addresses, networks):
         # Keep an interrupted stage for recovery; never replace an existing CA.
         if root.exists():
             raise rt.NativeError("Access CA destination already exists; preserve it for recovery.")
-        os.rename(stage, root)
+        web._publish_new_directory(stage, root)
     try:
         for item in ("scope.json", "active.json", "authority", "leaves"):
             rt.reject_links(root / item)

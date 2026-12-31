@@ -1,5 +1,6 @@
 """Explicit Windows-only native deployment rehearsal; uses a new temporary home."""
 import http.cookiejar
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -16,11 +17,37 @@ import urllib.request
 from deployment import windows_native as native
 from deployment import windows_native_runtime as rt
 from deployment import windows_web_tls as web
+from deployment.native_stages import stage
+from tests.integration.windows_process import owned_process
+
+REHEARSAL_SECONDS = 35 * 60
+
+
+@contextmanager
+def temporary_workspace():
+    with stage("Temporary workspace creation", enabled=True):
+        temporary = tempfile.TemporaryDirectory(prefix="xaciona-native-ci-")
+    try:
+        yield temporary.name
+    finally:
+        with stage("Temporary workspace cleanup", enabled=True):
+            temporary.cleanup()
 
 
 def command(env, name, *, check=True):
-    return subprocess.run([sys.executable, "-m", "deployment.windows_native", name],
-                          env=env, check=check, stdout=subprocess.DEVNULL)
+    args = [sys.executable, "-m", "deployment.windows_native", name]
+    if name == "start":
+        args.append("--no-browser")
+    timeout = {"prepare": 1200, "start": 45, "stop": 90}[name]
+    try:
+        with stage(f"Native command {name}", enabled=True):
+            with owned_process(args, env=env) as process:
+                code = process.wait(timeout=timeout)
+            if check and code:
+                raise subprocess.CalledProcessError(code, args)
+            return subprocess.CompletedProcess(args, code)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Native {name} exceeded its {timeout}s budget.") from None
 
 
 def available_port():
@@ -33,15 +60,22 @@ def wait_health(process, base, context):
     import psutil
     from urllib.parse import urlsplit
     port = urlsplit(base).port
-    for _ in range(120):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError("Native application exited before readiness")
         try:
             parent = psutil.Process(process.pid)
             candidates = [parent, *parent.children(recursive=True)]
-            owns_listener = any(c.status == psutil.CONN_LISTEN and c.laddr.port == port
-                                for p in candidates for c in p.net_connections(kind="tcp")
-                                if c.laddr)
+            owns_listener = False
+            for candidate in candidates:
+                try:
+                    owns_listener = any(c.status == psutil.CONN_LISTEN and c.laddr.port == port
+                                        for c in candidate.net_connections(kind="tcp") if c.laddr)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+                if owns_listener:
+                    break
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             owns_listener = False
         if not owns_listener:
@@ -107,14 +141,15 @@ def smoke(base, password, context):
                 raise AssertionError("Authenticated WSS ping was not acknowledged.")
 
 
-def main():
+def run_rehearsal():
     if os.name != "nt" or os.environ.get("XACIONA_NATIVE_INTEGRATION") != "1":
         raise SystemExit("Explicit Windows disposable integration authorization required.")
-    with tempfile.TemporaryDirectory(prefix="xaciona-native-ci-") as parent:
+    with temporary_workspace() as parent:
         home = Path(parent) / "private"
         env = dict(os.environ, XACIONA_NATIVE_HOME=str(home), XACIONA_WEB_PORT=str(available_port()),
-                   XACIONA_NO_PAUSE="1")
+                   XACIONA_NO_PAUSE="1", XACIONA_NATIVE_STAGE_TRACE="1")
         os.environ["XACIONA_NATIVE_HOME"] = str(home)
+        os.environ["XACIONA_NATIVE_STAGE_TRACE"] = "1"
         command(env, "prepare")
         marker = native.read_marker(home)
         paths = native.layout(home)
@@ -124,9 +159,10 @@ def main():
         creds = rt.credentials(paths["credentials"] / "database.dpapi")
         password = secrets.token_urlsafe(24)
         # Seed only this verified private target, using its migration role.
-        native.start_pg(paths, marker, creds)
+        with stage("Seed database startup", enabled=True):
+            native.start_pg(paths, marker, creds)
         try:
-            with native.application_environment(paths, marker, creds, "migrator"):
+            with stage("Create disposable test accounts", enabled=True), native.application_environment(paths, marker, creds, "migrator"):
                 from app.database.config import load_database_settings
                 from deployment.create_admin import create_first_admin
                 from app.security import hash_password
@@ -143,7 +179,8 @@ def main():
                     conn.execute("INSERT INTO xaciona.members(group_id,user_id,role) VALUES (%s,%s,'admin')", (gid, uid))
                     conn.execute("INSERT INTO xaciona.user_settings(user_id) VALUES (%s)", (uid,))
         finally:
-            native.stop_pg(paths, marker, creds)
+            with stage("Seed database shutdown", enabled=True):
+                native.stop_pg(paths, marker, creds)
         if os.environ.get("XACIONA_UNIVERSAL_BROWSER_TEST") == "1":
             subprocess.run([sys.executable, "-m", "tests.integration.windows_universal_browser",
                             "--approved-temporary-hosts-and-ca"], input=password + "\n", text=True,
@@ -160,35 +197,63 @@ def main():
         for cycle in range(2):
             launch = (["cmd.exe", "/d", "/c", "start.bat", "--no-browser"] if cycle == 0 else
                       [sys.executable, "-m", "deployment.windows_native", "start", "--no-browser"])
-            process = subprocess.Popen(launch, cwd=native.REPO, env=env, stdout=subprocess.DEVNULL)
-            try:
-                wait_health(process, base, context)
-                if os.environ.get("XACIONA_CI_WEB_TRUST") == "1":
-                    if os.environ.get("GITHUB_ACTIONS") != "true":
-                        raise RuntimeError("Trust-store testing is limited to an ephemeral GitHub runner.")
-                    web.store_action(cer, "add")
-                    try:
-                        from tests.integration.windows_browser_probe import verify
-                        verify(web.FALLBACK, int(env["XACIONA_WEB_PORT"]), home)
-                    finally:
-                        web.store_action(cer, "remove")
-                smoke(base, password, context)
-                assert command(env, "start", check=False).returncode != 0
-                if cycle == 0:
-                    # Simulate only a verified private-cluster interruption.
-                    native.stop_pg(paths, marker, creds)
-                    time.sleep(3)
-                    wait_health(process, base, context)
-                    smoke(base, password, context)
-            finally:
-                command(env, "stop", check=False)
-                process.wait(timeout=75)
-            assert process.returncode == 0
+            with owned_process(launch, cwd=native.REPO, env=env) as process:
+                try:
+                    with stage(f"Application readiness cycle {cycle + 1}", enabled=True):
+                        wait_health(process, base, context)
+                    if os.environ.get("XACIONA_CI_WEB_TRUST") == "1":
+                        if os.environ.get("GITHUB_ACTIONS") != "true":
+                            raise RuntimeError("Trust-store testing is limited to an ephemeral GitHub runner.")
+                        with stage("Windows browser HTTPS and temporary trust", enabled=True):
+                            web.store_action(cer, "add")
+                            try:
+                                from tests.integration.windows_browser_probe import verify
+                                verify(web.FALLBACK, int(env["XACIONA_WEB_PORT"]), home)
+                            finally:
+                                web.store_action(cer, "remove")
+                    with stage(f"Authenticated smoke cycle {cycle + 1}", enabled=True):
+                        smoke(base, password, context)
+                    assert command(env, "start", check=False).returncode != 0
+                    if cycle == 0:
+                        # Simulate only a verified private-cluster interruption.
+                        with stage("Database interruption and recovery", enabled=True):
+                            native.stop_pg(paths, marker, creds)
+                            time.sleep(3)
+                            wait_health(process, base, context)
+                            smoke(base, password, context)
+                finally:
+                    with stage(f"Application shutdown cycle {cycle + 1}", enabled=True):
+                        command(env, "stop", check=False)
+                        process.wait(timeout=75)
+                assert process.returncode == 0
         assert original_keys == {n: rt.digest(paths["application"] / n) for n in original_keys}
         socket.getaddrinfo = resolver
         assert native.read_marker(home)["system_identifier"] == marker["system_identifier"]
         print("Native PostgreSQL install, TLS, roles, runtime, restart and recovery passed.")
 
 
+def main():
+    if os.name != "nt" or os.environ.get("XACIONA_NATIVE_INTEGRATION") != "1":
+        raise SystemExit("Explicit Windows disposable integration authorization required.")
+    import sys
+    # A job object bounds the entire disposable process tree, including
+    # PostgreSQL and browser descendants, even if a child retains handles.
+    with owned_process([sys.executable, "-u", "-m", "tests.integration.windows_native_rehearsal",
+                        "--worker"], stdin=subprocess.DEVNULL) as process:
+        try:
+            code = process.wait(timeout=REHEARSAL_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("Native rehearsal exceeded its 35-minute total budget; "
+                               "inspect the last native-stage START entry.") from None
+        if code:
+            raise RuntimeError(f"Native rehearsal worker failed with exit code {code}.")
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:] == ["--worker"]:
+        run_rehearsal()
+    elif not sys.argv[1:]:
+        main()
+    else:
+        raise SystemExit("Unexpected rehearsal arguments.")

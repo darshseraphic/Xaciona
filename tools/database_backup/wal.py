@@ -97,12 +97,12 @@ def archive_command(root):
 def validate_configuration(config):
     """Check the live archive contract without exposing its command or changing it."""
     import psycopg
-    from .manager import connection_options, verify_connection
+    from .manager import connection_options, verify_backup_connection
     archive = protected_directory(Path(config["wal_archive_directory"]), config.get("allowed_sids", ()))
     expected = archive_command(archive)
     opts = connection_options(config)
     with psycopg.connect(**opts) as conn:
-        verify_connection(conn, opts)
+        verify_backup_connection(conn, opts)
         mode, level, command, archived, failed = conn.execute(
             "SELECT current_setting('archive_mode'),current_setting('wal_level'),"
             "current_setting('archive_command'),last_archived_time,last_failed_time FROM pg_stat_archiver"
@@ -138,7 +138,7 @@ def recovery_configuration(*, archive, data_directory, target_name, port, certif
 
 def physical_backup(config):
     """Create and verify a protected physical base backup for PITR."""
-    from .manager import root_for, connection_options, tool_env, verify_connection, now, write_json, log
+    from .manager import root_for, connection_options, tool_env, verify_backup_connection, now, write_json, log
     import psycopg
     if not config.get("physical_storage_encryption_approval"):
         raise BackupError("Physical backups require approved encrypted storage")
@@ -148,7 +148,7 @@ def physical_backup(config):
     for name in ("pg_basebackup", "pg_verifybackup"):
         checked_path(Path(tools[name]))
     with psycopg.connect(**opts) as conn:
-        verify_connection(conn, opts)
+        verify_backup_connection(conn, opts)
         limits = {name: int(value) for name, value in conn.execute(
             "SELECT name,setting FROM pg_settings WHERE name=ANY(%s)", (list(RECOVERY_LIMITS),))}
         if set(limits) != set(RECOVERY_LIMITS):

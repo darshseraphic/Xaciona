@@ -13,6 +13,38 @@ from deployment import windows_native_runtime as rt
 from deployment import windows_web_tls as web
 
 
+def test_publish_retries_windows_sharing_violation_without_replacing(tmp_path, monkeypatch):
+    stage, root = tmp_path / "stage", tmp_path / "published"
+    stage.mkdir()
+    rename = os.rename
+    attempts = []
+
+    def sharing_violation(source, destination):
+        attempts.append(1)
+        if len(attempts) == 1:
+            error = PermissionError("temporary sharing violation")
+            error.winerror = 32
+            raise error
+        rename(source, destination)
+
+    monkeypatch.setattr(web.os, "rename", sharing_violation)
+    monkeypatch.setattr(web.time, "sleep", lambda _: None)
+    web._publish_new_directory(stage, root)
+    assert len(attempts) == 2 and root.is_dir()
+    with pytest.raises(rt.NativeError, match="already exists"):
+        web._publish_new_directory(stage, root)
+    assert len(attempts) == 2
+
+
+def test_publish_does_not_retry_unrelated_errors(tmp_path, monkeypatch):
+    def fail(*_):
+        raise PermissionError("unrelated failure")
+
+    monkeypatch.setattr(web.os, "rename", fail)
+    with pytest.raises(PermissionError, match="unrelated"):
+        web._publish_new_directory(tmp_path / "stage", tmp_path / "published")
+
+
 @pytest.fixture
 def synthetic_dpapi(monkeypatch):
     monkeypatch.setattr(rt, "dpapi", lambda data, **kwargs: data)

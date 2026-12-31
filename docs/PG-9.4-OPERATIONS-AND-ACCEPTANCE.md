@@ -2,7 +2,8 @@
 
 ## Current owner-authorized execution
 
-Keep WP-8 as the latest partial host evidence until a fresh inventory is authorized.
+The latest partial host evidence is the read-only OA-1 follow-up described below.
+Keep earlier WP-8 evidence unchanged until a complete authorized inventory is available.
 Use the existing host checklist for OA-1 and credential verification under each
 designated Windows identity. Do not repeat unsuccessful sandbox inventory attempts.
 
@@ -310,3 +311,68 @@ The owner selected option B for preparation only. The current `postgresql-x64-18
 The proposed change requires a separately approved maintenance window and confirmation of every consumer of this cluster. Preserve the current service configuration, data and certificate ACLs, backup/recovery evidence and rollback credentials in the approved protected mechanism. Provision the dedicated account and service-logon right through the authorized operator, grant only required data/WAL, log and TLS-key access, and validate the account's access before stopping the existing service. Register the dedicated service against the same verified data directory and port only after the old instance is stopped. Never run two servers against the same data directory. Verify service identity, startup, hostname-verified application TLS, role separation and health before retiring the old registration. On failure, stop the new instance, restore the recorded ACLs and old service configuration, then verify the original service and clients. No service, account or ACL changes have been approved or made.
 
 Fresh staging verification remains deferred until the owner supplies the approved runtime, migration and administration identities, target, worker topology and local policy references. Alert delivery, retention/legal-hold decisions, drill facilitation and OA-6 sign-off also require separate approvals. The current application data directory still inherits CodexSandboxUsers read access. Review the exact inherited ACEs and required runtime/backup identities before approving a narrowly scoped remediation.
+
+## Latest read-only host review
+
+The 31 December 2026 OA-1 follow-up on the designated Windows host confirmed that
+`postgresql-x64-18` was running as NetworkService and that the proposed
+dedicated service was absent. The application data directory, `files` and
+`uploads_tmp` had inherited CodexSandboxUsers read/execute entries. These
+entries alone do not establish effective access for a particular user.
+
+The timestamped local OA-1 follow-up report has SHA-256
+`36F2903CBDD8DC427BD170AC4422FDF05029AE4B9239F83D1DBEB75017641D0E`.
+It is partial host metadata, not a complete OA-1 acceptance report. The local
+policy remains unapproved and does not establish the application, migration
+or administrator identities or the worker topology. No service, ACL,
+credential or database changes were made.
+
+The offline OA-6 validator returned INCOMPLETE with operator sign-off pending.
+The new local report has SHA-256
+`4D38EB51B4D457E6424BAD0FABA79B6EFBDC2E5CE2E463F99B113C5D3E992F09`.
+The historical OA-5 report recorded passes for DR-01, DR-02, DR-03, DR-07 and
+DR-08. DR-04 (alert delivery), DR-05 (TLS) and DR-06 (backup integrity) were
+blocked. Its SHA-256 is
+`D6624E50A54041F0512A65D79A2E4408A3C572FE9BE228D43F56079B0643E4A9`.
+The complete, fresh OA-2 through OA-5 evidence chain remains unaccepted.
+Actual alert delivery, approved policy values, identity verification and
+operator sign-off are still required. Keep reports and approved policy
+material in the restricted local evidence location.
+
+## Missing evidence register
+
+Authorization references are being verified by the authorized Admin/Developer.
+No named approver, role authority or scoped approval has been verified.
+The local policy is
+`%LOCALAPPDATA%\XACIONA\PG9-Operations\PG94-Operations-Policy.json`.
+It remains unapproved. The paths below identify existing tool inputs or
+report locations. Suggested file names are destinations for owner-supplied
+records, not evidence that those records exist.
+
+| Blocked work | Required evidence or decision | Expected local location |
+|---|---|---|
+| All privileged staging checks | Named approver, verified authority, scope, target and approval timestamp | Owner-controlled approval record referenced by the local operations policy. Suggested protected location `%LOCALAPPDATA%\XACIONA\PG9-Operations\PG94-Approval-Authority.json`. |
+| OA-1 / service and ACL decisions | Approved service identity or documented exception, consumer impact, runtime/backup identities and ACL remediation approval if needed | Local policy and, for approved exceptions, the file identified by `PG94_OA1_EXCEPTION_FILE`. No exception file is assumed approved. |
+| OA-1 / target binding | Approved staging target, cluster system identifier and evidence age | Owner-controlled policy plus `PG94_DB_SYSTEM_IDENTIFIER` and `PG94_EVIDENCE_MAX_AGE_SECONDS` in the authorized operator session. |
+| OA-2 / monitoring | Approved warning and critical thresholds, receivers, escalation ownership, telemetry and delivery acknowledgement | Local policy `pg94_2`; approved webhook environment references in `docs/templates/PG-9.4.2-monitoring-policy.template.json`. Sanitized evidence under `%LOCALAPPDATA%\XACIONA\PG94-Reports\OA2`. |
+| OA-3 / credentials | Separate runtime, migrator and administrator identities, credential owner and recovery approval; verifier results from each intended profile | Local policy `pg94_3`; sanitized verifier reports under each identity's `%LOCALAPPDATA%\XACIONA\PG9-Reports` and the restricted acceptance evidence directory. |
+| OA-3 / TLS, retention and integrity | Approved TLS scope and renewal owner, retention values, legal-hold procedure and integrity review intervals/results | Local policy `pg94_4`; approved retention file identified by `PG94_RETENTION_POLICY_FILE`; sanitized results under `%LOCALAPPDATA%\XACIONA\PG94-Reports\OA3`. |
+| OA-4 / topology and runbooks | Confirmed deployed worker count, pool budget, reviewed runbook owners and evidence | Local policy `pg94_5` and referenced topology/runbook evidence; sanitized report under `%LOCALAPPDATA%\XACIONA\PG94-Reports\OA4`. |
+| OA-5 / drills | Fresh approved staging drill evidence, including delivery, TLS and backup integrity, with recovery results | `%LOCALAPPDATA%\XACIONA\PG94-Reports\OA5` linked to current OA-2 through OA-4 hashes. |
+| OA-6 / acceptance | Named operator sign-off on the reviewed evidence digest | `%LOCALAPPDATA%\XACIONA\PG94-Reports\OA6` after all prerequisite reports pass. |
+
+Keep credentials, webhook values and private keys out of the register and Git.
+The approved operator supplies the health URL and CA path through
+`PG94_APP_HEALTH_URL` and `PG94_TLS_ROOT_CERT`. The alert receiver and token
+use `PG94_ALERT_WEBHOOK_URL` and `PG94_ALERT_WEBHOOK_TOKEN` through the approved
+secret mechanism, with the receiver approval reference and digest supplied
+separately. These values are not present in this register. The app and
+privileged-role verifier entry points are
+`scripts/database/windows/PG94-Test-CredentialStore.ps1` and
+`scripts/database/windows/PG94-Test-RoleCredentialStore.ps1`.
+
+| Additional gate | Required evidence | Expected local location |
+|---|---|---|
+| PG-9.5 | Owner-approved workload scope, minimum duration, target/application identity binding and operational acceptance of the historical results | Owner-controlled acceptance record. Suggested `%LOCALAPPDATA%\XACIONA\PG9-Operations\PG95-Operational-Acceptance.json`; reference it in the PG-9.6 manifest. |
+| PG-9.6 | Actual manifest with accepted PG-9.1 through PG-9.5 and OA-6 evidence, hashes, scope, target and approval references | Owner-supplied path passed to `pg96_acceptance.py --manifest`. Suggested `%LOCALAPPDATA%\XACIONA\PG9-Operations\PG96-Evidence.json`; the repository example is unapproved. |
+| PG-12 | Supported installation inventory, approved cutover and recovery/rollback evidence, and separate retirement approval | Owner-controlled release and recovery records. Suggested `%LOCALAPPDATA%\XACIONA\PG9-Operations\PG12-Retirement-Approval.json`. No retirement is authorized. |

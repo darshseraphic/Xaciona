@@ -9,9 +9,16 @@ New installations use private PostgreSQL 18 through `start.bat` or Docker Compos
 
 Read this handoff before changing code. Inspect the live working tree, `git status`, the latest relevant acceptance report, and the phase document. Historical reports are point-in-time evidence and must not be edited to satisfy newer preconditions.
 
+The latest read-only OA-1 follow-up refreshed service and inherited ACL metadata.
+The offline OA-6 validator remains incomplete. The local policy has no approved
+runtime identities or worker topology. Obtain scoped authorization before live
+credential checks, alert delivery or host remediation. The
+[SQLite inventory](../SQLITE-RETIREMENT-INVENTORY.md) retains migration and
+recovery support.
+
 ## 1. Current position
 
-PG-3 through PG-8 have passed their reported staging acceptance. PG-9.1, PG-9.2 and PG-9.3 are accepted on the isolated staging/disposable validation environment. The implementation for all PG-9.4.1–PG-9.4.6 controls, validators, Windows launchers, policy templates, runbooks and drill contracts is in source. PG-9.4 remains operationally open pending actual Windows staging inventory and DPAPI verification, approved monitoring/credential/TLS/retention policy, a real alert-route delivery test, current audit/durable-file evidence, confirmed worker topology, reviewed runbooks, eight non-destructive drills and formal consolidated sign-off. PG-9.5–PG-9.6 remain before PG-9 can be closed. PG-10 production cutover is a separate authorization gate and has not been approved.
+PG-3 through PG-8 have passed their reported staging acceptance. PG-9.1, PG-9.2 and PG-9.3 are accepted on the isolated staging/disposable validation environment. PG-9.4 remains operationally open pending actual Windows staging inventory and DPAPI verification, approved monitoring/credential/TLS/retention policy, a real alert-route delivery test, current audit/durable-file evidence, confirmed worker topology, reviewed runbooks, eight non-destructive drills and formal consolidated sign-off. PG-9.5 disposable technical load and soak testing passed, with operational acceptance pending. PG-9.6 remains pending accepted prerequisites. WP-7 was accepted within the limited source scope described in the [closure review](../PG10-REPRESENTATIVE-DATA-REHEARSAL.md#wp-12-closure-review). PG-10 production cutover is a separate authorization gate and has not been approved.
 
 | Phase | Scope | Priority | Status |
 |---|---|---:|---|
@@ -21,10 +28,10 @@ PG-3 through PG-8 have passed their reported staging acceptance. PG-9.1, PG-9.2 
 | PG-6 | File management, polls and attachment migration | High | Complete with explicit PG-6.3 waiver for five unavailable historical payloads; metadata/message references preserved; identities reconciled in PG-9.3 |
 | PG-7 | Security Layers 2–6 database migration | Critical | Complete / staging accepted |
 | PG-8 | Connection pooling and database optimization | High | Complete / staging accepted; HTTP/WebSocket E2E load remains PG-9.5 |
-| PG-9 | Migration utility and operational readiness | Critical | In progress — PG-9.1/9.2/9.3 accepted; PG-9.4.1–9.4.6 implementation delivered but host evidence/operator acceptance pending; PG-9.5–9.6 remain |
-| PG-10 | Full regression testing and production cutover | Critical | Not started; unauthorized |
-| PG-11 | PostgreSQL backup and recovery management | High | Separate follow-on phase; PG-9.3 is acceptance proof, not the whole PG-11 operating model |
-| PG-12 | SQLite legacy-mode retirement (optional) | Medium | Deferred |
+| PG-9 | Migration utility and operational readiness | Critical | PG-9.1–9.3 accepted; PG-9.4 host approval pending; PG-9.5 technical tests passed, operational acceptance pending; PG-9.6 pending |
+| PG-10 | Full regression testing and production cutover | Critical | Disposable engineering tested; WP-7 accepted within documented scope; production cutover unauthorized |
+| PG-11 | PostgreSQL backup and recovery management | High | Implemented and disposable recovery tested; owner policies and operational deployment pending |
+| PG-12 | SQLite legacy-mode retirement (optional) | Medium | Blocked pending cutover and recovery acceptance; retain legacy support |
 
 ## 2. PG-9 accepted evidence
 

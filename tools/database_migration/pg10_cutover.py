@@ -117,7 +117,7 @@ def validate_authorization(record: dict, *, source_identity: dict, target_identi
     except (OSError, ValueError, RuntimeError):
         issues.append("protected_evidence_directory_required")
     # Read only explicitly named sanitized receipts in the supplied evidence root.
-    for kind in ("wp7", "pg94", "pg96", "backup", "recovery", "rollback"):
+    for kind in ("wp7", "pg94", "pg95", "pg96", "backup", "recovery", "rollback"):
         ref = references.get(kind) if isinstance(references.get(kind), dict) else {}
         digest = ref.get("sha256")
         if (not text(ref.get("reference")) or not isinstance(digest, str)
@@ -136,7 +136,7 @@ def validate_authorization(record: dict, *, source_identity: dict, target_identi
             if hashlib.sha256(raw).hexdigest() != digest:
                 raise ValueError
             receipt = json.loads(raw.decode("utf-8-sig"))
-            expected = {"wp7": "accepted", "pg94": "accepted", "pg96": "go", "backup": "verified",
+            expected = {"wp7": "accepted", "pg94": "accepted", "pg95": "accepted", "pg96": "go", "backup": "verified",
                         "recovery": "verified", "rollback": "approved"}[kind]
             if (not isinstance(receipt, dict) or receipt.get("kind") != kind or receipt.get("status") != expected
                     or receipt.get("reference") != ref["reference"] or receipt.get("source") != source

@@ -17,6 +17,7 @@ import time
 import uuid
 
 from deployment import windows_native_runtime as rt
+from deployment.native_stages import stage
 
 REPO = Path(__file__).resolve().parents[1]
 MARKER = "installation.json"
@@ -127,14 +128,18 @@ def runtime_install(home, paths, *, allow_install=True):
                 raise rt.NativeError("Offline PostgreSQL archive checksum mismatch.")
             if not archive.exists():
                 shutil.copyfile(source, archive)
-        rt.download(archive)
-        rt.extract_verified(archive, runtime)
-        files = runtime_hashes(runtime)
+        with stage("PostgreSQL archive download and verification"):
+            rt.download(archive)
+        with stage("PostgreSQL runtime extraction"):
+            rt.extract_verified(archive, runtime)
+        with stage("PostgreSQL runtime manifest"):
+            files = runtime_hashes(runtime)
         rt.write_json(manifest, files)
     if not manifest.is_file():
         raise rt.NativeError("Runtime manifest is missing; preserve the installation for recovery.")
     expected = json.loads(manifest.read_text(encoding="utf-8"))
-    actual = runtime_hashes(runtime)
+    with stage("PostgreSQL runtime integrity verification"):
+        actual = runtime_hashes(runtime)
     if not expected or actual != expected:
         raise rt.NativeError("Private PostgreSQL runtime failed integrity verification.")
     result = rt.pg_command(runtime, "postgres", "--version")
@@ -175,9 +180,11 @@ def initialize_cluster(home, paths, marker, creds):
         raise rt.NativeError("Incomplete or conflicting cluster; preserve it and restore from backup.")
     cluster.mkdir(exist_ok=True)
     print("Initializing the private PostgreSQL cluster...", flush=True)
-    result = rt.initdb_with_password(paths["runtime"], cluster, creds["admin"])
-    if result.returncode:
-        raise rt.NativeError("Private initdb failed. Preserve the incomplete cluster for recovery.")
+    with stage("PostgreSQL cluster initialization"):
+        result = rt.initdb_with_password(paths["runtime"], cluster, creds["admin"])
+        if result.returncode:
+            raise rt.NativeError(f"Private initdb failed (exit {result.returncode}). "
+                                 "Preserve the incomplete cluster for recovery.")
     system_identifier = control_identity(paths)
     # Only edit the just-created cluster. Existing cluster configuration is never replaced.
     def pgpath(path):
@@ -275,15 +282,19 @@ def postmaster_pid(paths):
 
 
 def start_pg(paths, marker, creds):
-    verify_server_configuration(paths, marker)
+    with stage("PostgreSQL configuration verification"):
+        verify_server_configuration(paths, marker)
     running = postmaster_pid(paths)
     if not running:
-        result = rt.pg_command(paths["runtime"], "pg_ctl", "-D", paths["cluster"], "-l",
-                               paths["logs"] / "postgres.log", "-w", "-t", "45", "start", timeout=60)
-        if result.returncode:
-            raise rt.NativeError("Private PostgreSQL failed to start; inspect its local log.")
+        with stage("PostgreSQL startup"):
+            result = rt.pg_command(paths["runtime"], "pg_ctl", "-D", paths["cluster"], "-l",
+                                   paths["logs"] / "postgres.log", "-w", "-t", "45", "start", timeout=60)
+            if result.returncode:
+                raise rt.NativeError(f"Private PostgreSQL failed to start (exit {result.returncode}); "
+                                     "inspect its local log.")
     try:
-        verify_connection(paths, marker, creds)
+        with stage("PostgreSQL readiness and TLS identity"):
+            verify_connection(paths, marker, creds)
     except Exception:
         # A foreign listener must never be accepted or stopped.
         raise rt.NativeError("Private PostgreSQL identity or verified TLS check failed.") from None
@@ -293,10 +304,11 @@ def stop_pg(paths, marker, creds):
     if not postmaster_pid(paths):
         return
     verify_connection(paths, marker, creds)
-    result = rt.pg_command(paths["runtime"], "pg_ctl", "-D", paths["cluster"],
-                           "-m", "fast", "-w", "-t", "45", "stop", timeout=60)
-    if result.returncode:
-        raise rt.NativeError("Private PostgreSQL did not stop cleanly.")
+    with stage("PostgreSQL shutdown"):
+        result = rt.pg_command(paths["runtime"], "pg_ctl", "-D", paths["cluster"],
+                               "-m", "fast", "-w", "-t", "45", "stop", timeout=60)
+        if result.returncode:
+            raise rt.NativeError(f"Private PostgreSQL did not stop cleanly (exit {result.returncode}).")
 
 
 @contextmanager
@@ -340,7 +352,8 @@ def provision(paths, marker, creds):
     import psycopg
     from psycopg import sql
     verify_connection(paths, marker, creds)
-    with psycopg.connect(**pg_opts(paths, marker, creds), autocommit=True) as conn:
+    with stage("Application database creation and identity check"), psycopg.connect(
+            **pg_opts(paths, marker, creds), autocommit=True) as conn:
         exists = conn.execute("SELECT 1 FROM pg_database WHERE datname='xaciona'").fetchone()
         if not exists and marker.get("phase") == "ready":
             raise rt.NativeError("The established application database is missing; restore matching state.")
@@ -385,8 +398,33 @@ def worker(home, command):
 
 
 def run_worker(command):
-    result = subprocess.run([sys.executable, "-m", "deployment.windows_native", command],
-                            capture_output=command == "_provision")
+    # File-backed capture avoids Windows pipe EOF waits on inherited handles.
+    # Interactive administrator provisioning must retain the user's console.
+    import tempfile
+    if command == "_provision" and os.environ.get("XACIONA_NATIVE_STAGE_TRACE") == "1":
+        # Trace output is restricted to fixed stage names and sanitized errors.
+        try:
+            result = subprocess.run([sys.executable, "-u", "-m", "deployment.windows_native", command],
+                                    timeout=300)
+        except subprocess.TimeoutExpired:
+            raise rt.NativeError("Private schema provisioning timed out; preserve the cluster.") from None
+        result.stderr = b""
+    elif command == "_provision":
+        with tempfile.TemporaryFile() as output:
+            try:
+                result = subprocess.run([sys.executable, "-m", "deployment.windows_native", command],
+                                        stdout=output, stderr=output, timeout=300)
+            except subprocess.TimeoutExpired:
+                raise rt.NativeError("Private schema provisioning timed out; preserve the cluster.") from None
+            output.seek(0)
+            result.stderr = output.read(65536)
+    else:
+        try:
+            result = subprocess.run([sys.executable, "-m", "deployment.windows_native", command],
+                                    timeout=900 if command == "_admin" else 60)
+        except subprocess.TimeoutExpired:
+            operation = "Administrator provisioning" if command == "_admin" else "Private database verification"
+            raise rt.NativeError(f"{operation} timed out; preserve the cluster.") from None
     if result.returncode and command == "_provision":
         # The worker emits only a sanitized diagnostic on failure.
         if result.stderr:
@@ -411,12 +449,14 @@ def prepare(home, marker, paths):
     runtime_install(home, paths)
     credential_file = paths["credentials"] / "database.dpapi"
     # Never replace missing credentials after a cluster has been initialized.
-    creds = rt.credentials(credential_file, create=not marker.get("system_identifier")
-                           and not paths["cluster"].exists())
+    with stage("Protected database credential initialization"):
+        creds = rt.credentials(credential_file, create=not marker.get("system_identifier")
+                               and not paths["cluster"].exists())
     if not marker.get("credentials_created"):
         marker["credentials_created"] = True
         rt.write_json(home / MARKER, marker)
-    rt.create_tls(paths["tls"])
+    with stage("PostgreSQL TLS initialization"):
+        rt.create_tls(paths["tls"])
     if not marker.get("tls_created"):
         marker["tls_created"] = True
         rt.write_json(home / MARKER, marker)
@@ -841,7 +881,8 @@ def main(argv=None):
             if args.command == "start" and not args.tailscale:
                 from deployment import windows_web_tls as web
                 if args.no_browser:
-                    _, ca, cert, key = web.ensure(home)
+                    with stage("Web TLS initialization and validation"):
+                        _, ca, cert, key = web.ensure(home)
                     access = (web.FALLBACK if args.web_localhost else web.PRIMARY, ca, cert, key)
                 else:
                     access = web.prepare_access(home, fallback=args.web_localhost)
@@ -850,7 +891,8 @@ def main(argv=None):
             print("Database health and TLS verified.", flush=True)
             if args.command != "create-admin":
                 print("Checking database roles and schema migrations...", flush=True)
-                run_worker("_provision")
+                with stage("Database provisioning and migrations"):
+                    run_worker("_provision")
                 marker["phase"] = "ready"
                 rt.write_json(home / MARKER, marker)
                 with application_environment(paths, marker, creds):

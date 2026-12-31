@@ -19,6 +19,9 @@
 > and requires the [explicit migration procedure](docs/SQLITE-TO-POSTGRESQL.md).
 > Historical migration evidence and outstanding operational approvals are recorded
 > in the [migration roadmap](docs/POSTGRESQL-MIGRATION-ROADMAP.md).
+> The PostgreSQL default does not authorize a production cutover or retire
+> existing SQLite installations. PG-9 operational acceptance and PG-12
+> retirement remain gated.
 
 ---
 
@@ -278,10 +281,10 @@ The PG labels are project migration milestones, not application security-layer n
 | PG-6 | File metadata, uploads, approvals, polls, options, and votes | **Complete with the explicit PG-6.3 waiver:** five unavailable historical file payloads were not transferred; their metadata and message references were preserved. Their identities are now independently reconciled in PG-9.3. |
 | PG-7 | Security state, rate limits, recovery state, cryptographic continuity, and audit history | **Complete — staging accepted.** |
 | PG-8 | PostgreSQL connection-pool configuration, lifecycle, health, observability, query/index profiling, and database-layer load | **Complete — staging accepted.** The PG-8.7 workload was database-layer testing, not HTTP/WebSocket end-to-end load testing. |
-| PG-9 | SQLite-to-PostgreSQL migration utility and operational readiness (PG-9.1–PG-9.6) | **In progress — PG-9.1–9.3 accepted; PG-9.4.1–9.4.6 implementation delivered but host evidence, approvals and drills remain; PG-9.5–9.6 remain.** |
-| PG-10 | Full regression testing and controlled production cutover | **Not started; production cutover not authorized.** |
-| PG-11 | PostgreSQL backup and recovery management | **Separate follow-on phase.** PG-9.3 proves a tested backup/restore path; PG-11 addresses ongoing backup management and recovery operations. |
-| PG-12 | SQLite legacy-mode retirement (optional) | **Deferred / optional.** |
+| PG-9 | SQLite-to-PostgreSQL migration utility and operational readiness (PG-9.1–PG-9.6) | **In progress — PG-9.1–9.3 accepted; PG-9.4 host acceptance and PG-9.6 consolidation pending. PG-9.5 disposable technical testing passed.** |
+| PG-10 | Full regression testing and controlled production cutover | **Engineering and disposable rehearsals implemented. WP-7 accepted within its limited source scope. Production cutover not authorized.** |
+| PG-11 | PostgreSQL backup and recovery management | **Implemented and tested on disposable PostgreSQL 18. Operational policies and scheduling require owner approval.** |
+| PG-12 | SQLite legacy-mode retirement (optional) | **Blocked pending production cutover and recovery acceptance. Legacy compatibility remains available.** |
 
 ### PG-9 — Cross-system migration and operational readiness
 
@@ -293,8 +296,8 @@ The PG labels are project migration milestones, not application security-layer n
 | PG-9.4 | Operational readiness: service health, credentials, monitoring, alerts, diagnostics, capacity and runbooks | **Implementation delivered for PG-9.4.1–9.4.6; Windows execution, operator policy, alert delivery, integrity/retention evidence, worker/runbook review, drills and sign-off pending.** |
 
 The detailed Windows operator procedure is [`docs/PG-9.4-HOST-EXECUTION-CHECKLIST.md`](docs/PG-9.4-HOST-EXECUTION-CHECKLIST.md). It covers the local staging inventory, DPAPI identity verification, policy completion, evidence capture, non-destructive drills and final consolidated acceptance.
-| PG-9.5 | HTTP/WebSocket application load and soak testing | Planned |
-| PG-9.6 | Consolidated PG-9 acceptance and migration closure | Planned |
+| PG-9.5 | HTTP/WebSocket application load and soak testing | **Disposable technical tests passed; operational acceptance pending.** |
+| PG-9.6 | Consolidated PG-9 acceptance and migration closure | **Pending accepted prerequisite evidence and owner approval.** |
 
 ### PG-9.2 accepted runtime evidence
 

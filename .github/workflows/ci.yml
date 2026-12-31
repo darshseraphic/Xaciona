@@ -164,9 +164,11 @@ jobs:
         run: python -m tests.integration.windows_web_resolution
       - name: Exercise isolated native installation
         shell: pwsh
+        timeout-minutes: 38
         env:
           XACIONA_NATIVE_INTEGRATION: "1"
           XACIONA_CI_WEB_TRUST: "1"
+          PYTHONUNBUFFERED: "1"
         run: python -m tests.integration.windows_native_rehearsal
 
   container-build:

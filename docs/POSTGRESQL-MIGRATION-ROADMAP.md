@@ -6,6 +6,34 @@
 **Current phase:** PostgreSQL is the release default. Original operational and production cutover gates remain separate from fresh-install provisioning.
 **Historical production cutover:** Not authorized for the original source installation.
 
+## Evidence chronology and scope
+
+The PG-9.1 and PG-9.3 historical report references below identify their original
+staging runs. The WP-7 closure review records the owner-authorized capture boundary,
+source and manifest checksum agreement, and the limited populated scope. Its
+protected authorization, source checksum and exact target system identifier must
+be checked in the protected evidence set before any future operation.
+
+The PG-9.5 60-minute disposable run recorded 2026-12-29 21:19:50 UTC passed
+218,329 operations with zero failures using eight workers. Its report SHA-256 is
+`DCFEB80A58020C3158555C719A476762FD655E37A62F50B61EE687269647DEF6`.
+This is technical evidence for the disposable target. It carries no production
+acceptance. PG-9.4 and PG-9.5 operational approvals and the PG-9.6 consolidated
+decision remain outstanding. The protected receipts must retain each target
+identity and approval reference independently.
+
+## Source merge review
+
+- [ ] Review the source diff, migration history and tracked files for secrets or data.
+- [ ] Require successful Windows and Ubuntu Python, PostgreSQL, Redis and Compose CI checks for the exact commit being merged.
+- [ ] Review disposable migration and recovery results and the documented PG-6.3 exclusions.
+- [ ] Keep unresolved host acceptance and owner decisions visible in the release handoff.
+- [ ] Obtain normal code-review approval. A merge grants no production cutover or SQLite retirement authorization.
+
+Production cutover additionally requires accepted PG-9.4, PG-9.5 and PG-9.6
+evidence, a verified current migration and recovery set, and a separately
+authenticated owner decision for the exact change window and target.
+
 ## Roadmap overview
 
 | Phase | Scope | Priority | Status |
@@ -141,9 +169,9 @@ The [PG-9.4 acceptance register](PG-9.4-OPERATIONS-AND-ACCEPTANCE.md#wp-9-owner-
 
 ## WP-10 engineering increment
 
-The [PG-11 operations guide](PG11-BACKUP-OPERATIONS.md) describes the implemented backup manager. The disposable PostgreSQL 18 [recovery result](../artifacts/pg11-wp10-rehearsal-04.json) verifies encrypted backup, scheduled execution, file and key recovery, runtime, failure monitoring and point-in-time recovery. No retention schedule or deletion was approved.
+The [PG-11 operations guide](PG11-BACKUP-OPERATIONS.md) describes the implemented backup manager. The disposable PostgreSQL 18 result in the local `artifacts/pg11-wp10-rehearsal-04.json` verifies encrypted backup, scheduled execution, file and key recovery, runtime, failure monitoring and point-in-time recovery. No retention schedule or deletion was approved.
 
-The [cutover controls](PG10-CUTOVER-AND-ROLLBACK.md) now include ordered evidence validation, conservative rollback decisions and maintenance gating. The synthetic [PG-10 rehearsal](../artifacts/pg10-wp5-wp10-06/run.json) passed with migration journaling, reconciliation, sequence verification and application startup. WP-7 remains blocked pending its protected owner handoff. Production cutover remains unauthorized.
+The [cutover controls](PG10-CUTOVER-AND-ROLLBACK.md) now include ordered evidence validation, conservative rollback decisions and maintenance gating. The synthetic PG-10 rehearsal in local `artifacts/pg10-wp5-wp10-06/run.json` passed with migration journaling, reconciliation, sequence verification and application startup. At that milestone WP-7 awaited its protected owner handoff. Production cutover remains unauthorized.
 
 ### Disposable load evidence
 
@@ -151,10 +179,10 @@ All runs used PostgreSQL 18, eight concurrent users and a four-connection applic
 
 | Duration | Successful operations | Failed operations | Load operations per second |
 |---|---:|---:|---:|
-| [5 minutes](../artifacts/pg95-results/wp10-8w-300.json) | 16,804 | 0 | 55.776 |
-| [15 minutes](../artifacts/pg95-results/wp10-8w-900.json) | 51,085 | 0 | 56.697 |
-| [30 minutes](../artifacts/pg95-results/wp10-8w-1800.json) | 91,630 | 0 | 50.874 |
-| [60 minutes](../artifacts/pg95-results/wp10-8w-3600.json) | 218,329 | 0 | 60.630 |
+| 5 minutes | 16,804 | 0 | 55.776 |
+| 15 minutes | 51,085 | 0 | 56.697 |
+| 30 minutes | 91,630 | 0 | 50.874 |
+| 60 minutes | 218,329 | 0 | 60.630 |
 
 The 60-minute run sampled the actual server PID and retained 3,493 resource samples with zero sampling failures. Application RSS grew by 6,860,800 bytes, maximum observed pool waiters were four, and the controlled saturation probe recovered. Group fanout p50, p95 and p99 were 16.913, 26.636 and 36.395 ms. Percentiles use the last 20,000 samples per operation. Earlier runs sampled the Windows launcher for application memory and ran alongside other engineering checks, so their resource figures and throughput are not directly comparable. No owner-approved performance thresholds were supplied.
 
@@ -177,3 +205,41 @@ PG-9.4 remains blocked, PG-9.6 remains pending, and production cutover remains u
 WP-7 is accepted with documented source scope. The [coverage and marker review](PG10-REPRESENTATIVE-DATA-REHEARSAL.md#wp-12-closure-review) verifies the configured capture and classifies original TOTP decryption as not applicable to the empty ciphertext set. The staging marker authenticates a database name, not a cluster or live connection. Recovery identity and audit continuity were checked separately. A marker rebound to the recovery name remains unverified.
 
 The owner selected the dedicated PostgreSQL service identity for planning. [PG-9.4](PG-9.4-OPERATIONS-AND-ACCEPTANCE.md#wp-12-dedicated-service-decision) remains blocked pending exact change approval, runtime identity and local policy references, staging evidence and OA-6 sign-off. PG-9.6 and production cutover remain gated.
+# Current programme status
+
+- WP-7 is accepted within its documented source scope. The authorized snapshot contained one account and one group, with no populated messaging, files, uploads or polls. Original audit and rate-limit continuity passed. Original TOTP decryption was not applicable because no ciphertext existed. A separately rebound recovery marker remains unverified.
+- PG-9.4 remains blocked pending approved host identity, policy, live evidence, eight drills and owner sign-off. PG-9.5 disposable technical load/soak passed; operational acceptance remains pending. PG-9.6 requires those accepted inputs.
+- PG-10 engineering and disposable rehearsal do not authorize production cutover. PG-11 synthetic backup, restore and PITR passed; operational scheduling, retention, legal holds and recovery objectives require owner decisions.
+- PG-12 retirement is blocked until cutover and recovery requirements are satisfied. See the [SQLite inventory](SQLITE-RETIREMENT-INVENTORY.md).
+
+The dated milestones below retain their historical status at the time of each report. The later WP-7 and WP-12 closure sections supersede earlier blocked statements.
+
+### Current gate review
+
+| Gate | Implemented and tested | Operational decision |
+|---|---|---|
+| PG-9.4 | Partial Windows host metadata refreshed; existing tooling and disposable checks available | Blocked. Named runtime and operator identities, approved policies, live verification, alert delivery and eight accepted drills are outstanding. |
+| PG-9.5 | Disposable 5-, 15-, 30- and 60-minute workloads passed | Technical evidence reviewed. Formal approval and binding of the reports to the approved target and application version remain pending. |
+| PG-9.6 | Offline example-manifest preflight ran and rejected missing identity and approval bindings | Blocked until actual accepted evidence and OA-6 sign-off are supplied. |
+| PG-12 | [Dependency inventory](SQLITE-RETIREMENT-INVENTORY.md) reviewed | Blocked. Supported installation inventory, cutover and recovery acceptance remain unknown or pending. |
+
+The latest OA-1 follow-up and offline OA-6 results are recorded in the
+[operations register](PG-9.4-OPERATIONS-AND-ACCEPTANCE.md#latest-read-only-host-review).
+No operational approvals or production cutover authorization were inferred.
+
+### PG-9.5 historical evidence review
+
+The four disposable reports recorded eight workers, zero failed operations and
+zero socket errors. They report successful database reconnection and
+application restart. The reports include login/logout, direct and group
+delivery, reconnect, polls, upload/download, history and security operations.
+Their JSON does not independently bind a PostgreSQL system identifier or
+application revision. Preserve the original reports and obtain an authorized
+evidence binding before operational acceptance.
+
+| Report duration | Measured load seconds | Successful operations | SHA-256 |
+|---|---:|---:|---|
+| 5 minutes | 300.505 | 16,804 | `2f29e8f899d1103a5c6a6556ab9835c7939cc40dc50a2ef0e7f4e8654e586cd5` |
+| 15 minutes | 900.258 | 51,085 | `b05092165e56345b047b138dc200649d79b2528e4655b6209e1d732dec59119f` |
+| 30 minutes | 1,800.279 | 91,630 | `27549efa43684f4d7b9ca11ad8d12533dec1d483387f2f14fd4906b61d18940a` |
+| 60 minutes | 3,600.303 | 218,329 | `dcfeb80a58020c3158555c719a476762fd655e37a62f50b61ee687269647def6` |

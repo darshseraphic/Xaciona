@@ -2,7 +2,7 @@
 
 ## Canonical WP-7 owner procedure
 
-WP-6 delivered intake tooling. WP-7 representative execution remains blocked until the owner supplies the protected handoff. Synthetic results do not establish representative acceptance. Production cutover is unauthorized.
+WP-6 delivered intake tooling. WP-7 was subsequently accepted within the documented source scope. The closure review below records the limited populated coverage and TOTP limitation. This procedure applies to a separately authorized future rehearsal. Production cutover remains unauthorized.
 
 Run from the repository root in a dedicated PowerShell session on the approved Windows host. Keep all data, evidence and keys in a protected local, non-Git, non-synchronized workspace with owner-approved encryption. Do not send secrets or data to chat. The tool checks local fixed-volume DACLs and rejects reparse points and unexpected access; the owner must verify effective access, encryption and synchronization policy.
 

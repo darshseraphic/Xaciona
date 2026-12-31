@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.request
 import zipfile
 
@@ -70,13 +71,21 @@ def download(destination):
         return
     part = destination.with_name(destination.name + "." + secrets.token_hex(8) + ".part")
     try:
-        with urllib.request.urlopen(URL, timeout=90) as response, part.open("xb") as output:
+        deadline = time.monotonic() + 600
+        next_report = 32 * 1024 * 1024
+        with urllib.request.urlopen(URL, timeout=30) as response, part.open("xb") as output:
             total = 0
             while chunk := response.read(1024 * 1024):
+                if time.monotonic() >= deadline:
+                    raise NativeError("PostgreSQL download exceeded its 10-minute budget.")
                 total += len(chunk)
                 if total > MAX_ARCHIVE:
                     raise NativeError("PostgreSQL archive exceeds the size limit.")
                 output.write(chunk)
+                if os.environ.get("XACIONA_NATIVE_STAGE_TRACE") == "1" and total >= next_report:
+                    print(f"[native-stage] PostgreSQL archive received {total // (1024 * 1024)} MiB",
+                          flush=True)
+                    next_report += 32 * 1024 * 1024
         if digest(part) != SHA256:
             raise NativeError("Downloaded PostgreSQL archive checksum mismatch.")
         os.replace(part, destination)
@@ -137,8 +146,11 @@ class _Blob(ctypes.Structure):
 def create_private_home(path):
     """Create a new directory with a protected DACL. Never change an existing DACL."""
     path = Path(path)
-    who = subprocess.run(["whoami.exe", "/user", "/fo", "csv", "/nh"],
-                         capture_output=True, text=True, check=True)
+    try:
+        who = subprocess.run(["whoami.exe", "/user", "/fo", "csv", "/nh"],
+                             capture_output=True, text=True, check=True, timeout=15)
+    except subprocess.SubprocessError:
+        raise NativeError("Could not verify the current Windows identity.") from None
     sid = next(csv.reader(who.stdout.splitlines()))[1]
     if not sid.startswith(("S-1-5-21-", "S-1-12-1-")):
         raise NativeError("Cannot establish the current Windows user identity.")
@@ -156,8 +168,11 @@ def create_private_home(path):
         ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0"
         env = dict(os.environ, XACIONA_ACL_PATH=str(path), XACIONA_ACL_SID=sid,
                    PSModulePath=str(ps / "Modules"))
-        check = subprocess.run([str(ps / "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", script],
-                               env=env, capture_output=True)
+        try:
+            check = subprocess.run([str(ps / "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", script],
+                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except subprocess.TimeoutExpired:
+            raise NativeError("Private directory permission verification timed out.") from None
         if check.returncode:
             raise NativeError("Existing native directory must have a protected user/SYSTEM/Administrators DACL.")
         return
