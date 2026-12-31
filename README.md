@@ -419,7 +419,7 @@ Physical file bytes are separate from database metadata. Back up `files/` and an
 
 The Windows launcher requires 64-bit Windows, Windows PowerShell 5.1 and internet access on first use. Docker and a system PostgreSQL installation are unnecessary.
 
-1. Extract or clone the repository and double-click `start.bat`.
+1. Extract or clone the repository. Double-click `start.bat`.
 2. The launcher provisions a private PostgreSQL 18.7 cluster for the current Windows user. It prompts for the first administrator's credentials in the console.
 3. Open [https://xaciona.local:8484/](https://xaciona.local:8484/) in your normal browser. The first launch asks for consent to trust the installation's web CA. Press Ctrl+C or use `start.bat --stop` to stop the application and its private database.
 

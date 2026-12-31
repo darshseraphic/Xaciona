@@ -20,7 +20,14 @@ services:
       - server-tls:/state/tls
       - ca-public:/state/ca
       # Refuse to generate new secrets over existing database/application data.
-      - postgres-data:/state/postgres-data:ro
+      # A new volume must be empty for the existing-data guard. Do not copy
+      # image directory contents into it during container creation.
+      - type: volume
+        source: postgres-data
+        target: /state/postgres-data
+        read_only: true
+        volume:
+          nocopy: true
       - xaciona-data:/app/data:ro
     restart: "no"
 
@@ -46,7 +53,11 @@ services:
       - -c
       - hba_file=/etc/xaciona/pg_hba.conf
     volumes:
-      - postgres-data:/var/lib/postgresql
+      - type: volume
+        source: postgres-data
+        target: /var/lib/postgresql
+        volume:
+          nocopy: true
       - admin-secret:/run/admin:ro
       - server-tls:/run/tls:ro
       - ./deployment/pg_hba.conf:/etc/xaciona/pg_hba.conf:ro

@@ -69,6 +69,8 @@ try {
     Assert-XacionaInstallInventory (Read-XacionaInstallMarker $markerPath) $after $root $project
     if ($upExit -ne 0 -or $after.Volumes.Count -ne 7) {
         Write-XacionaInstallMarker $markerPath $root $project 'initializing' $after.Volumes
+        # Show service state without printing environment variables or secrets.
+        & docker compose -p $project ps -a
         throw 'PostgreSQL deployment did not complete. Preserve deployment-state and volumes; inspect the Compose service logs before retrying.'
     }
     Write-XacionaInstallMarker $markerPath $root $project 'ready' $after.Volumes

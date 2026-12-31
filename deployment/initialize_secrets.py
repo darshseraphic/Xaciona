@@ -64,6 +64,6 @@ def main(root=Path("/state"), *, protected_data=()):
 if __name__ == "__main__":
     try:
         main(protected_data=(Path("/state/postgres-data"), Path("/app/data")))
-    except Exception:
-        print("Secret initialization failed; preserve volumes and inspect recovery instructions.", file=sys.stderr)
+    except Exception as exc:
+        print(f"Secret initialization failed ({type(exc).__name__}); preserve volumes and inspect recovery instructions.", file=sys.stderr)
         sys.exit(1)

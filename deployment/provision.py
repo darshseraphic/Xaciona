@@ -185,6 +185,8 @@ def main(credentials=None):
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        print("Provisioning failed; preserve volumes and inspect the recovery procedure.", file=sys.stderr)
+    except Exception as exc:
+        state = getattr(exc, "sqlstate", None)
+        detail = f", SQLSTATE {state}" if state and len(state) == 5 and state.isalnum() else ""
+        print(f"Provisioning failed ({type(exc).__name__}{detail}); preserve volumes and inspect the recovery procedure.", file=sys.stderr)
         sys.exit(1)

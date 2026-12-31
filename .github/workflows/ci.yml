@@ -165,7 +165,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not create legacy fixture' }
           $before = (Get-FileHash data/officechat.db -Algorithm SHA256).Hash
           ./scripts/deploy/setup.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'Setup failed' }
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path deployment-state/compose-install.json) {
+              $failed = Get-Content deployment-state/compose-install.json -Raw | ConvertFrom-Json
+              docker compose -p $failed.project logs --no-color --tail 50 initialize-secrets migrate
+            }
+            throw 'Setup failed'
+          }
           $marker = Get-Content deployment-state/compose-install.json -Raw | ConvertFrom-Json
           "COMPOSE_PROJECT_NAME=$($marker.project)" >> $env:GITHUB_ENV
           ./scripts/deploy/setup.ps1
