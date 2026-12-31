@@ -12,8 +12,8 @@ RUN groupadd --system --gid 10001 xaciona \
     && useradd --system --uid 10001 --gid xaciona --home-dir /home/xaciona --create-home xaciona \
     && install -d -o 10001 -g 10001 /app/data
 
-COPY requirements.txt ./requirements.txt
-RUN python -m pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
+COPY requirements.txt requirements-redis.txt ./
+RUN python -m pip install --no-cache-dir --disable-pip-version-check -r requirements.txt -r requirements-redis.txt
 
 COPY app/ ./app/
 COPY deployment/ ./deployment/

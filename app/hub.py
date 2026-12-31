@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import secrets
 from fastapi import WebSocket
 
 from . import redis_ephemeral
 from .rate_limit import fingerprint
 from .ws_security import (WS_USER_CONNECTIONS, WS_SESSION_CONNECTIONS,
-                          WS_OUTBOUND_QUEUE_SIZE, WS_SEND_TIMEOUT, shared_connections_enabled)
+                          WS_OUTBOUND_QUEUE_SIZE, WS_OUTBOUND_QUEUE_BYTES, WS_SEND_TIMEOUT,
+                          shared_connections_enabled)
 
+WS_LEASE_RENEW_SECONDS = 20
 
 class Hub:
     def __init__(self) -> None:
@@ -19,12 +22,14 @@ class Hub:
         self.presence_filter = None
         self._admission = asyncio.Lock()
         self._queues: dict[WebSocket, asyncio.Queue] = {}
+        self._queued_bytes: dict[WebSocket, int] = {}
         self._loops: dict[WebSocket, asyncio.AbstractEventLoop] = {}
         self._senders: dict[WebSocket, asyncio.Task] = {}
         self._renewals: dict[WebSocket, asyncio.Task] = {}
         self._leases: dict[WebSocket, tuple[str, str, str]] = {}
         self._closing: set[WebSocket] = set()
         self._close_tasks: set[asyncio.Task] = set()
+        self._cleanup_tasks: set[asyncio.Task] = set()
         self._shutting_down = False
 
     def _visible_online(self, viewer_id: int) -> list[int]:
@@ -43,7 +48,24 @@ class Hub:
         return await asyncio.to_thread(redis_ephemeral.websocket_lease, operation, *lease,
                                        WS_USER_CONNECTIONS, WS_SESSION_CONNECTIONS)
 
-    async def add(self, user_id: int, session_id: str, ws: WebSocket) -> bool:
+    async def _acquire_lease(self, lease):
+        # Cancelling to_thread cannot stop a Redis command already in flight.
+        # Observe its result and release any reservation before propagating.
+        task = asyncio.create_task(self._lease("acquire", lease))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if await task:
+                await self._release_reservation(lease)
+            raise
+
+    async def _release_reservation(self, lease):
+        cleanup = asyncio.create_task(self._lease("release", lease))
+        self._cleanup_tasks.add(cleanup)
+        cleanup.add_done_callback(self._cleanup_tasks.discard)
+        await asyncio.shield(cleanup)
+
+    async def add(self, user_id: int, session_id: str, ws: WebSocket, *, accept=False) -> bool:
         # Check and register under one lock, including the optional shared lease.
         async with self._admission:
             if (self._shutting_down or ws in self.socket_sessions or
@@ -54,28 +76,40 @@ class Hub:
             if shared_connections_enabled():
                 lease = (fingerprint("ws_connection_user", str(user_id)),
                          fingerprint("ws_connection_session", session_id), secrets.token_hex(16))
-                if not await self._lease("acquire", lease):
+                if not await self._acquire_lease(lease):
                     return False
+            if accept:
+                try:
+                    await ws.accept()
+                except BaseException:
+                    if lease:
+                        await self._release_reservation(lease)
+                    raise
             first = not self.conns.get(user_id)
             self.conns.setdefault(user_id, set()).add(ws)
             self.session_conns.setdefault(session_id, set()).add(ws)
             self.socket_sessions[ws] = (user_id, session_id)
             self._loops[ws] = asyncio.get_running_loop()
             self._queues[ws] = asyncio.Queue(maxsize=WS_OUTBOUND_QUEUE_SIZE)
+            self._queued_bytes[ws] = 0
             self._senders[ws] = asyncio.create_task(self._sender(ws))
             if lease:
                 self._leases[ws] = lease
                 self._renewals[ws] = asyncio.create_task(self._renew(ws, lease))
-        if first:
-            await self.broadcast_presence()
-        else:
-            await self._send(ws, {"type": "presence", "online": self._visible_online(user_id)})
+        try:
+            if first:
+                await self.broadcast_presence()
+            else:
+                await self._send(ws, {"type": "presence", "online": self._visible_online(user_id)})
+        except BaseException:
+            await self.remove(user_id, session_id, ws)
+            raise
         return True
 
     async def _renew(self, ws, lease):
         try:
             while True:
-                await asyncio.sleep(20)
+                await asyncio.sleep(WS_LEASE_RENEW_SECONDS)
                 if not await self._lease("renew", lease):
                     self._schedule_close(ws)
                     return
@@ -88,8 +122,12 @@ class Hub:
         try:
             queue = self._queues[ws]
             while True:
-                payload = await queue.get()
-                await asyncio.wait_for(ws.send_json(payload), WS_SEND_TIMEOUT)
+                payload, size = await queue.get()
+                try:
+                    await asyncio.wait_for(ws.send_text(payload), WS_SEND_TIMEOUT)
+                finally:
+                    if ws in self._queued_bytes:
+                        self._queued_bytes[ws] -= size
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -104,11 +142,21 @@ class Hub:
         task.add_done_callback(self._close_tasks.discard)
 
     async def _close_slow(self, ws):
+        await self.disconnect(ws, code=1013, reason="Connection overloaded")
+
+    async def disconnect(self, ws, *, code=1000, reason=None):
+        """Stop the sender before issuing a close, and release the lease."""
         binding = self.socket_sessions.get(ws)
         if binding:
+            self._closing.add(ws)
             await self.remove(*binding, ws)
             try:
-                await asyncio.wait_for(ws.close(code=1013, reason="Connection overloaded"), WS_SEND_TIMEOUT)
+                async with asyncio.timeout(WS_SEND_TIMEOUT):
+                    if code == 1008 and reason is None:
+                        # Revocation must not expose a user-facing reason.
+                        await ws.close(code=1008)
+                    else:
+                        await ws.close(code, reason)
             except Exception:
                 pass
 
@@ -127,44 +175,72 @@ class Hub:
             if not session_sockets:
                 self.session_conns.pop(session_id, None)
         self._queues.pop(ws, None)
+        self._queued_bytes.pop(ws, None)
         self._loops.pop(ws, None)
         self._closing.discard(ws)
         tasks = [self._senders.pop(ws, None), self._renewals.pop(ws, None)]
+        lease = self._leases.pop(ws, None)
         for task in tasks:
             if task and task is not asyncio.current_task():
                 task.cancel()
-        await asyncio.gather(*(t for t in tasks if t and t is not asyncio.current_task()), return_exceptions=True)
-        lease = self._leases.pop(ws, None)
-        if lease:
-            await self._lease("release", lease)
-        if sockets is not None and not sockets and not self._shutting_down:
-            await self.broadcast_presence()
+        current = asyncio.current_task()
+
+        async def finish():
+            try:
+                await asyncio.gather(*(t for t in tasks if t and t is not current), return_exceptions=True)
+            finally:
+                if lease:
+                    await self._lease("release", lease)
+            if sockets is not None and not sockets and not self._shutting_down:
+                await self.broadcast_presence()
+
+        cleanup = asyncio.create_task(finish())
+        self._cleanup_tasks.add(cleanup)
+        cleanup.add_done_callback(self._cleanup_tasks.discard)
+        await asyncio.shield(cleanup)
 
     async def broadcast_presence(self) -> None:
         for user_id in list(self.conns):
             await self.send_to_users([user_id], {"type": "presence", "online": self._visible_online(user_id)})
 
     async def _send(self, ws: WebSocket, payload: dict) -> None:
+        await self._send_encoded(ws, *self._encode(payload))
+
+    @staticmethod
+    def _encode(payload):
+        # Serialize once per broadcast; account for UTF-8 wire bytes, including
+        # the in-flight message until its send completes.
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        return text, len(text.encode("utf-8"))
+
+    async def _send_encoded(self, ws, text, size):
         loop = self._loops.get(ws)
         if loop and loop is not asyncio.get_running_loop():
             if not loop.is_closed():
-                loop.call_soon_threadsafe(self._enqueue, ws, payload)
+                loop.call_soon_threadsafe(self._enqueue, ws, text, size)
             return
-        self._enqueue(ws, payload)
+        self._enqueue(ws, text, size)
 
-    def _enqueue(self, ws, payload):
+    def _enqueue(self, ws, text, size):
         queue = self._queues.get(ws)
         if queue is None or ws in self._closing:
             return
+        if self._queued_bytes[ws] + size > WS_OUTBOUND_QUEUE_BYTES:
+            self._schedule_close(ws)
+            return
         try:
-            queue.put_nowait(payload)
+            queue.put_nowait((text, size))
+            self._queued_bytes[ws] += size
         except asyncio.QueueFull:
             self._schedule_close(ws)
 
     async def send_to_users(self, user_ids, payload: dict) -> None:
         targets = [ws for uid in set(user_ids) for ws in tuple(self.conns.get(uid, ()))]
+        if not targets:
+            return
+        text, size = self._encode(payload)
         for ws in targets:
-            await self._send(ws, payload)
+            await self._send_encoded(ws, text, size)
 
     async def send_to_all(self, payload: dict) -> None:
         await self.send_to_users(list(self.conns), payload)
@@ -180,14 +256,7 @@ class Hub:
         return await coroutine
 
     async def _disconnect_one(self, ws):
-        binding = self.socket_sessions.get(ws)
-        if binding:
-            await self.remove(*binding, ws)
-            try:
-                async with asyncio.timeout(WS_SEND_TIMEOUT):
-                    await ws.close(code=1008)
-            except Exception:
-                pass
+        await self.disconnect(ws, code=1008)
 
     async def kick_session(self, session_id: str) -> None:
         await self._disconnect(list(self.session_conns.get(session_id, ())))
@@ -199,17 +268,16 @@ class Hub:
         await self.kick_user(user_id)
 
     async def close_all(self) -> None:
-        self._shutting_down = True
-        targets = list(self.socket_sessions.items())
+        async with self._admission:
+            self._shutting_down = True
+            targets = list(self.socket_sessions.items())
         for ws, binding in targets:
             await self._on_owner_loop(ws, self._shutdown_one(ws, binding))
         if self._close_tasks:
             await asyncio.gather(*tuple(self._close_tasks), return_exceptions=True)
+        if self._cleanup_tasks:
+            await asyncio.gather(*tuple(self._cleanup_tasks), return_exceptions=True)
         self._shutting_down = False
 
     async def _shutdown_one(self, ws, binding):
-        await self.remove(*binding, ws)
-        try:
-            await asyncio.wait_for(ws.close(code=1001, reason="Server shutting down"), WS_SEND_TIMEOUT)
-        except Exception:
-            pass
+        await self.disconnect(ws, code=1001, reason="Server shutting down")

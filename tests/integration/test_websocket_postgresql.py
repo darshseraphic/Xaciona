@@ -25,8 +25,38 @@ def test_postgresql_websocket_flood_and_fanout():
 
     with private_cluster(Path(os.environ["XACIONA_WS_PG_BIN"]),
                          Path(os.environ["XACIONA_WS_OPENSSL"]), 2) as (env, identity):
-        with application(env, identity["database"]) as (_, port, _):
+        with application(env, identity["database"]) as (_, port, nonce):
             base = f"http://127.0.0.1:{port}"
+            import psutil
+
+            def sample_resources():
+                response = httpx.get(base + "/_pg95_metrics", trust_env=False, timeout=5,
+                                     headers={"X-Pg95-Nonce": nonce})
+                response.raise_for_status()
+                metrics = response.json()
+                app_process = psutil.Process(metrics["process_id"])
+                postmaster = psutil.Process(int((identity["cluster"] / "postmaster.pid")
+                                                .read_text().splitlines()[0]))
+                pg_processes = [postmaster, *postmaster.children(recursive=True)]
+                pg_rss, pg_cpu = 0, 0.0
+                for process in pg_processes:
+                    try:
+                        pg_rss += process.memory_info().rss
+                        pg_cpu += sum(process.cpu_times()[:2])
+                    except psutil.NoSuchProcess:
+                        pass
+                return {
+                    "app_rss": app_process.memory_info().rss,
+                    "app_cpu": sum(app_process.cpu_times()[:2]),
+                    "pg_rss_sum": pg_rss,
+                    "pg_cpu_sum": pg_cpu,
+                    "connections": metrics["database"]["connections"],
+                    "commits": metrics["database"]["commits"],
+                    "rollbacks": metrics["database"]["rollbacks"],
+                    "pool_waiting": metrics["pool"]["derived"].get("waiting_requests"),
+                }
+
+            before = sample_resources()
             with ExitStack() as stack:
                 def login(username):
                     client = stack.enter_context(httpx.Client(base_url=base, trust_env=False,
@@ -67,9 +97,12 @@ def test_postgresql_websocket_flood_and_fanout():
                 with psycopg.connect(dbname=identity["database"], **identity["admin"]) as conn:
                     assert conn.execute("SELECT count(*) FROM xaciona.messages WHERE body=%s",
                                         ("rejected-ws-probe",)).fetchone()[0] == 0
+                after = sample_resources()
                 print(f"Private PostgreSQL WebSocket sends={len(latencies)}, "
                       f"median_ms={sorted(latencies)[len(latencies)//2]:.1f}, "
                       f"max_ms={max(latencies):.1f}")
+                print("Private PostgreSQL resource samples:", json.dumps({"before": before, "after": after},
+                                                                         sort_keys=True))
 
 
 @pytest.mark.skipif(not (os.environ.get("XACIONA_WS_PG_BIN") and os.environ.get("XACIONA_WS_OPENSSL")),

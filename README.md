@@ -260,7 +260,7 @@ The runtime role must not be a superuser, own schema objects, create roles/datab
 
 ### 6.4 Redis boundary
 
-Redis is optional and explicitly enabled with `XACIONA_REDIS_ENABLED` and `XACIONA_REDIS_URL`. It is used as a best-effort secondary store for disposable authentication counters and challenge metadata. PostgreSQL/database-backed controls remain active when Redis is unavailable. Non-loopback Redis connections require TLS and a dedicated ACL user.
+Redis is optional for a single worker and explicitly enabled with `XACIONA_REDIS_ENABLED` and `XACIONA_REDIS_URL`. It provides a secondary store for disposable authentication counters and challenge metadata. Shared WebSocket admission requires Redis and fails closed when it is unavailable. Non-loopback Redis connections require TLS and a dedicated ACL user. See [WebSocket resource protection](docs/WEBSOCKET-SECURITY.md) for worker configuration and delivery limits.
 
 Redis does not own durable users, sessions, TOTP secrets, messages, files metadata, uploads, approvals, polls, votes, rate-limit durable state, or audit history.
 

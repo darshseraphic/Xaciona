@@ -8,7 +8,20 @@ WS_MAX_MESSAGE_BYTES = 32 * 1024
 WS_USER_CONNECTIONS = 5
 WS_SESSION_CONNECTIONS = 3
 WS_OUTBOUND_QUEUE_SIZE = 100
-WS_SEND_TIMEOUT = 5
+WS_OUTBOUND_QUEUE_BYTES = 4 * 1024 * 1024
+
+
+def _send_timeout() -> float:
+    try:
+        value = float(os.environ.get("XACIONA_WS_SEND_TIMEOUT_SECONDS", "5"))
+    except ValueError:
+        raise RuntimeError("Invalid XACIONA_WS_SEND_TIMEOUT_SECONDS") from None
+    if not 0.1 <= value <= 30:
+        raise RuntimeError("XACIONA_WS_SEND_TIMEOUT_SECONDS must be between 0.1 and 30")
+    return value
+
+
+WS_SEND_TIMEOUT = _send_timeout()
 
 
 class TokenBucket:

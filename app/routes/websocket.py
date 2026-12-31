@@ -72,34 +72,33 @@ async def socket(ws: core.WebSocket):
         await ws.close(code=1008, reason="Administrator two-factor authentication is required")
         return
     session_id = auth_context["session"]["session_id"]
-    await ws.accept()
-    if not await core.hub.add(user["id"], session_id, ws):
-        await ws.close(code=1008, reason="Connection limit reached")
-        return
-    # Capacity and refill period give 2 frames/second and 10 pings/minute.
-    frames = TokenBucket(20, 10)
-    heartbeats = TokenBucket(2, 12)
-    heartbeat_violations = 0
     try:
+        if not await core.hub.add(user["id"], session_id, ws, accept=True):
+            await ws.close(code=1008, reason="Connection limit reached")
+            return
+        # Capacity and refill period give 2 frames/second and 10 pings/minute.
+        frames = TokenBucket(20, 10)
+        heartbeats = TokenBucket(2, 12)
+        heartbeat_violations = 0
         # Close the registration/revocation race: a session may have been
         # revoked after the first validation but before the socket was added.
         verified = await core.asyncio.to_thread(core.auth_context_from_token, token)
         if not verified or verified["session"]["session_id"] != session_id:
-            await ws.close(code=1008, reason="This session is no longer valid")
+            await core.hub.disconnect(ws, code=1008, reason="This session is no longer valid")
             return
         while True:
             try:
                 event = await core.asyncio.wait_for(ws.receive(), timeout=core.WS_SESSION_REVALIDATE_SECONDS)
             except core.asyncio.TimeoutError:
                 if maintenance_active():
-                    await ws.close(code=1013, reason="Maintenance")
+                    await core.hub.disconnect(ws, code=1013, reason="Maintenance")
                     return
                 # This server-side timeout runs even when mobile browsers suspend
                 # their JavaScript timers and stop sending heartbeat pings.
                 refreshed = await core.asyncio.to_thread(core.auth_context_from_token, token)
                 if (not refreshed or refreshed["session"]["session_id"] != session_id
                         or (refreshed["user"].get("is_admin") and not core._user_totp_ready(refreshed["user"]))):
-                    await ws.close(code=1008, reason="This session is no longer authorized")
+                    await core.hub.disconnect(ws, code=1008, reason="This session is no longer authorized")
                     return
                 continue
             except core.WebSocketDisconnect:
@@ -109,18 +108,18 @@ async def socket(ws: core.WebSocket):
                 break
             raw = event.get("text")
             if raw is None:
-                await ws.close(code=1003, reason="Text messages required")
+                await core.hub.disconnect(ws, code=1003, reason="Text messages required")
                 return
             if maintenance_active():
-                await ws.close(code=1013, reason="Maintenance")
+                await core.hub.disconnect(ws, code=1013, reason="Maintenance")
                 return
             if len(raw.encode("utf-8")) > WS_MAX_MESSAGE_BYTES:
-                await ws.close(code=1009, reason="Message too large")
+                await core.hub.disconnect(ws, code=1009, reason="Message too large")
                 return
             # Count every frame, including malformed and unknown events, before
             # session lookup or JSON processing can consume database resources.
             if not frames.consume():
-                await ws.close(code=1013, reason="Incoming event rate exceeded")
+                await core.hub.disconnect(ws, code=1013, reason="Incoming event rate exceeded")
                 return
             try:
                 msg = core.json.loads(raw)
@@ -130,7 +129,7 @@ async def socket(ws: core.WebSocket):
             if kind == "ping" and not heartbeats.consume():
                 heartbeat_violations += 1
                 if heartbeat_violations >= 3:
-                    await ws.close(code=1013, reason="Heartbeat rate exceeded")
+                    await core.hub.disconnect(ws, code=1013, reason="Heartbeat rate exceeded")
                     return
                 continue
             # Revalidate every inbound event, including pings and unknown event
@@ -138,7 +137,7 @@ async def socket(ws: core.WebSocket):
             refreshed = await core.asyncio.to_thread(core.auth_context_from_token, token)
             if (not refreshed or refreshed["session"]["session_id"] != session_id
                     or (refreshed["user"].get("is_admin") and not core._user_totp_ready(refreshed["user"]))):
-                await ws.close(code=1008, reason="This session is no longer authorized")
+                await core.hub.disconnect(ws, code=1008, reason="This session is no longer authorized")
                 return
             fresh = refreshed["user"]
 
@@ -163,15 +162,15 @@ async def socket(ws: core.WebSocket):
                 ))
             except Exception as exc:
                 core.logger.warning("WebSocket message quota unavailable (%s)", type(exc).__name__)
-                await ws.close(code=1013, reason="Message quota unavailable")
+                await core.hub.disconnect(ws, code=1013, reason="Message quota unavailable")
                 return
             if retry:
-                await ws.close(code=1013, reason=f"Message rate exceeded; retry in {retry}s")
+                await core.hub.disconnect(ws, code=1013, reason=f"Message rate exceeded; retry in {retry}s")
                 return
             error, ids, stored, authorized = await core.asyncio.to_thread(
                 _process_send, msg, fresh, session_id, token)
             if not authorized:
-                await ws.close(code=1008)
+                await core.hub.disconnect(ws, code=1008)
                 return
             if stored is None and not error:
                 continue
