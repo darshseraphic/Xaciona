@@ -18,7 +18,7 @@ mounts = {
         "postgres-data": "/state/postgres-data", "xaciona-data": "/app/data"},
     "db": {"postgres-data": "/var/lib/postgresql", "admin-secret": "/run/admin", "server-tls": "/run/tls"},
     "migrate": {"xaciona-data": "/app/data", "admin-secret": "/run/admin",
-        "migrator-secret": "/run/migrator", "app-secret": "/run/app-secret", "ca-public": "/run/ca"},
+        "migrator-secret": "/run/migrator", "app-secret": "/run/app", "ca-public": "/run/ca"},
     "xaciona": {"xaciona-data": "/app/data", "app-secret": "/run/app-secret", "ca-public": "/run/ca"},
 }
 

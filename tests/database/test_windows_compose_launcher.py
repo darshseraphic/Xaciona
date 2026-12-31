@@ -6,6 +6,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -57,6 +59,36 @@ def lock_file(path):
     if handle == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     return lambda: kernel.CloseHandle(handle)
+
+
+def test_marker_replacement_retries_a_transient_windows_file_lock(tmp_path):
+    marker = tmp_path / "compose-install.json"
+    marker.write_text("old", encoding="utf-8")
+    signal = tmp_path / "started"
+    release = lock_file(marker)
+
+    def unlock():
+        deadline = time.monotonic() + 15
+        while not signal.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.15)
+        release()
+
+    thread = threading.Thread(target=unlock)
+    thread.start()
+    env = dict(os.environ, TEST_MARKER=str(marker), TEST_SIGNAL=str(signal),
+               TEST_MODULE=str(ROOT / "scripts/deploy/Xaciona.ComposeInstall.psm1"))
+    script = ("$ErrorActionPreference='Stop'; Import-Module $env:TEST_MODULE; "
+              "[IO.File]::WriteAllText($env:TEST_SIGNAL,'1'); "
+              "Write-XacionaInstallMarker $env:TEST_MARKER 'test-root' 'test-project' 'ready' @{}")
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive",
+                                 "-ExecutionPolicy", "Bypass", "-Command", script],
+                                env=env, capture_output=True, text=True, timeout=20)
+    finally:
+        thread.join(timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(marker.read_text(encoding="utf-8"))["phase"] == "ready"
 
 
 def test_sqlite_preserved_and_postgres_resumes(installation):

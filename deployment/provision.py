@@ -188,5 +188,10 @@ if __name__ == "__main__":
     except Exception as exc:
         state = getattr(exc, "sqlstate", None)
         detail = f", SQLSTATE {state}" if state and len(state) == 5 and state.isalnum() else ""
+        if isinstance(exc, FileNotFoundError) and exc.filename:
+            for role in ("admin", "migrator", "app"):
+                if Path(exc.filename) == STATE / role / "password":
+                    detail += f", missing {role} secret mount"
+                    break
         print(f"Provisioning failed ({type(exc).__name__}{detail}); preserve volumes and inspect the recovery procedure.", file=sys.stderr)
         sys.exit(1)

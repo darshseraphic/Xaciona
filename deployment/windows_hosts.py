@@ -26,7 +26,10 @@ def hosts_path():
 
 
 def powershell():
-    return Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    root = os.environ.get("SystemRoot")
+    if os.name != "nt" or not root:
+        raise FileNotFoundError("Windows PowerShell is unavailable on this platform.")
+    return Path(root) / "System32/WindowsPowerShell/v1.0/powershell.exe"
 
 
 def encoded(script):

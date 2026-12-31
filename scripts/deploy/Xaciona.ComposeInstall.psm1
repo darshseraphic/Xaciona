@@ -50,7 +50,7 @@ function Assert-XacionaComposeStorage {
         'initialize-secrets' = @{ 'admin-secret' = '/state/admin'; 'migrator-secret' = '/state/migrator'; 'app-secret' = '/state/app'; 'server-tls' = '/state/tls'; 'ca-public' = '/state/ca'; 'postgres-data' = '/state/postgres-data'; 'xaciona-data' = '/app/data' }
         'db' = @{ 'postgres-data' = '/var/lib/postgresql'; 'admin-secret' = '/run/admin'; 'server-tls' = '/run/tls' }
         'xaciona' = @{ 'xaciona-data' = '/app/data'; 'app-secret' = '/run/app-secret'; 'ca-public' = '/run/ca' }
-        'migrate' = @{ 'xaciona-data' = '/app/data'; 'admin-secret' = '/run/admin'; 'migrator-secret' = '/run/migrator'; 'app-secret' = '/run/app-secret'; 'ca-public' = '/run/ca' }
+        'migrate' = @{ 'xaciona-data' = '/app/data'; 'admin-secret' = '/run/admin'; 'migrator-secret' = '/run/migrator'; 'app-secret' = '/run/app'; 'ca-public' = '/run/ca' }
     }
     foreach ($service in $expected.Keys) {
         $s = $Config.services.PSObject.Properties[$service].Value
@@ -169,7 +169,23 @@ function Write-XacionaInstallMarker {
             ConvertTo-Json -Depth 5
         [System.IO.File]::WriteAllText($temp, $json, [System.Text.UTF8Encoding]::new($false))
         if (Test-Path -LiteralPath $Path) {
-            [System.IO.File]::Replace($temp, $Path, [System.Management.Automation.Language.NullString]::Value)
+            # Windows may briefly hold the marker open (for example, during
+            # scanning). Retry only sharing/locking or replace-in-use errors.
+            # Keep the old marker intact if the atomic replacement fails.
+            for ($attempt = 0; ; $attempt++) {
+                try {
+                    [System.IO.File]::Replace($temp, $Path, [System.Management.Automation.Language.NullString]::Value)
+                    break
+                }
+                catch {
+                    $cause = $_.Exception
+                    while ($cause.InnerException) { $cause = $cause.InnerException }
+                    $code = $cause.HResult -band 0xffff
+                    if ($attempt -ge 4 -or $code -notin @(32, 33, 1175) -or
+                        -not [System.IO.File]::Exists($temp) -or -not [System.IO.File]::Exists($Path)) { throw }
+                    Start-Sleep -Milliseconds (50 * [math]::Pow(2, $attempt))
+                }
+            }
         }
         else { [System.IO.File]::Move($temp, $Path) }
     }

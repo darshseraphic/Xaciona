@@ -191,18 +191,25 @@ jobs:
           python3 -c "import sqlite3; c=sqlite3.connect('data/officechat.db'); c.execute('create table legacy(id integer)'); c.commit(); c.close()"
           if ($LASTEXITCODE -ne 0) { throw 'Could not create legacy fixture' }
           $before = (Get-FileHash data/officechat.db -Algorithm SHA256).Hash
-          ./scripts/deploy/setup.ps1
-          if ($LASTEXITCODE -ne 0) {
-            if (Test-Path deployment-state/compose-install.json) {
-              $failed = Get-Content deployment-state/compose-install.json -Raw | ConvertFrom-Json
-              docker compose -p $failed.project logs --no-color --tail 50 initialize-secrets migrate
+          function Invoke-CiSetup {
+            # setup.ps1 exits on failure, so run it in a child process.
+            pwsh -NoProfile -File ./scripts/deploy/setup.ps1
+            $setupExit = $LASTEXITCODE
+            if ($setupExit -ne 0) {
+              if (Test-Path deployment-state/compose-install.json) {
+                $failed = Get-Content deployment-state/compose-install.json -Raw | ConvertFrom-Json
+                Write-Host "Deployment failed with exit code $setupExit. Service status follows."
+                docker compose -p $failed.project ps -a
+                # These entry points emit sanitized diagnostics only.
+                docker compose -p $failed.project logs --no-color --tail 100 initialize-secrets migrate
+              }
+              throw "Setup failed with exit code $setupExit"
             }
-            throw 'Setup failed'
           }
+          Invoke-CiSetup
           $marker = Get-Content deployment-state/compose-install.json -Raw | ConvertFrom-Json
           "COMPOSE_PROJECT_NAME=$($marker.project)" >> $env:GITHUB_ENV
-          ./scripts/deploy/setup.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'Resume failed' }
+          Invoke-CiSetup
           if ((Get-FileHash data/officechat.db -Algorithm SHA256).Hash -ne $before) {
             throw 'Legacy SQLite fixture changed'
           }
