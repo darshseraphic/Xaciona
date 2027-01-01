@@ -56,8 +56,9 @@ def verify_runtime(runtime):
     """Check imports and execute each required version probe before initdb is used."""
     from deployment.windows_pe import dependency_report, file_version
     runtime = Path(runtime).absolute()
-    system = Path(os.environ["SystemRoot"]) / "System32"
-    report = dependency_report(runtime / "bin", system)
+    root = Path(os.environ["SystemRoot"])
+    system = root / "System32"
+    report = dependency_report(runtime / "bin", system, runtime / "lib", root)
     report["vc_runtime"] = {}
     if os.name == "nt":
         for name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
