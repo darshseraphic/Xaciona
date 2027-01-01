@@ -1,4 +1,5 @@
 """Explicit Windows-only native deployment rehearsal; uses a new temporary home."""
+import hashlib
 import http.cookiejar
 from contextlib import contextmanager
 import json
@@ -48,6 +49,19 @@ def command(env, name, *, check=True):
             return subprocess.CompletedProcess(args, code)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"Native {name} exceeded its {timeout}s budget.") from None
+
+
+def ci_machine_trust(cer, action):
+    """Trust or remove the disposable CA in LocalMachine Root without a dialog.
+
+    Adding to CurrentUser Root can wait on a confirmation window that nobody can
+    answer on a runner. Call this only on an elevated, ephemeral GitHub runner.
+    """
+    certutil = Path(os.environ["SystemRoot"]) / "System32" / "certutil.exe"
+    args = (["-f", "-addstore", "Root", str(cer)] if action == "add" else
+            ["-delstore", "Root", hashlib.sha1(Path(cer).read_bytes()).hexdigest()])
+    subprocess.run([str(certutil), *args], check=True, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
 
 
 def available_port():
@@ -205,12 +219,12 @@ def run_rehearsal():
                         if os.environ.get("GITHUB_ACTIONS") != "true":
                             raise RuntimeError("Trust-store testing is limited to an ephemeral GitHub runner.")
                         with stage("Windows browser HTTPS and temporary trust", enabled=True):
-                            web.store_action(cer, "add")
+                            ci_machine_trust(cer, "add")
                             try:
                                 from tests.integration.windows_browser_probe import verify
                                 verify(web.FALLBACK, int(env["XACIONA_WEB_PORT"]), home)
                             finally:
-                                web.store_action(cer, "remove")
+                                ci_machine_trust(cer, "remove")
                     with stage(f"Authenticated smoke cycle {cycle + 1}", enabled=True):
                         smoke(base, password, context)
                     assert command(env, "start", check=False).returncode != 0

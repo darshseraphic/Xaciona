@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import secrets
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -28,16 +29,13 @@ class NativeError(RuntimeError):
 
 
 def pg_environment(runtime):
-    """Use only the private PostgreSQL DLL directories and Windows system paths."""
+    """Restrict DLL search via PATH to this runtime and Windows system directories."""
     root = Path(os.environ["SystemRoot"])
-    runtime = Path(runtime).absolute()
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith("PG") and k.upper() != "PATH"}
-    # Preserve the normal Windows system-directory precedence while adding
-    # the private EDB lib directory for modules loaded dynamically at runtime.
-    # Unrelated machine/user PATH entries stay excluded.
-    env.update(PATH=os.pathsep.join(map(str, (runtime / "bin", root / "System32",
-                                             root, runtime / "lib"))),
+    env.update(PATH=os.pathsep.join(map(str, (Path(runtime).absolute() / "bin",
+                                             root / "System32", root,
+                                             Path(runtime).absolute() / "lib"))),
                LC_ALL="C", LANG="C", LANGUAGE="C")
     return env
 
@@ -58,9 +56,8 @@ def verify_runtime(runtime):
     """Check imports and execute each required version probe before initdb is used."""
     from deployment.windows_pe import dependency_report, file_version
     runtime = Path(runtime).absolute()
-    root = Path(os.environ["SystemRoot"])
-    system = root / "System32"
-    report = dependency_report(runtime / "bin", system, runtime / "lib", root)
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    report = dependency_report(runtime / "bin", system)
     report["vc_runtime"] = {}
     if os.name == "nt":
         for name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
@@ -164,8 +161,14 @@ def extract_verified(archive, destination):
     archive, destination = Path(archive), Path(destination)
     if digest(archive) != SHA256:
         raise NativeError("PostgreSQL archive checksum mismatch.")
-    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-        stage = Path(temporary) / "runtime"
+    # Do not use tempfile here. On Windows it creates a protected DACL without
+    # an explicit user ACE, and os.replace() keeps it. When elevated, initdb
+    # drops Administrators and then cannot load its DLLs (0xC0000135).
+    # A plain mkdir() inherits the private installation directory's DACL.
+    temporary = destination.parent / f".runtime-stage-{secrets.token_hex(8)}"
+    temporary.mkdir()
+    try:
+        stage = temporary / "runtime"
         stage.mkdir()
         with zipfile.ZipFile(archive) as z:
             total = 0
@@ -195,7 +198,6 @@ def extract_verified(archive, destination):
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with z.open(entry) as source, target.open("xb") as output:
-                        import shutil
                         shutil.copyfileobj(source, output)
         for name in ("postgres.exe", "initdb.exe", "pg_ctl.exe", "pg_controldata.exe"):
             if not (stage / "bin" / name).is_file():
@@ -203,6 +205,8 @@ def extract_verified(archive, destination):
         if destination.exists():
             raise NativeError("Runtime already exists; it will not be replaced.")
         os.replace(stage, destination)
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
 
 
 class _Blob(ctypes.Structure):
