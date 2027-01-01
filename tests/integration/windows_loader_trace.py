@@ -81,8 +81,10 @@ def summarize_event(event):
             operation not in {"CreateFile", "Load Image", "QueryOpen", "CreateFileMapping"}):
         return None
     parts = [p.lower() for p in path.parts]
-    location = ("private-bin" if "bin" in parts and any("xaciona-native-ci-" in p for p in parts)
-                else "system32" if "system32" in parts else "other")
+    private_runtime = any("xaciona-native-ci-" in p for p in parts)
+    location = ("private-bin" if "bin" in parts and private_runtime else
+                "private-lib" if "lib" in parts and private_runtime else
+                "system32" if "system32" in parts else "other")
     pid = str(event.get("pid", ""))
     return (process, name, location, result, operation, int(pid) if pid.isdecimal() and len(pid) <= 10 else None)
 

@@ -119,9 +119,11 @@ def imports(path):
     return machine, ordinary
 
 
-def dependency_report(binary_dir, system_dir):
-    """Resolve private imports first, then Windows System32. API sets are OS contracts."""
+def dependency_report(binary_dir, system_dir, library_dir=None, windows_dir=None):
+    """Resolve imports using app-dir, Windows directories, then private PATH order."""
     binary_dir, system_dir = Path(binary_dir), Path(system_dir)
+    library_dir = Path(library_dir) if library_dir is not None else None
+    windows_dir = Path(windows_dir) if windows_dir is not None else None
     roots = ("initdb.exe", "postgres.exe", "pg_ctl.exe", "pg_controldata.exe", "libpq.dll")
     pending = list(roots)
     seen, missing, invalid, imports_by_file, delay_by_file = set(), set(), set(), {}, {}
@@ -130,23 +132,25 @@ def dependency_report(binary_dir, system_dir):
         if name in seen:
             continue
         seen.add(name)
-        path = binary_dir / name
-        if not path.is_file():
-            if name in roots:
-                missing.add(name)
-                continue
-            system_path = system_dir / name
-            if name.startswith(("api-ms-win-", "ext-ms-win-")):
-                continue
-            if system_path.is_file():
-                if name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
-                    try:
-                        if imports(system_path)[0] != 0x8664:
-                            invalid.add(name + " (not x64)")
-                    except (ValueError, OSError, UnicodeError):
-                        invalid.add(name + " (invalid PE)")
-                continue
+        if name.startswith(("api-ms-win-", "ext-ms-win-")):
+            continue
+        # For a normal unpackaged process, the application directory, System32,
+        # and Windows directory precede PATH. runtime/lib is modeled last because
+        # pg_environment adds it as a private PATH entry.
+        system_candidates = (system_dir, *((windows_dir,) if windows_dir is not None else ()))
+        candidates = (binary_dir / name, *(directory / name for directory in system_candidates),
+                      *((library_dir / name,) if library_dir is not None else ()))
+        path = next((candidate for candidate in candidates if candidate.is_file()), None)
+        if path is None:
             missing.add(name)
+            continue
+        if path.parent in system_candidates:
+            if name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
+                try:
+                    if imports(path)[0] != 0x8664:
+                        invalid.add(name + " (not x64)")
+                except (ValueError, OSError, UnicodeError):
+                    invalid.add(name + " (invalid PE)")
             continue
         try:
             machine, dependencies, delayed = image_imports(path)

@@ -30,3 +30,9 @@ def test_collect_paginates_and_keeps_only_allowlisted_fields(monkeypatch):
          "operation": "CreateFile", "pid": 123, "count": 2}
     ]
     assert calls[1][-2:] == ("--cursor", "next")
+
+
+def test_summary_identifies_private_runtime_library_directory():
+    event = {"process": "postgres.exe", "path": r"D:\temp\xaciona-native-ci-123\private\runtime\lib\icu.dll",
+             "operation": "Load Image", "result": "SUCCESS"}
+    assert trace.summarize_event(event) == ("postgres.exe", "icu.dll", "private-lib", "SUCCESS", "Load Image", None)

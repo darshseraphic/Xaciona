@@ -28,12 +28,16 @@ class NativeError(RuntimeError):
 
 
 def pg_environment(runtime):
-    """Restrict DLL search via PATH to this runtime and Windows system directories."""
+    """Use only the private PostgreSQL DLL directories and Windows system paths."""
     root = Path(os.environ["SystemRoot"])
+    runtime = Path(runtime).absolute()
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith("PG") and k.upper() != "PATH"}
-    env.update(PATH=os.pathsep.join(map(str, (Path(runtime).absolute() / "bin",
-                                             root / "System32", root))),
+    # Preserve the normal Windows system-directory precedence while adding
+    # the private EDB lib directory for modules loaded dynamically at runtime.
+    # Unrelated machine/user PATH entries stay excluded.
+    env.update(PATH=os.pathsep.join(map(str, (runtime / "bin", root / "System32",
+                                             root, runtime / "lib"))),
                LC_ALL="C", LANG="C", LANGUAGE="C")
     return env
 
@@ -54,8 +58,9 @@ def verify_runtime(runtime):
     """Check imports and execute each required version probe before initdb is used."""
     from deployment.windows_pe import dependency_report, file_version
     runtime = Path(runtime).absolute()
-    system = Path(os.environ["SystemRoot"]) / "System32"
-    report = dependency_report(runtime / "bin", system)
+    root = Path(os.environ["SystemRoot"])
+    system = root / "System32"
+    report = dependency_report(runtime / "bin", system, runtime / "lib", root)
     report["vc_runtime"] = {}
     if os.name == "nt":
         for name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
@@ -408,7 +413,7 @@ def initdb_with_password(runtime, cluster, password):
     launch = {
         "executable": "<runtime>/bin/initdb.exe",
         "working_directory": "<runtime>/bin",
-        "path": ["<runtime>/bin", "<windows>/System32", "<windows>"],
+        "path": ["<runtime>/bin", "<windows>/System32", "<windows>", "<runtime>/lib"],
         "system32_available": (Path(os.environ["SystemRoot"]) / "System32").is_dir(),
         "creation_flags": "CREATE_NO_WINDOW",
         "job_object": True,

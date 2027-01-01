@@ -50,6 +50,49 @@ def test_recursive_imports_and_architecture(tmp_path):
     assert "initdb.exe" in pe.dependency_report(binary, system)["missing"]
 
 
+def test_windows_directories_precede_private_library_directory(tmp_path):
+    binary, library, system, windows = (tmp_path / "bin", tmp_path / "lib",
+                                        tmp_path / "system", tmp_path / "windows")
+    binary.mkdir()
+    library.mkdir()
+    system.mkdir()
+    windows.mkdir()
+    for name in ("initdb.exe", "postgres.exe", "pg_ctl.exe", "pg_controldata.exe"):
+        (binary / name).write_bytes(image(["shared.dll"]))
+    (binary / "libpq.dll").write_bytes(image())
+    (library / "shared.dll").write_bytes(image(["private-dependency.dll"]))
+    (system / "shared.dll").touch()
+
+    (library / "windows-shadowed.dll").write_bytes(image())
+    (windows / "windows-shadowed.dll").touch()
+    (binary / "initdb.exe").write_bytes(image(["shared.dll", "windows-shadowed.dll"]))
+    report = pe.dependency_report(binary, system, library, windows)
+
+    # Standard Windows loader search checks System32 and the Windows directory before PATH.
+    assert "shared.dll" not in report["imports"]
+    assert report["missing"] == []
+
+
+def test_recursive_imports_resolve_from_private_library_directory(tmp_path):
+    binary, library, system = tmp_path / "bin", tmp_path / "lib", tmp_path / "system"
+    binary.mkdir()
+    library.mkdir()
+    system.mkdir()
+    for name in ("initdb.exe", "postgres.exe", "pg_ctl.exe", "pg_controldata.exe"):
+        (binary / name).write_bytes(image(["libpq.dll"]))
+    (binary / "libpq.dll").write_bytes(image(["runtime-only.dll"]))
+    (library / "runtime-only.dll").write_bytes(image(["support.dll"]))
+    (library / "support.dll").write_bytes(image(["kernel32.dll"]))
+    (system / "kernel32.dll").touch()
+
+    report = pe.dependency_report(binary, system, library)
+
+    assert report["missing"] == []
+    assert report["invalid"] == []
+    assert "runtime-only.dll" in report["imports"]["libpq.dll"]
+    assert "support.dll" in report["imports"]["runtime-only.dll"]
+
+
 def test_delay_imports_are_resolved_and_reported(tmp_path):
     binary, system = tmp_path / "bin", tmp_path / "system"
     binary.mkdir()
@@ -113,9 +156,13 @@ def test_child_environment_does_not_use_global_postgres_paths(tmp_path, monkeypa
     monkeypatch.setenv("SystemRoot", str(tmp_path / "windows"))
     monkeypatch.setenv("PATH", "unrelated-postgres")
     monkeypatch.setenv("PGPASSWORD", "synthetic")
-    env = rt.pg_environment(tmp_path / "runtime")
+    runtime = tmp_path / "runtime"
+    env = rt.pg_environment(runtime)
     assert "PGPASSWORD" not in env
     assert "unrelated-postgres" not in env["PATH"]
+    path_entries = env["PATH"].split(os.pathsep)
+    assert path_entries == [str(runtime / "bin"), str(tmp_path / "windows" / "System32"),
+                            str(tmp_path / "windows"), str(runtime / "lib")]
     assert os.pathsep in env["PATH"]
     assert os.environ["PATH"] == "unrelated-postgres"
 

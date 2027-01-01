@@ -27,7 +27,13 @@ These are the ordinary import edges reported by the pre-existing scanner. System
 - `postgres.exe` → `ws2_32.dll`, `icuuc77.dll`, `icuin77.dll`, `wldap32.dll`, `libintl-9.dll`, `libxml2.dll`, `liblz4.dll`, `libssl-3-x64.dll`, `libcrypto-3-x64.dll`, `libzstd.dll`, `secur32.dll`, `kernel32.dll`, `advapi32.dll`, `vcruntime140.dll`, `api-ms-win-crt-string-l1-1-0.dll`, `api-ms-win-crt-math-l1-1-0.dll`, `api-ms-win-crt-runtime-l1-1-0.dll`, `api-ms-win-crt-convert-l1-1-0.dll`, `api-ms-win-crt-utility-l1-1-0.dll`, `api-ms-win-crt-stdio-l1-1-0.dll`, `api-ms-win-crt-time-l1-1-0.dll`, `api-ms-win-crt-heap-l1-1-0.dll`, `api-ms-win-crt-environment-l1-1-0.dll`, `api-ms-win-crt-locale-l1-1-0.dll`, `api-ms-win-crt-multibyte-l1-1-0.dll`, `api-ms-win-crt-filesystem-l1-1-0.dll`
 - `zlib1.dll` → `kernel32.dll`, `vcruntime140.dll`, `api-ms-win-crt-stdio-l1-1-0.dll`, `api-ms-win-crt-heap-l1-1-0.dll`, `api-ms-win-crt-convert-l1-1-0.dll`, `api-ms-win-crt-string-l1-1-0.dll`, `api-ms-win-crt-runtime-l1-1-0.dll`
 
-The report listed no missing or invalid private images. The executable version probes passed. The current scanner also checks delay imports. Neither check covers arbitrary runtime `LoadLibrary` calls or side-by-side activation.
+The report listed no missing or invalid private images. The executable version probes passed. The current scanner also checks delay imports. Neither check covers arbitrary runtime `LoadLibrary` calls or side-by-side activation. The Visual C++ runtime files recorded by this run were present and versioned `14.52.37029.0`, so blindly installing another VC++ Redistributable is not supported by this evidence.
+
+## Runtime search-path hardening
+
+The previous child-process environment omitted `runtime/lib`. The portable EDB package also has this directory, and a module loaded dynamically from it can have dependencies that are not part of the executable's static or delay-import graph. The child PATH now contains `runtime/bin`, the Windows system directories, and finally the private `runtime/lib` directory; unrelated machine/user PATH entries remain excluded. This preserves the usual Windows precedence of the application/system directories ahead of PATH. The static dependency resolver mirrors that order and scans both private directories. Process Monitor summaries distinguish `private-lib` from `private-bin` so a subsequent capture can show whether a library was found there.
+
+This is a concrete search-path coverage gap and a safe hardening change, but it does not prove which DLL caused the recorded `0xC0000135`. The exact module must still be identified by correlating the failing `initdb.exe` PID in `loader-trace.json` with unsuccessful DLL lookups and the corresponding final load results. Do not treat a single `NAME NOT FOUND` event as conclusive: Windows normally probes multiple directories before finding a DLL.
 
 ## CI loader capture
 
