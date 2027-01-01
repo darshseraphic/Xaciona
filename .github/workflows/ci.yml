@@ -167,10 +167,11 @@ jobs:
         timeout-minutes: 38
         env:
           XACIONA_NATIVE_INTEGRATION: "1"
+          XACIONA_NATIVE_LOADER_TRACE: "1"
           XACIONA_CI_WEB_TRUST: "1"
           XACIONA_NATIVE_DIAGNOSTICS: ${{ github.workspace }}/artifacts/native-diagnostics
           PYTHONUNBUFFERED: "1"
-        run: python -m tests.integration.windows_native_rehearsal
+        run: python -m tests.integration.windows_loader_trace
       - name: Upload sanitized native dependency diagnostics
         if: always()
         uses: actions/upload-artifact@v7

@@ -379,13 +379,14 @@ def initdb_diagnostic(stream, password):
     return next((label for phrase, label in signals if phrase in text), "no recognized diagnostic")
 
 
-def initdb_failure(code, stdout, stderr, password, started):
+def initdb_failure(code, stdout, stderr, password, started, launch=None):
     out = initdb_diagnostic(stdout, password)
     err = initdb_diagnostic(stderr, password)
     diagnostic_report("initdb-failure.json", {
         "executable": "runtime/bin/initdb.exe", "version": VERSION, "exit": code,
         "status": f"0x{code & 0xffffffff:08X}", "elapsed_seconds": round(time.monotonic() - started, 3),
-        "dependency_preflight": "passed before cluster initialization", "stdout": out, "stderr": err,
+          "dependency_preflight": "passed before cluster initialization", "stdout": out, "stderr": err,
+          "launch": launch or {},
     })
     return NativeError(f"Private runtime/bin/initdb.exe exited {exit_status(code)}; stdout: {out}; stderr: {err}. "
                        "Preserve the incomplete cluster.")
@@ -401,6 +402,18 @@ def initdb_with_password(runtime, cluster, password):
     started = time.monotonic()
     deadline = started + 120
     pipe = None
+    env = pg_environment(runtime)
+    # Report only known directory roles. Never serialize the inherited environment
+    # or the command line, which contains the private password pipe name.
+    launch = {
+        "executable": "<runtime>/bin/initdb.exe",
+        "working_directory": "<runtime>/bin",
+        "path": ["<runtime>/bin", "<windows>/System32", "<windows>"],
+        "system32_available": (Path(os.environ["SystemRoot"]) / "System32").is_dir(),
+        "creation_flags": "CREATE_NO_WINDOW",
+        "job_object": True,
+        "parent_pid": os.getpid(),
+    }
     try:
         args = [str(Path(runtime).absolute() / "bin/initdb.exe"), "-D", str(cluster), "-U", "postgres",
                 "--auth=scram-sha-256", "--pwfile=" + name, "--locale=C", "--encoding=UTF8"]
@@ -408,8 +421,9 @@ def initdb_with_password(runtime, cluster, password):
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             pipe = PasswordPipe(name, current_user_sid())
             with owned_process(args, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                    cwd=str(Path(runtime).absolute() / "bin"), env=pg_environment(runtime),
+                      cwd=str(Path(runtime).absolute() / "bin"), env=env,
                     creationflags=subprocess.CREATE_NO_WINDOW) as process:
+                launch["pid"] = process.pid
                 try:
                     with stage("PostgreSQL initialization password handoff"):
                         pipe.send(password, process, deadline)
@@ -418,10 +432,10 @@ def initdb_with_password(runtime, cluster, password):
                 except OSError:
                     code = process.poll()
                     if code is not None:
-                        raise initdb_failure(code, stdout, stderr, password, started) from None
+                            raise initdb_failure(code, stdout, stderr, password, started, launch) from None
                     raise
             if code:
-                raise initdb_failure(code, stdout, stderr, password, started)
+                raise initdb_failure(code, stdout, stderr, password, started, launch)
             return subprocess.CompletedProcess(args, code)
     except (OSError, subprocess.TimeoutExpired) as exc:
         if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):

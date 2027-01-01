@@ -28,7 +28,7 @@ def file_version(path):
     return ".".join(map(str, (words[2] >> 16, words[2] & 65535, words[3] >> 16, words[3] & 65535)))
 
 
-def imports(path):
+def image_imports(path):
     data = Path(path).read_bytes()
 
     def unpack(fmt, offset):
@@ -68,6 +68,16 @@ def imports(path):
                     return pos
         raise ValueError("Invalid PE RVA")
 
+    def import_name(rva):
+        start = offset(rva)
+        end = data.find(b"\0", start, min(start + 260, len(data)))
+        if end < 0:
+            raise ValueError("Invalid PE import name")
+        name = data[start:end].decode("ascii").lower()
+        if not name or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789._-" for c in name):
+            raise ValueError("Invalid PE import name")
+        return name
+
     names = []
     if import_rva:
         if import_size < 20:
@@ -76,17 +86,37 @@ def imports(path):
             descriptor = unpack("<IIIII", offset(import_rva + i * 20))
             if not any(descriptor):
                 break
-            start = offset(descriptor[3])
-            end = data.find(b"\0", start, min(start + 260, len(data)))
-            if end < 0:
-                raise ValueError("Invalid PE import name")
-            name = data[start:end].decode("ascii").lower()
-            if not name or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789._-" for c in name):
-                raise ValueError("Invalid PE import name")
-            names.append(name)
+            names.append(import_name(descriptor[3]))
         else:
             raise ValueError("Unterminated PE import directory")
-    return machine, names
+    delayed = []
+    # Delay-load descriptors are separate from the ordinary import table. Older
+    # images can encode virtual addresses instead of RVAs in these descriptors.
+    count, = unpack("<I", opt + (108 if magic == 0x20b else 92))
+    if count > 13 and directory + 14 * 8 <= opt + opt_size:
+        delay_rva, delay_size = unpack("<II", directory + 13 * 8)
+        if delay_rva:
+            if delay_size < 32:
+                raise ValueError("Invalid PE delay import directory")
+            image_base, = unpack("<Q" if magic == 0x20b else "<I",
+                                 opt + (24 if magic == 0x20b else 28))
+            for i in range(min(delay_size // 32, 4096)):
+                descriptor = unpack("<IIIIIIII", offset(delay_rva + i * 32))
+                if not any(descriptor):
+                    break
+                attributes, name = descriptor[:2]
+                if attributes & ~1:
+                    raise ValueError("Invalid PE delay import attributes")
+                delayed.append(import_name(name if attributes & 1 else name - image_base))
+            else:
+                raise ValueError("Unterminated PE delay import directory")
+    return machine, names, delayed
+
+
+def imports(path):
+    """Return ordinary imports for callers that only need the static table."""
+    machine, ordinary, _ = image_imports(path)
+    return machine, ordinary
 
 
 def dependency_report(binary_dir, system_dir):
@@ -94,7 +124,7 @@ def dependency_report(binary_dir, system_dir):
     binary_dir, system_dir = Path(binary_dir), Path(system_dir)
     roots = ("initdb.exe", "postgres.exe", "pg_ctl.exe", "pg_controldata.exe", "libpq.dll")
     pending = list(roots)
-    seen, missing, invalid, imports_by_file = set(), set(), set(), {}
+    seen, missing, invalid, imports_by_file, delay_by_file = set(), set(), set(), {}, {}
     while pending:
         name = pending.pop().lower()
         if name in seen:
@@ -119,7 +149,7 @@ def dependency_report(binary_dir, system_dir):
             missing.add(name)
             continue
         try:
-            machine, dependencies = imports(path)
+            machine, dependencies, delayed = image_imports(path)
             if machine != 0x8664:
                 invalid.add(name + " (not x64)")
                 continue
@@ -127,5 +157,8 @@ def dependency_report(binary_dir, system_dir):
             invalid.add(name + " (invalid PE)")
             continue
         imports_by_file[name] = dependencies
-        pending.extend(dependencies)
-    return {"imports": imports_by_file, "missing": sorted(missing), "invalid": sorted(invalid)}
+        if delayed:
+            delay_by_file[name] = delayed
+        pending.extend(dependencies + delayed)
+    return {"imports": imports_by_file, "delay_imports": delay_by_file,
+            "missing": sorted(missing), "invalid": sorted(invalid)}

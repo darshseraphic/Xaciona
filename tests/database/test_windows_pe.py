@@ -50,6 +50,38 @@ def test_recursive_imports_and_architecture(tmp_path):
     assert "initdb.exe" in pe.dependency_report(binary, system)["missing"]
 
 
+def test_delay_imports_are_resolved_and_reported(tmp_path):
+    binary, system = tmp_path / "bin", tmp_path / "system"
+    binary.mkdir()
+    system.mkdir()
+    for name in ("initdb.exe", "postgres.exe", "pg_ctl.exe", "pg_controldata.exe", "libpq.dll"):
+        (binary / name).write_bytes(image())
+    data = image()
+    opt = 0x98
+    struct.pack_into("<I", data, opt + 108, 16)
+    struct.pack_into("<II", data, opt + 112 + 13 * 8, 0x1100, 64)
+    struct.pack_into("<IIIIIIII", data, 0x300, 1, 0x1200, 0, 0, 0, 0, 0, 0)
+    data[0x400:0x40d] = b"optional.dll\0"
+    (binary / "initdb.exe").write_bytes(data)
+    report = pe.dependency_report(binary, system)
+    assert report["delay_imports"] == {"initdb.exe": ["optional.dll"]}
+    assert report["missing"] == ["optional.dll"]
+    (binary / "optional.dll").write_bytes(image())
+    assert pe.dependency_report(binary, system)["missing"] == []
+
+
+def test_invalid_delay_descriptor_fails_closed(tmp_path):
+    data = image()
+    struct.pack_into("<I", data, 0x98 + 108, 16)
+    struct.pack_into("<II", data, 0x98 + 112 + 13 * 8, 0x1100, 32)
+    struct.pack_into("<IIIIIIII", data, 0x300, 1, 0x1200, 0, 0, 0, 0, 0, 0)
+    data[0x400:0x40d] = b"optional.dll\0"
+    path = tmp_path / "bad.exe"
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="Unterminated PE delay"):
+        pe.image_imports(path)
+
+
 @pytest.mark.parametrize("missing", ["gssapi64.dll", "vcruntime140.dll"])
 def test_preflight_stops_before_launch_on_missing_dependency(tmp_path, monkeypatch, missing):
     monkeypatch.setenv("SystemRoot", str(tmp_path))
@@ -123,7 +155,7 @@ def test_initdb_failure_is_reported_safely(tmp_path, monkeypatch, early):
     @contextmanager
     def process(args, **kwargs):
         kwargs["stderr"].write(b"could not open synthetic-password")
-        yield SimpleNamespace(poll=lambda: 3221225781, wait=lambda **kw: 3221225781)
+        yield SimpleNamespace(pid=123, poll=lambda: 3221225781, wait=lambda **kw: 3221225781)
     monkeypatch.setenv("SystemRoot", str(tmp_path))
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0, raising=False)
     monkeypatch.setattr(rt, "current_user_sid", lambda: "synthetic-sid")
