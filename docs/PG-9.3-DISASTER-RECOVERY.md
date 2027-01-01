@@ -1,4 +1,4 @@
-# PG-9.3 — PostgreSQL Backup, Restore and Disaster-Recovery Acceptance
+# PG-9.3 – COMPLETED: PostgreSQL Backup, Restore and Disaster-Recovery Acceptance
 
 **Status: ACCEPTED — 28 December 2026**  
 **Source:** local staging PostgreSQL database `xaciona_pg42_test`  

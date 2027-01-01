@@ -1,5 +1,7 @@
 """Private loopback application entry point for the PG-9.5 runner."""
 import os
+import asyncio
+import logging
 import concurrent.futures
 import threading
 import time
@@ -8,6 +10,7 @@ import time
 def main():
     import uvicorn
     from app.main import app
+    from app.ws_security import WS_MAX_MESSAGE_BYTES
     from app.db import db, get_database_backend
     from app.config import TMP_DIR
     from fastapi import Header, HTTPException
@@ -97,8 +100,101 @@ def main():
     app.add_api_route("/_pg95_audit", audit, methods=["GET"], include_in_schema=False)
     app.add_api_route("/_pg95_saturation", saturation, methods=["POST"], include_in_schema=False)
     app.add_api_route("/_pg95_shutdown", shutdown, methods=["POST"], include_in_schema=False)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1",
-        port=int(os.environ["XACIONA_PG95_HTTP_PORT"]), access_log=False, log_level="critical"))
+    server_type = uvicorn.Server
+    if os.environ.get("XACIONA_WS_VALIDATION_METRICS") == "1":
+        from app.main import hub
+        failures = {}
+        deadlock_statements = {}
+        from app.database.backends.postgresql_connection import PostgreSQLConnection
+        original_execute = PostgreSQLConnection.execute
+
+        def observed_execute(self, sql, *args, **kwargs):
+            try:
+                return original_execute(self, sql, *args, **kwargs)
+            except Exception as exc:
+                if type(exc).__name__ == "DeadlockDetected":
+                    # Report only known table names, never SQL parameters or text.
+                    lowered = sql.lower()
+                    table = next((name for name in ("conversation_user_state", "messages",
+                                 "user_settings", "rate_limit_buckets", "groups")
+                                  if name in lowered), "other")
+                    key = sql.lstrip().split(None, 1)[0].upper() + ":" + table
+                    deadlock_statements[key] = deadlock_statements.get(key, 0) + 1
+                raise
+
+        PostgreSQLConnection.execute = observed_execute
+
+        class FailureCounter(logging.Handler):
+            def emit(self, record):
+                if record.msg == "WebSocket handler failed (%s)" and record.args:
+                    name = str(record.args[0])
+                    failures[name] = failures.get(name, 0) + 1
+
+        counter = FailureCounter()
+        logging.getLogger("xaciona.security").addHandler(counter)
+        peaks = {"connections": 0, "queues": 0, "queue_depth": 0, "queued_bytes": 0,
+                 "senders": 0, "renewals": 0, "cleanup_tasks": 0, "event_loop_lag_ms": 0.0}
+
+        async def observe():
+            loop = asyncio.get_running_loop()
+            while True:
+                expected = loop.time() + .05
+                await asyncio.sleep(.05)
+                peaks["event_loop_lag_ms"] = max(peaks["event_loop_lag_ms"], (loop.time() - expected) * 1000)
+                values = {"connections": len(hub.socket_sessions), "queues": len(hub._queues),
+                          "queue_depth": max((q.qsize() for q in hub._queues.values()), default=0),
+                          "queued_bytes": max(hub._queued_bytes.values(), default=0),
+                          "senders": len(hub._senders), "renewals": len(hub._renewals),
+                          "cleanup_tasks": len(hub._cleanup_tasks)}
+                for key, value in values.items():
+                    peaks[key] = max(peaks[key], value)
+
+        def ws_metrics(x_pg95_nonce: str | None = Header(default=None)):
+            authorize(x_pg95_nonce)
+            presence = getattr(hub, "_presence_task", None)
+            return {"peaks": dict(peaks), "handler_failures": dict(failures),
+                    "deadlock_statements": dict(deadlock_statements),
+                    "queues_pending": sum(hub._queued_bytes.values()),
+                    "connections": len(hub.socket_sessions),
+                    "queues": len(hub._queues), "senders": len(hub._senders),
+                    "renewals": len(hub._renewals), "cleanup_tasks": len(hub._cleanup_tasks),
+                    "presence_tasks": int(presence is not None and not presence.done())}
+
+        app.add_api_route("/_pg95_ws_metrics", ws_metrics, methods=["GET"], include_in_schema=False)
+
+        async def backpressure_probe(user_id: int, x_pg95_nonce: str | None = Header(default=None)):
+            """Generate bounded synthetic traffic for the private transport test."""
+            authorize(x_pg95_nonce)
+            if user_id < 1 or user_id not in hub.conns:
+                raise HTTPException(status_code=404)
+            payload = {"type": "validation_probe", "data": "x" * 32768}
+            count = 0
+            for _ in range(512):
+                if user_id not in hub.conns:
+                    break
+                await hub.send_to_users([user_id], payload)
+                count += 1
+                await asyncio.sleep(.001)
+            return {"sent": count, "disconnected": user_id not in hub.conns}
+
+        app.add_api_route("/_pg95_ws_backpressure", backpressure_probe,
+                          methods=["POST"], include_in_schema=False)
+
+        class ObservedServer(uvicorn.Server):
+            async def startup(self, sockets=None):
+                await super().startup(sockets)
+                self.observer = asyncio.create_task(observe())
+
+            async def shutdown(self, sockets=None):
+                self.observer.cancel()
+                await asyncio.gather(self.observer, return_exceptions=True)
+                await super().shutdown(sockets)
+
+        server_type = ObservedServer
+
+    server = server_type(uvicorn.Config(app, host="127.0.0.1",
+        port=int(os.environ["XACIONA_PG95_HTTP_PORT"]), ws="websockets", ws_max_size=WS_MAX_MESSAGE_BYTES,
+        access_log=False, log_level="critical"))
     server.run()
 
 

@@ -1,12 +1,14 @@
 # PG-9.4 Bulk Run — Findings and Remediation Notes
 
+Machine and account identifiers are redacted in this documentation copy.
+
 **Evidence bundle reviewed:** `OA1-OA6.zip`  
 **Bulk run generated:** 29 December 2026, approximately 11:20 Asia/Kolkata  
 **Overall:** INCOMPLETE; OA-5 FAILED; production cutover remains unauthorized.
 
 ## What the submitted evidence establishes
 
-- OA-1: the CurrentUser DPAPI index and all three protected credential blobs pass under `NON-CHALANT\Darshvici`. The secrets/index DACLs pass. The running PostgreSQL service is `postgresql-x64-18`, account `NT AUTHORITY\NetworkService`, PID 5108, data directory `C:\Program Files\PostgreSQL\18\data`; this deviates from the documented Xaciona service/account/path. The actual PostgreSQL data-directory DACL passed the OA-6 allowlist check. Application data still has inherited read access for `NON-CHALANT\CodexSandboxUsers`, whose two members are `CodexSandboxOffline` and `CodexSandboxOnline`; OA-6 did not accept this exception.
+- OA-1: the CurrentUser DPAPI index and all three protected credential blobs pass under `<local Windows user>`. The secrets/index DACLs pass. The running PostgreSQL service is `postgresql-x64-18`, account `NT AUTHORITY\NetworkService`, PID 5108, data directory `C:\Program Files\PostgreSQL\18\data`; this deviates from the documented Xaciona service/account/path. The actual PostgreSQL data-directory DACL passed the OA-6 allowlist check. Application data still has inherited read access for `<local sandbox-users group>`, whose two members are `the offline sandbox identity` and `the online sandbox identity`; OA-6 did not accept this exception.
 - OA-2: application health did not answer at the configured loopback URL; the app health probe returned `URLError`. The database probe was classified as blocked because application liveness and the entire monitoring snapshot shared one try/except path. The snapshot queried privilege-sensitive PostgreSQL settings together with basic identity and health. Disk inventory did complete and showed approximately 55.36% free on the application and PostgreSQL data volume. No alert webhook was configured, so no notification was sent.
 - OA-3: strict TLS `verify-full` did not complete. No backup directory, log directory, retention task or retention policy was configured. The combined server-settings query also prevented useful logging configuration evidence from being returned when a non-superuser could not inspect restricted settings.
 - OA-4: connection capacity could not be established, so the controlled load test was correctly withheld. No connection load was generated.

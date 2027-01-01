@@ -10,7 +10,7 @@ import sys
 import time
 from unittest.mock import patch
 
-from scripts.database.pg95_disposable import private_cluster, clean_environment, command
+from scripts.database.pg95_disposable import private_cluster, private_test_directory, clean_environment, command
 from scripts.database.pg95_load import free_port
 from tools.database_backup import manager, wal
 
@@ -28,12 +28,16 @@ def exercise(pg_bin, openssl):
             import sys
             command([sys.executable, "-m", "scripts.database.pg11_synthetic_seed"], env)
             store = root / "backup-store"
-            store.mkdir(mode=0o700)
+            private_test_directory(store)
             recipient, key = root / "recipient.crt", root / "recipient.key"
             command([str(openssl), "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                      "-keyout", str(key), "-out", str(recipient), "-subj", "/CN=synthetic-pg11"], clean_environment())
             with psycopg.connect(dbname="postgres", **identity["admin"]) as conn:
                 system = str(conn.execute("SELECT system_identifier FROM pg_control_system()").fetchone()[0])
+                backup_password = secrets.token_urlsafe(32)
+                conn.execute(sql.SQL("CREATE ROLE xaciona_backup LOGIN REPLICATION INHERIT NOSUPERUSER "
+                                     "NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD {}").format(sql.Literal(backup_password)))
+                conn.execute("GRANT pg_read_all_data, pg_monitor TO xaciona_backup")
                 restore_db = "xaciona_pg11_restore_" + secrets.token_hex(6) + "_test"
                 conn.execute(sql.SQL("CREATE DATABASE {} OWNER xaciona_owner").format(sql.Identifier(restore_db)))
             suffix = ".exe" if os.name == "nt" else ""
@@ -41,8 +45,8 @@ def exercise(pg_bin, openssl):
                      ("pg_dump", "pg_restore", "pg_basebackup", "pg_verifybackup")}
             tools["openssl"] = str(openssl)
             base_conn = {"host": "127.0.0.1", "port": identity["port"], "database": identity["database"],
-                         "user": "rehearsal_admin", "ca": str(root / "server.crt")}
-            target = dict(base_conn, database=restore_db, system_identifier=system)
+                         "user": "xaciona_backup", "ca": str(root / "server.crt")}
+            target = dict(base_conn, user="rehearsal_admin", database=restore_db, system_identifier=system)
             config = {"storage_root": str(store), "connection": base_conn, "restore_connection": target,
                       "verification_connection": dict(target, user="xaciona_migrator"),
                       "runtime_connection": dict(target, user="xaciona_app"),
@@ -52,7 +56,7 @@ def exercise(pg_bin, openssl):
                       "monitoring": {"max_backup_age_seconds": 3600, "min_free_bytes": 0},
                       "physical_storage_encryption_approval": "synthetic-disposable-data-only",
                       "wal_archive_directory": str(root / "wal-archive")}
-            password_env = {**clean_environment(), "XACIONA_BACKUP_PASSWORD": identity["admin"]["password"],
+            password_env = {**clean_environment(), "XACIONA_BACKUP_PASSWORD": backup_password,
                             "XACIONA_BACKUP_RESTORE_PASSWORD": identity["admin"]["password"],
                             "XACIONA_BACKUP_VERIFY_PASSWORD": identity["migrator_password"],
                             "XACIONA_BACKUP_RUNTIME_PASSWORD": env["XACIONA_DB_PASSWORD"],
@@ -84,8 +88,30 @@ def exercise(pg_bin, openssl):
                 result["wal_configuration"] = wal.validate_configuration(config)
                 if result["wal_configuration"]["status"] != "passed":
                     raise RuntimeError("WAL configuration verification failed")
-                stage = "backup_failure"
+                stage = "failure_boundaries"
                 from tools.database_backup.storage import BackupError
+                options = manager.connection_options(config)
+                for name, overrides in (
+                    ("invalid_certificate", {"sslrootcert": str(recipient)}),
+                    ("incorrect_credential", {"password": secrets.token_urlsafe(32)}),
+                ):
+                    try:
+                        with psycopg.connect(**dict(options, **overrides)):
+                            pass
+                    except psycopg.OperationalError:
+                        result[name] = "rejected"
+                    else:
+                        raise RuntimeError("Invalid connection was accepted")
+                missing_destination = root / "missing-key-recovery"
+                try:
+                    manager.restore(config, backup["id"], missing_destination, key=root / "missing.key")
+                except (OSError, BackupError):
+                    result["missing_recovery_key"] = "rejected"
+                else:
+                    raise RuntimeError("Missing recovery key was accepted")
+                if missing_destination.exists():
+                    raise RuntimeError("Missing recovery key created a destination")
+                stage = "backup_failure"
                 with patch.object(manager, "cms_encrypt", side_effect=BackupError("Synthetic failure")):
                     try:
                         manager.backup(config)

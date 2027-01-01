@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
 import stat
@@ -35,6 +36,8 @@ _KEY: bytes | None = None
 # Fixed, conservative first-release defaults. Admin visibility is read-only;
 # bounded policy editing can be introduced after live validation.
 POLICIES: dict[str, dict] = {
+    "websocket_send_user": {"label": "WebSocket sends per user", "kind": "request", "limit": 10, "period": 10, "description": "Burst of 10 sends, replenished at 1 per second (60 per minute) across sessions."},
+    "websocket_send_session": {"label": "WebSocket sends per session", "kind": "request", "limit": 6, "period": 9, "description": "Burst of 6 sends, replenished at 1 per 1.5 seconds (40 per minute) across tabs."},
     "setup_source": {"label": "First-run administrator setup", "kind": "request", "limit": 5, "period": 900, "description": "5 setup requests per 15 minutes per source address; successful setup remains one-time only."},
     "login_source": {"label": "Password login requests per source", "kind": "request", "limit": 30, "period": 300, "description": "30 attempts per 5 minutes per source address."},
     "totp_source": {"label": "2FA verification requests per source", "kind": "request", "limit": 30, "period": 300, "description": "30 attempts per 5 minutes per source address."},
@@ -199,23 +202,15 @@ def _lock_rate_limit_bucket(conn, scope: str, key_hash: str) -> None:
     serial for the exact (scope, fingerprint) pair without blocking unrelated
     buckets. SQLite already serializes writers through BEGIN IMMEDIATE.
     """
-    try:
-        if getattr(get_database_backend(), "name", "") == "postgresql":
-            # PostgreSQL text values cannot contain NUL bytes.  The previous
-            # delimiter used ``\0`` which psycopg rejects with DataError
-            # before the login endpoint can issue its TOTP challenge.  Encode
-            # the scope as hexadecimal and keep the fixed-width HMAC fingerprint
-            # separate, producing an unambiguous ASCII lock key without NULs.
-            scope_component = scope.encode("utf-8").hex()
-            lock_key = f"xaciona-rate-limit-v1:{scope_component}:{key_hash}"
-            conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
-                (lock_key,),
-            )
-    except AttributeError:
-        # Lightweight test doubles without a backend manager keep the original
-        # SQLite-style behavior; production uses the real backend contract.
-        return
+    if getattr(get_database_backend(), "name", "") == "postgresql":
+        # PostgreSQL text cannot contain NUL bytes. Encode the scope to keep
+        # the advisory lock key unambiguous and compatible with psycopg.
+        scope_component = scope.encode("utf-8").hex()
+        lock_key = f"xaciona-rate-limit-v1:{scope_component}:{key_hash}"
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+            (lock_key,),
+        )
 
 
 def consume_request_budget(scope: str, raw_key: str, limit: int, period_seconds: int,
@@ -263,6 +258,58 @@ def consume_request_budget(scope: str, raw_key: str, limit: int, period_seconds:
         value = redis_ephemeral.consume_request_budget(key_hash, limit, period_seconds, ts)
         redis_retry = max(0, int(value or 0))
     return max(database_retry, redis_retry)
+
+
+def consume_request_budgets(budgets: Iterable[tuple[str, str]], *,
+                            timestamp: int | None = None) -> int:
+    """Consume configured request policies together, using one transaction.
+
+    A rejected request consumes no tokens from the other buckets. Locks are
+    acquired in a stable order across workers. Keys are stored as HMACs only.
+    """
+    entries = []
+    for scope, raw_key in budgets:
+        policy = POLICIES[scope]
+        if policy["kind"] != "request":
+            raise ValueError("A request policy is required")
+        entries.append((scope, fingerprint(scope, raw_key), policy["limit"], policy["period"]))
+    if len({(scope, key) for scope, key, _, _ in entries}) != len(entries):
+        raise ValueError("Duplicate rate-limit bucket")
+    if not entries:
+        return 0
+    ts = int(timestamp if timestamp is not None else time.time())
+    pending = []
+    retry = 0
+    with db() as c:
+        # SQLite needs the writer reservation before reading. PostgreSQL
+        # starts a transaction on the first statement and uses the individual
+        # advisory locks below, avoiding the global BEGIN IMMEDIATE lock.
+        if getattr(get_database_backend(), "name", "") != "postgresql":
+            c.execute("BEGIN IMMEDIATE")
+        for scope, key, limit, period in sorted(entries):
+            _lock_rate_limit_bucket(c, scope, key)
+            row = c.execute("SELECT tokens,updated_at FROM rate_limit_buckets WHERE scope=? AND key_hash=?",
+                            (scope, key)).fetchone()
+            previous = int(row["updated_at"]) if row else ts
+            tokens = (min(float(limit), max(0.0, float(row["tokens"]) +
+                      max(0, ts - previous) * limit / period)) if row else float(limit))
+            if tokens < 1:
+                retry = max(retry, max(1, max(0, previous - ts) +
+                                       math.ceil((1 - tokens) * period / limit)))
+            pending.append((scope, key, tokens, max(ts, previous), limit, period))
+        if retry:
+            for scope, key, tokens, _, limit, period in pending:
+                if tokens < 1:
+                    _event(c, scope, key, "request_throttled", retry, None,
+                           metadata={"limit": limit, "period_seconds": period}, timestamp=ts)
+            return retry
+        for scope, key, tokens, updated, _, _ in pending:
+            c.execute(
+                "INSERT INTO rate_limit_buckets (scope,key_hash,tokens,updated_at,window_started_at,counter,consecutive_failures,blocked_until,penalty_level) "
+                "VALUES (?,?,?,?,0,0,0,0,0) ON CONFLICT(scope,key_hash) DO UPDATE SET tokens=excluded.tokens,updated_at=excluded.updated_at",
+                (scope, key, tokens - 1, updated),
+            )
+    return 0
 
 
 def failure_block_remaining(scope: str, raw_key: str, *, timestamp: int | None = None) -> int:

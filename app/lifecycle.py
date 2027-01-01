@@ -64,6 +64,8 @@ async def lifespan(_: FastAPI):
         core.logger.info("XACIONA startup: verifying persistent rate-limit key")
         core.initialize_rate_limit_key()
         redis_available = core.initialize_redis_ephemeral()
+        from .ws_security import validate_worker_configuration
+        validate_worker_configuration(redis_available)
         core.logger.info("XACIONA Redis ephemeral auth service available=%s", redis_available)
         core._upload_chunk_semaphore = asyncio.Semaphore(core.MAX_CONCURRENT_CHUNK_REQUESTS)
         core._signup_body_semaphore = asyncio.Semaphore(core.MAX_CONCURRENT_SIGNUP_BODIES)

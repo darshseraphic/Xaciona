@@ -2,7 +2,7 @@
 
 This guide is for a **global server administrator** who operates a XACIONA installation. It describes the controls present in the current repository revision, including account administration, group management, restricted-file upload approvals, storage monitoring, Security Layers 2–6, and the current Phase 7.2 file policy.
 
-For deployment, see the [native Windows guide](WINDOWS-NATIVE-POSTGRESQL.md) or [Docker Compose guide](DOCKER-DEPLOYMENT.md). For the product overview, see [`README.md`](../README.md). For security implementation detail, use the linked documents under [`docs/security/`](security/).
+For deployment, see the [native Windows guide](WINDOWS-NATIVE-POSTGRESQL.md) or [Docker Compose guide](DOCKER-DEPLOYMENT.md). For the product overview, see [`README.md`](../README.md). For security controls, see the [security policy](../SECURITY.md) and [WebSocket security guide](WEBSOCKET-SECURITY.md).
 
 ## Contents
 
@@ -14,7 +14,7 @@ For deployment, see the [native Windows guide](WINDOWS-NATIVE-POSTGRESQL.md) or 
 6. [Create and manage groups](#create-and-manage-groups)
 7. [Review restricted-file upload requests](#review-restricted-file-upload-requests)
 8. [Operate the Server dashboard](#operate-the-server-dashboard)
-9. [Review Security & Rate Limits](#review-security--rate-limits)
+9. [Review Security & Rate Limits](#security--rate-limits)
 10. [Use Security Audit Logs](#use-security-audit-logs)
 11. [Moderate messages and manage conversations](#moderate-messages-and-manage-conversations)
 12. [Help users with account security](#help-users-with-account-security)
@@ -47,7 +47,7 @@ Global server administrators must have authenticator-app TOTP enabled. The backe
 
 Do not disable or remove the only functioning global administrator account. Keep a second active administrator available for continuity where practical.
 
-See [`docs/security/security-layer-4.md`](security/security-layer-4.md) for mandatory enrollment, recovery-code handling, sensitive-action verification, and offline recovery.
+See [administrator authentication controls](../SECURITY.md#6-mandatory-administrator-2fa-and-sensitive-actions) for mandatory enrollment, recovery-code handling, sensitive-action verification, and offline recovery.
 
 ## Where administrator tools are located
 
@@ -105,7 +105,7 @@ The directory provides:
 - **Change password:** set another account's new password. The target user's old password is not required. The acting administrator must provide their current administrator authenticator code. The target account's active sessions and login challenges are revoked.
 - **Delete account:** permanently delete another account and its server-stored data. This is destructive and cannot be undone. The dialog explains the data-removal scope. The administrator must type `DELETE @username` and complete the required identity verification, including the administrator password, a fresh authenticator code, and one unused recovery code.
 
-Before deleting an account, review the consequences described in [`docs/account-management/admin-account-management.md`](account-management/admin-account-management.md). In particular, direct conversations involving the deleted account are removed for both participants; the shared group conversations remain for other members, but messages authored by the deleted account and files uploaded by that account are removed.
+Before deleting an account, review the consequences described in [Manage Accounts](#manage-accounts-directory). In particular, direct conversations involving the deleted account are removed for both participants; the shared group conversations remain for other members, but messages authored by the deleted account and files uploaded by that account are removed.
 
 ## Create and manage groups
 
@@ -196,7 +196,7 @@ The Users table displays account file counts and total bytes, accessible groups/
 
 This is an observability panel, not a policy editor. It displays fixed backend request/failure policies, active cooldowns, recent throttling events, and rate-limit store status. Administrators cannot disable the core login/2FA protections, change thresholds, or manually clear cooldowns from this panel in this release. Rate-limit telemetry has a 30-day retention policy.
 
-See [`docs/security/security-layer-3.md`](security/security-layer-3.md) for the enforced budgets and cooldown behavior.
+See [rate-limit controls](../SECURITY.md#5-persistent-rate-limiting-and-brute-force-protection) for the enforced budgets and cooldown behavior.
 
 ## Use Security Audit Logs
 
@@ -212,7 +212,7 @@ In **Settings → Server → Security Audit Logs**, global administrators can:
 
 The central audit trail has a 365-day retention policy. New events are linked with an HMAC-SHA-256 chain and signed checkpoints. The audit console intentionally does not provide controls to edit or delete historical audit records. Audit generation, severity classification, privacy filtering, integrity checks, and retention are automated; administrators review, acknowledge, and export records.
 
-Keep `data/audit.key` protected and back it up with the exact matching `data/officechat.db` snapshot. If the key is missing, replaced, or an integrity check fails, do not generate a new key to make the error disappear. Preserve the database and key files, stop the server if necessary, and restore the matched backup set or investigate the integrity incident. See [`docs/security/security-layer-6.md`](security/security-layer-6.md).
+Keep `data/audit.key` protected and back it up with the exact matching `data/officechat.db` snapshot. If the key is missing, replaced, or an integrity check fails, do not generate a new key to make the error disappear. Preserve the database and key files, stop the server if necessary, and restore the matched backup set or investigate the integrity incident. See [audit integrity controls](../SECURITY.md#audit-integrity).
 
 The existing Layer 6 coverage is not exhaustive for all file and application events. Security Layer 7 file-validation outcomes are expected to expand that coverage as later phases are implemented.
 
@@ -258,7 +258,7 @@ There is no remote 2FA reset endpoint. If an administrator loses both the authen
 python tools/recover_admin_2fa.py --username <username>
 ```
 
-Follow the exact interactive confirmation requested by the tool. Restart XACIONA and have the administrator sign in with their password and re-enroll TOTP. Do not expose this script through an HTTP route. For the exact recovery scope and backup requirements, see [`docs/security/security-layer-4.md`](security/security-layer-4.md).
+Follow the exact interactive confirmation requested by the tool. Restart XACIONA and have the administrator sign in with their password and re-enroll TOTP. Do not expose this script through an HTTP route. For the exact recovery scope and backup requirements, see [administrator authentication controls](../SECURITY.md#6-mandatory-administrator-2fa-and-sensitive-actions).
 
 ## Backups, updates, and recovery
 
@@ -301,7 +301,7 @@ Do not reset the database to resolve a migration issue. Preserve the original da
 
 For LAN use, permit the configured TCP port through the server firewall and use the address printed by the launcher. The default HTTPS certificate is self-signed and will not automatically be trusted by client browsers. Use a trusted internal certificate for managed deployments.
 
-If using a reverse proxy, configure `XACIONA_ALLOWED_HOSTS` and `XACIONA_TRUSTED_PROXY_CIDRS` narrowly. Do not trust arbitrary forwarded headers. See [`docs/security/security-layer-5.md`](security/security-layer-5.md).
+If using a reverse proxy, configure `XACIONA_ALLOWED_HOSTS` and `XACIONA_TRUSTED_PROXY_CIDRS` narrowly. Do not trust arbitrary forwarded headers. See [request security controls](../SECURITY.md#7-host-origin-csrf-and-first-run-protections).
 
 ## Current security limitations
 

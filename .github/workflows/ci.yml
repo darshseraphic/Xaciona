@@ -13,6 +13,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  websocket-shared-admission:
+    name: WebSocket shared admission (disposable Redis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install test and Redis dependencies
+        run: python -m pip install -r requirements-dev.txt -r requirements-redis.txt
+      - name: Verify atomic shared WebSocket admission
+        env:
+          XACIONA_DB_BACKEND: sqlite
+          XACIONA_WS_REDIS_TEST_PORT: "6379"
+        run: python -m pytest tests/integration/test_websocket_redis.py -q
+
   python-tests:
     name: Python tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
@@ -137,10 +164,22 @@ jobs:
         run: python -m tests.integration.windows_web_resolution
       - name: Exercise isolated native installation
         shell: pwsh
+        timeout-minutes: 38
         env:
           XACIONA_NATIVE_INTEGRATION: "1"
+          XACIONA_NATIVE_LOADER_TRACE: "1"
           XACIONA_CI_WEB_TRUST: "1"
-        run: python -m tests.integration.windows_native_rehearsal
+          XACIONA_NATIVE_DIAGNOSTICS: ${{ github.workspace }}/artifacts/native-diagnostics
+          PYTHONUNBUFFERED: "1"
+        run: python -m tests.integration.windows_loader_trace
+      - name: Upload sanitized native dependency diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-native-dependency-diagnostics
+          path: artifacts/native-diagnostics/*.json
+          if-no-files-found: ignore
+          retention-days: 7
 
   container-build:
     name: PostgreSQL 18 Compose integration
@@ -164,18 +203,25 @@ jobs:
           python3 -c "import sqlite3; c=sqlite3.connect('data/officechat.db'); c.execute('create table legacy(id integer)'); c.commit(); c.close()"
           if ($LASTEXITCODE -ne 0) { throw 'Could not create legacy fixture' }
           $before = (Get-FileHash data/officechat.db -Algorithm SHA256).Hash
-          ./scripts/deploy/setup.ps1
-          if ($LASTEXITCODE -ne 0) {
-            if (Test-Path deployment-state/compose-install.json) {
-              $failed = Get-Content deployment-state/compose-install.json -Raw | ConvertFrom-Json
-              docker compose -p $failed.project logs --no-color --tail 50 initialize-secrets migrate
+          function Invoke-CiSetup {
+            # setup.ps1 exits on failure, so run it in a child process.
+            pwsh -NoProfile -File ./scripts/deploy/setup.ps1
+            $setupExit = $LASTEXITCODE
+            if ($setupExit -ne 0) {
+              if (Test-Path deployment-state/compose-install.json) {
+                $failed = Get-Content deployment-state/compose-install.json -Raw | ConvertFrom-Json
+                Write-Host "Deployment failed with exit code $setupExit. Service status follows."
+                docker compose -p $failed.project ps -a
+                # These entry points emit sanitized diagnostics only.
+                docker compose -p $failed.project logs --no-color --tail 100 initialize-secrets migrate
+              }
+              throw "Setup failed with exit code $setupExit"
             }
-            throw 'Setup failed'
           }
+          Invoke-CiSetup
           $marker = Get-Content deployment-state/compose-install.json -Raw | ConvertFrom-Json
           "COMPOSE_PROJECT_NAME=$($marker.project)" >> $env:GITHUB_ENV
-          ./scripts/deploy/setup.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'Resume failed' }
+          Invoke-CiSetup
           if ((Get-FileHash data/officechat.db -Algorithm SHA256).Hash -ne $before) {
             throw 'Legacy SQLite fixture changed'
           }

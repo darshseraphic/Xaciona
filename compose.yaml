@@ -88,7 +88,7 @@ services:
     volumes:
       - admin-secret:/run/admin:ro
       - migrator-secret:/run/migrator:ro
-      - app-secret:/run/app-secret:ro
+      - app-secret:/run/app:ro
       - ca-public:/run/ca:ro
       # Dedicated PostgreSQL application storage, never the host's legacy data.
       - xaciona-data:/app/data
@@ -121,6 +121,12 @@ services:
       XACIONA_POSTGRES_DATA: /app/data
       XACIONA_ALLOWED_HOSTS: "${XACIONA_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}"
       XACIONA_TRUSTED_PROXY_IPS: "${XACIONA_TRUSTED_PROXY_IPS:-}"
+      XACIONA_REDIS_ENABLED: "${XACIONA_REDIS_ENABLED:-0}"
+      XACIONA_REDIS_URL: "${XACIONA_REDIS_URL:-}"
+      XACIONA_REDIS_KEY_PREFIX: "${XACIONA_REDIS_KEY_PREFIX:-xaciona}"
+      XACIONA_WS_SHARED_CONNECTIONS: "${XACIONA_WS_SHARED_CONNECTIONS:-0}"
+      XACIONA_WS_SEND_TIMEOUT_SECONDS: "${XACIONA_WS_SEND_TIMEOUT_SECONDS:-5}"
+      WEB_CONCURRENCY: "${WEB_CONCURRENCY:-1}"
     ports:
       - "${XACIONA_BIND_ADDRESS:-127.0.0.1}:${XACIONA_PORT:-8000}:8000"
     volumes:

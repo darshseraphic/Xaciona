@@ -52,3 +52,16 @@ def test_existing_database_prevents_secret_regeneration(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="matching secret volumes"):
         initialize_secrets.main(state, protected_data=(database,))
     assert not (state / "admin/password").exists()
+
+
+def test_compose_migration_mounts_match_provisioner_secret_paths(tmp_path, monkeypatch):
+    from deployment import provision
+
+    compose = (Path(__file__).resolve().parents[2] / "compose.yaml").read_text(encoding="utf-8")
+    migrate = compose.split("\n  migrate:\n", 1)[1].split("\n  xaciona:\n", 1)[0]
+    for role, volume in (("admin", "admin-secret"), ("migrator", "migrator-secret"), ("app", "app-secret")):
+        assert f"{volume}:/run/{role}:ro" in migrate
+        (tmp_path / role).mkdir()
+        (tmp_path / role / "password").write_text("synthetic", encoding="utf-8")
+    monkeypatch.setattr(provision, "STATE", tmp_path)
+    assert all(provision.secret(role) == "synthetic" for role in ("admin", "migrator", "app"))

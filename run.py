@@ -183,7 +183,9 @@ def main() -> None:
     os.environ["XACIONA_ALLOWED_HOSTS"] = ",".join(host_items)
 
     print("Starting XACIONA web server...", flush=True)
+    from app.ws_security import WS_MAX_MESSAGE_BYTES
     server = uvicorn.Server(uvicorn.Config("app.main:app", host=args.host, port=port,
+        ws="websockets", ws_max_size=WS_MAX_MESSAGE_BYTES,
         ssl_certfile=cert, ssl_keyfile=key, proxy_headers=False, log_level="warning", access_log=False))
     def report_ready():
         import http.client

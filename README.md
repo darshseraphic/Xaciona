@@ -19,8 +19,28 @@
 > and requires the [explicit migration procedure](docs/SQLITE-TO-POSTGRESQL.md).
 > Historical migration evidence and outstanding operational approvals are recorded
 > in the [migration roadmap](docs/POSTGRESQL-MIGRATION-ROADMAP.md).
+> The PostgreSQL default does not authorize a production cutover or retire
+> existing SQLite installations. PG-9 operational acceptance and PG-12
+> retirement remain gated.
 
 ---
+
+## Project status
+
+| Area | Status |
+|---|---|
+| Core application | Browser messaging, files, polls and administration are available. |
+| WebSocket security | Engineering completed. Shared admission requires Redis across workers; broadcasting remains worker-local. |
+| PostgreSQL 18 | Default for new installations. Existing SQLite data is preserved and requires explicit migration. |
+| PG-9 | PG-9.1–9.3 accepted in staging. PG-9.4 blocked, PG-9.5 operational acceptance pending, PG-9.6 consolidation pending. |
+| PG-10 | Migration engineering completed within the documented rehearsal scope. Production cutover requires separate authorization. |
+| PG-11 | Backup and recovery tooling tested on disposable PostgreSQL. Operational policies remain unapproved. |
+| PG-12 | SQLite retirement blocked and optional. Legacy support remains available. |
+
+The [migration roadmap](docs/POSTGRESQL-MIGRATION-ROADMAP.md) records evidence
+and scope. The [final completion review](docs/FINAL-COMPLETION-REVIEW.md) records
+the latest verification and release decisions. Browse the [documentation index](docs/README.md) for deployment,
+security, operations and development guides.
 
 ## Contents
 
@@ -38,7 +58,7 @@ Use this index to jump directly to a topic.
 5. [System architecture](#5-system-architecture)
 6. [Database architecture and data ownership](#6-database-architecture-and-data-ownership)
 7. [PostgreSQL modernization roadmap](#7-postgresql-modernization-roadmap)
-8. [Current migration state and accepted scope exclusions](#8-current-migration-state-and-accepted-scope-exclusions)
+8. [Historical migration evidence and scope exclusions](#8-historical-migration-evidence-and-scope-exclusions)
 9. [Security model](#9-security-model)
 10. [Runtime data, files, and secrets](#10-runtime-data-files-and-secrets)
 11. [Install and run XACIONA](#11-install-and-run-xaciona)
@@ -102,7 +122,7 @@ These are design goals and implementation boundaries, not a claim that the appli
 | Administration | Join-request review, user and group management, server settings, storage information, live server monitoring, and security dashboards. |
 | Security operations | Persistent rate limiting, security telemetry, central security audit history, integrity checks, and administrator audit tools. |
 
-For administrator instructions and current UI workflows, see [`docs/GUIDE.md`](docs/GUIDE.md). For the implementation’s security controls and limitations, see [`SECURITY.md`](SECURITY.md) and [`docs/security/`](docs/security/).
+For administrator instructions and current UI workflows, see [`docs/GUIDE.md`](docs/GUIDE.md). For the implementation’s security controls and limitations, see [`SECURITY.md`](SECURITY.md) and [WebSocket security](docs/WEBSOCKET-SECURITY.md).
 
 ## 4. How XACIONA works
 
@@ -140,7 +160,7 @@ A typical authenticated HTTP request follows this broad sequence:
 6. Sensitive operations may require a fresh, short-lived step-up verification grant bound to the user, session, and action/target.
 7. Relevant security-sensitive outcomes are written to the security/audit facilities.
 
-The authentication cookie is HttpOnly. Authenticated state-changing requests use a session-bound CSRF value. Host and origin protections also apply to WebSocket handshakes. See [`docs/security/security-layer-5.md`](docs/security/security-layer-5.md) for the detailed request-security behavior.
+The authentication cookie is HttpOnly. Authenticated state-changing requests use a session-bound CSRF value. Host and origin protections also apply to WebSocket handshakes. See [request security controls](SECURITY.md#7-host-origin-csrf-and-first-run-protections) for the detailed request-security behavior.
 
 ### 4.3 WebSocket and live messaging
 
@@ -260,69 +280,29 @@ The runtime role must not be a superuser, own schema objects, create roles/datab
 
 ### 6.4 Redis boundary
 
-Redis is optional and explicitly enabled with `XACIONA_REDIS_ENABLED` and `XACIONA_REDIS_URL`. It is used as a best-effort secondary store for disposable authentication counters and challenge metadata. PostgreSQL/database-backed controls remain active when Redis is unavailable. Non-loopback Redis connections require TLS and a dedicated ACL user.
+Redis is optional for a single worker and explicitly enabled with `XACIONA_REDIS_ENABLED` and `XACIONA_REDIS_URL`. It provides a secondary store for disposable authentication counters and challenge metadata. Shared WebSocket admission requires Redis and fails closed when it is unavailable. Non-loopback Redis connections require TLS and a dedicated ACL user. See [WebSocket resource protection](docs/WEBSOCKET-SECURITY.md) for worker configuration and delivery limits.
 
 Redis does not own durable users, sessions, TOTP secrets, messages, files metadata, uploads, approvals, polls, votes, rate-limit durable state, or audit history.
 
 ## 7. PostgreSQL modernization roadmap
 
-The following phase records describe the historical migration programme. New installations use PostgreSQL 18. Operational acceptance and authorization for a particular existing installation remain separate.
-
-The PG labels are project migration milestones, not application security-layer numbers.
-
-| Phase | Scope | Current status |
-|---|---|---|
-| PG-3 | PostgreSQL backend, schema, SQL compatibility, migrations, pooling, and role separation | **Complete — staging accepted.** |
-| PG-4 | Users, authentication records, join requests, settings, sessions, and account state | **Complete — staging accepted.** |
-| PG-5 | Groups, memberships, conversations, messages, and message-level state | **Complete — staging accepted.** |
-| PG-6 | File metadata, uploads, approvals, polls, options, and votes | **Complete with the explicit PG-6.3 waiver:** five unavailable historical file payloads were not transferred; their metadata and message references were preserved. Their identities are now independently reconciled in PG-9.3. |
-| PG-7 | Security state, rate limits, recovery state, cryptographic continuity, and audit history | **Complete — staging accepted.** |
-| PG-8 | PostgreSQL connection-pool configuration, lifecycle, health, observability, query/index profiling, and database-layer load | **Complete — staging accepted.** The PG-8.7 workload was database-layer testing, not HTTP/WebSocket end-to-end load testing. |
-| PG-9 | SQLite-to-PostgreSQL migration utility and operational readiness (PG-9.1–PG-9.6) | **In progress — PG-9.1–9.3 accepted; PG-9.4.1–9.4.6 implementation delivered but host evidence, approvals and drills remain; PG-9.5–9.6 remain.** |
-| PG-10 | Full regression testing and controlled production cutover | **Not started; production cutover not authorized.** |
-| PG-11 | PostgreSQL backup and recovery management | **Separate follow-on phase.** PG-9.3 proves a tested backup/restore path; PG-11 addresses ongoing backup management and recovery operations. |
-| PG-12 | SQLite legacy-mode retirement (optional) | **Deferred / optional.** |
-
-### PG-9 — Cross-system migration and operational readiness
-
-| Subphase | Scope | Status |
-|---|---|---|
-| PG-9.1 | Cross-system evidence, migration ledger, schema/integrity checks, drift inventory, scoped administrator operations | **Accepted.** Historical report recorded ledger version `0005` at its point in time. |
-| PG-9.2 | Application runtime acceptance on a generated disposable PostgreSQL clone using `xaciona_app` | **Accepted — 22 passed, 0 failed, 0 errors, 0 skipped; migrations 0001–0008 verified on the disposable clone; zero known runtime gaps.** |
-| PG-9.3 | PostgreSQL backup/restore, key and durable-data continuity, PG-6 waiver identity reconciliation, controlled pool recovery | **Accepted — final backup/restore report status `passed`; controlled restart drill passed.** |
-| PG-9.4 | Operational readiness: service health, credentials, monitoring, alerts, diagnostics, capacity and runbooks | **Implementation delivered for PG-9.4.1–9.4.6; Windows execution, operator policy, alert delivery, integrity/retention evidence, worker/runbook review, drills and sign-off pending.** |
-
-The detailed Windows operator procedure is [`docs/PG-9.4-HOST-EXECUTION-CHECKLIST.md`](docs/PG-9.4-HOST-EXECUTION-CHECKLIST.md). It covers the local staging inventory, DPAPI identity verification, policy completion, evidence capture, non-destructive drills and final consolidated acceptance.
-| PG-9.5 | HTTP/WebSocket application load and soak testing | Planned |
-| PG-9.6 | Consolidated PG-9 acceptance and migration closure | Planned |
-
-### PG-9.2 accepted runtime evidence
-
-The accepted run used `xaciona_pg42_test` as a read-only staging baseline at migrations `0001`–`0006`. It created `xaciona_pg92_runtime_c0ea858d9c84_test`, applied migrations `0007` and `0008` transactionally as `xaciona_migrator`, and ran the application runtime suite as `xaciona_app`. The disposable ledger contained `0001`–`0008` and no pending migrations. The runtime suite passed **22 tests, with zero failures, errors, skips or known runtime gaps**. The report is `PG92-runtime-20261228-095331-209-c0ea858d9c84.json` under `%LOCALAPPDATA%\XACIONA\PG9-Reports`.
-
-The run verified scoped administrator create/update/password-reset/delete operations, registration-request cleanup, least-privilege permissions, member password change, TOTP enrollment/disable, and member self-deletion with dependent-row cleanup. Migrations `0007` and `0008` were applied only to the disposable runtime clone. The report records that staging and production SQLite were not modified and that the disposable database and temporary files were removed.
-
-### PG-9.3 accepted backup/restore and restart evidence
-
-The final accepted recovery report is `PG93-recovery-20261228-112903-965-f1949fd1bc2d.json`, stored locally under `%LOCALAPPDATA%\XACIONA\PG9-Reports`. It records `status=passed` for source staging database `xaciona_pg42_test` and disposable restore target `xaciona_pg93_restore_f1949fd1bc2d_test`.
-
-- A custom-format PostgreSQL backup was created: **762,905 bytes**, SHA-256 `b16734ce494dfa0d026874f2218ce9047f2e04bb1de695a0ca150be72eac6aff`.
-- All **34 tables** were restored; no table-count differences were reported.
-- The source and restored migration ledgers matched exactly at `0006` (six applied migrations, zero mismatch). The application registry's latest migration was `0008`, with `0007` and `0008` remaining pending on staging. That is an expected valid staging prefix, not a restore failure.
-- The audit chain and cryptographic key markers verified; **two TOTP ciphertexts** were successfully decrypted with the restored key bundle.
-- The durable-data manifest matched: three entries, 108 bytes, zero mismatches.
-- The five currently missing file payloads matched all five historical PG-6.3 operator-waiver identities using SHA-256 of the UTF-8 file ID. The identity manifest SHA-256 is `ccbbac46d9ebe4e167788284d989be6d7a920ae037624357cb81cb3ab335476f`. There were **zero unclassified missing payloads, zero orphaned payloads and zero size mismatches**. Raw file IDs are not included in the manifest or reports. The unavailable payload bytes remain excluded; they were not recreated.
-- The accepted restart-drill report is `PG93-restart-drill-20261228-110915-809-ce094c86da33.json`. It confirms the postmaster start time changed, PostgreSQL accepted connections, the existing application pool reconnected, a read-only query succeeded and the table-count snapshot was unchanged. The operator performed the service restart; the utility issued no service restart and no database writes.
-
-The final runner printed `PG-9.3 BACKUP/RESTORE AND RECOVERY ACCEPTANCE PASSED`. Source staging, source files, source key files and production SQLite remained unchanged. Production cutover remained unauthorized. Detailed machine-specific reports stay under `%LOCALAPPDATA%\XACIONA\PG9-Reports` and must not be committed to Git.
+The [migration roadmap](docs/POSTGRESQL-MIGRATION-ROADMAP.md) is the authority
+for historical phase evidence and current operational gates. PG-3 through PG-8
+were accepted in their recorded staging scope. PG-9.1 through PG-9.3 were
+accepted, while PG-9.4 and PG-9.6 remain blocked and PG-9.5 awaits operational
+acceptance. PG-10 engineering and limited-scope rehearsal are documented;
+production cutover requires separate authorization. PG-11 operational policy
+approval and PG-12 retirement remain open.
 
 ## 8. Historical migration evidence and scope exclusions
 
-The latest PG-9.2 runtime acceptance verified the application on a disposable database at migrations `0001`–`0008`. The live staging baseline used by PG-9.3 was independently read and verified at `0001`–`0006`. The fact that the current application registry contains `0007` and `0008` does not require those migrations to be applied to staging for backup/restore acceptance: PG-9.3 requires a contiguous, checksum-valid applied prefix and an exact source-to-restore ledger match.
-
-The PG-6.3 file-payload transfer waiver remains a real scope exclusion. Five legacy payload contents were unavailable and were not transferred. The five metadata rows and associated message references remain. PG-9.3 now independently verifies the exact identities of those five missing records against `scripts/database/pg6_waived_file_payloads.json`; a count-only match is rejected and any unknown missing ID blocks recovery acceptance. The manifest contains SHA-256 identities rather than raw file IDs. No claim is made that the excluded file contents were recovered.
-
-Machine-specific acceptance reports, PostgreSQL dumps, SQLite databases, key files, backup bundles, generated logs containing environment details and secrets must remain outside source control. Preserve the report files locally for audit/reference.
+The [PG-9.3 acceptance record](docs/PG-9.3-ACCEPTANCE.md) and
+[PG-10 closure review](docs/PG10-REPRESENTATIVE-DATA-REHEARSAL.md#wp-12-closure-review)
+describe the original staging and disposable source scopes. The five PG-6.3
+file payloads remain unavailable. Their metadata and message references were
+preserved and their identities reconciled. The WP-7 source had no populated
+messages, files, polls or TOTP ciphertext, so its acceptance does not establish
+those cases for that source. Keep protected evidence outside Git.
 
 ## 9. Security model
 
@@ -342,7 +322,7 @@ The encrypted TOTP material depends on the protected `totp.key` file in the data
 
 The application validates `Host` against `XACIONA_ALLOWED_HOSTS`. State-changing browser requests must satisfy same-origin checks and, for authenticated operations, the session-bound CSRF cookie/header requirement. WebSocket handshakes also require an allowed host, same-origin origin, valid session, and the expected CSRF binding.
 
-Forwarded client-address headers are trusted only from explicitly configured proxy CIDRs. Do not trust arbitrary `X-Forwarded-For` values. See [`docs/security/security-layer-5.md`](docs/security/security-layer-5.md).
+Forwarded client-address headers are trusted only from explicitly configured proxy CIDRs. Do not trust arbitrary `X-Forwarded-For` values. See [request security controls](SECURITY.md#7-host-origin-csrf-and-first-run-protections).
 
 ### 9.4 Persistent rate limiting
 
@@ -354,7 +334,7 @@ The rate-limit key must match its database integrity marker. Restore the key and
 
 Security Layer 6 provides structured audit records and HMAC-SHA-256 integrity chaining for chained records, with signed checkpoints and a chain-state MAC. The audit key is stored separately as `data/audit.key`. The key and its matching database snapshot must be backed up together.
 
-The audit chain is tamper-evident, but it does not independently protect against an attacker who controls both the server host and the audit key. Audit metadata is sanitized to exclude sensitive values and unbounded/private content. See [`docs/security/security-layer-6.md`](docs/security/security-layer-6.md).
+The audit chain is tamper-evident, but it does not independently protect against an attacker who controls both the server host and the audit key. Audit metadata is sanitized to exclude sensitive values and unbounded/private content. See [audit integrity controls](SECURITY.md#audit-integrity).
 
 ### 9.6 File policy and restricted uploads
 
@@ -448,7 +428,7 @@ Existing SQLite data is preserved while the default launcher creates or resumes 
 | `--prepare-postgresql` | Provisions or verifies the private native database without starting the application. |
 | `--create-admin` | Explicitly provisions the first administrator if none exists. |
 | `--compose` | Starts the optional Docker Compose deployment. |
-| `--lan` / `--disable-lan` | Opt in to private-subnet HTTPS or remove the managed firewall rules after stopping. See the [LAN guide](docs/WINDOWS-NATIVE-POSTGRESQL.md#optional-private-lan-access). |
+| `--lan` / `--no-lan` / `--disable-lan` | Configure or retry LAN access, disable it, or remove managed firewall rules after stopping. See the [LAN guide](docs/WINDOWS-NATIVE-POSTGRESQL.md#automatic-private-lan-access). |
 | `--sqlite-only` | Explicitly skips PostgreSQL preparation and starts XACIONA with the SQLite backend. |
 
 The native installation defaults to `%LOCALAPPDATA%\XACIONA\native-postgresql`. Set `XACIONA_NATIVE_HOME` to a separate absolute path to select another installation. The directory is created with a protected Windows DACL. The launcher verifies the pinned EDB archive, creates a loopback-only cluster on a private port, and protects its credentials with Windows CurrentUser DPAPI. PostgreSQL uses installation-specific TLS and the application connects as `xaciona_app` with `verify-full`. Existing SQLite data is never imported automatically. See [native Windows deployment and recovery](docs/WINDOWS-NATIVE-POSTGRESQL.md).
@@ -582,7 +562,7 @@ The GitHub Actions workflow at [`.github/workflows/ci.yml`](.github/workflows/ci
 
 ### 14.3 CI and container validation
 
-Every push and pull request runs the cross-platform test matrix and a Docker image build. Production deployment and image publication are intentionally not automated while PG-9 operational-readiness work and the PG-10 cutover authorization remain outstanding.
+The workflow runs the cross-platform test matrix, disposable PostgreSQL Compose and Redis integration, Windows native deployment, and macOS Compose configuration checks. Production deployment and image publication are not automated. See the [current CI scope](#public-github-actions-ci-scope).
 
 Run a focused test module while developing:
 
@@ -594,7 +574,7 @@ Run a focused test module while developing:
 
 Use the test modules relevant to the code being changed. A targeted test pass is not the same as a full-suite pass. Record the exact command and result in the change description.
 
-### 14.3 Development practices
+### 14.4 Development practices
 
 - Preserve the existing application route and service boundaries unless a change requires otherwise.
 - Keep database backend behavior behind `app/db.py` and `app/database/` contracts.
@@ -690,7 +670,7 @@ On 28 December 2026, the local PostgreSQL staging target `xaciona_pg42_test` pas
 
 The same acceptance reconciled all five missing legacy file payload identities against the explicit PG-6.3 operator-waiver manifest; there were no unclassified missing payloads, orphaned payloads or size mismatches. These five payload contents remain unavailable and excluded; identity reconciliation does not mean their bytes were recovered. The controlled restart report verified recovery of the existing application connection pool after an operator-performed PostgreSQL restart, successful read-only query, and unchanged table-count snapshot.
 
-This is staging recovery evidence only. It does not constitute production backup scheduling, point-in-time recovery/replication design, production cutover authorization, or completion of PG-11. See [`docs/PG-9.3-DISASTER-RECOVERY.md`](docs/PG-9.3-DISASTER-RECOVERY.md) and [`docs/PG-9.3-ACCEPTANCE.md`](docs/PG-9.3-ACCEPTANCE.md).
+This historical staging evidence does not authorize production backup scheduling or cutover. PG-11 subsequently delivered disposable backup, restore and point-in-time recovery tooling; operational approval remains pending. See the [PG-11 guide](docs/PG11-BACKUP-OPERATIONS.md). See [`docs/PG-9.3-DISASTER-RECOVERY.md`](docs/PG-9.3-DISASTER-RECOVERY.md) and [`docs/PG-9.3-ACCEPTANCE.md`](docs/PG-9.3-ACCEPTANCE.md).
 
 ## 17. Operations and troubleshooting
 
@@ -762,8 +742,15 @@ See [`LICENSE.md`](LICENSE.md) for the project's license terms.
 
 ### Public GitHub Actions CI scope
 
-The GitHub Actions workflow runs SQLite compatibility tests, PostgreSQL 18 Compose integration checks and browser syntax validation. It uploads JUnit and coverage reports.
+The [CI workflow](.github/workflows/ci.yml) runs the Ubuntu and Windows Python
+matrix, browser checks, disposable Redis admission, PostgreSQL Compose and
+Windows native deployment checks. Python jobs upload JUnit and coverage reports.
+The latest inspected [branch run](https://github.com/darshseraphic/Xaciona/actions/runs/53023772414)
+at `e977425` passed the Python, Redis, browser and Compose jobs. The Windows
+native job failed and macOS was cancelled. The local Windows rehearsal fix has
+passed, and a fresh GitHub run is still required.
 
-PostgreSQL application runtime acceptance, PostgreSQL backup/restore, local Windows DPAPI credential access, PostgreSQL Windows service/restart drills, and production database operations are **not run by public CI**. Those checks require operator-managed local staging infrastructure and remain separate manual acceptance gates. Public CI does not publish container images or deploy to production.
-
-Visitors can inspect individual runs, job logs, and the JUnit/coverage artifacts in the [GitHub Actions workflow history](https://github.com/darshseraphic/Xaciona/actions/workflows/ci.yml).
+PostgreSQL application runtime acceptance for the designated staging host,
+operator DPAPI checks, service restart drills and production cutover are not run by public CI.
+They require separate authorization and protected evidence. CI does not deploy
+to production. See [workflow history](https://github.com/darshseraphic/Xaciona/actions/workflows/ci.yml).

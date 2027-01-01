@@ -158,7 +158,18 @@ def test_automatic_lan_ca_preserves_original_and_inaccessible_layout(tmp_path, m
         return scandir(path)
     monkeypatch.setattr(tls.os, "scandir", restricted)
     monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("No typed confirmation required"))
+    rename = os.rename
+    attempts = []
+    def transient_rename(source, destination):
+        attempts.append(1)
+        if len(attempts) == 1:
+            error = PermissionError("temporary Windows sharing violation")
+            error.winerror = 5
+            raise error
+        return rename(source, destination)
+    monkeypatch.setattr(tls.os, "rename", transient_rename)
     material = tls.ensure(tmp_path, {"id": str(uuid.uuid4())}, ["192.168.1.7"], allow_new_ca=True)
+    assert len(attempts) == 2
     assert material[0] != original
     assert original.read_bytes() == original_bytes
     assert (old / "preserve.txt").read_text() == "existing"

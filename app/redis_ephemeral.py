@@ -102,6 +102,30 @@ if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
 return redis.call('HINCRBY', KEYS[1], 'attempts', 1)
 """
 
+# Both sorted sets share a Redis cluster hash tag. Redis time avoids clock
+# differences between workers. Expired leases are removed on every operation.
+_WS_LEASE_LUA = r"""
+local now = tonumber(redis.call('TIME')[1])
+local operation, lease = ARGV[1], ARGV[2]
+local ttl = tonumber(ARGV[3])
+for i=1,2 do redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now) end
+if operation == 'release' then
+  for i=1,2 do redis.call('ZREM', KEYS[i], lease) end
+  return 1
+end
+if operation == 'renew' then
+  for i=1,2 do if not redis.call('ZSCORE', KEYS[i], lease) then return 0 end end
+elseif operation == 'acquire' then
+  if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[4]) or
+     redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[5]) then return 0 end
+else return 0 end
+for i=1,2 do
+  redis.call('ZADD', KEYS[i], now + ttl, lease)
+  redis.call('EXPIRE', KEYS[i], ttl * 2)
+end
+return 1
+"""
+
 
 def _enabled_from_environment() -> bool:
     value = os.environ.get("XACIONA_REDIS_ENABLED", "0").strip().casefold()
@@ -281,10 +305,27 @@ def _call(method: str, *args: Any) -> Any | None:
     try:
         return getattr(client, method)(*args)
     except Exception as exc:
-        # Do not log exception text: redis-py exceptions may contain connection
-        # details. The existing PostgreSQL/SQLite limiter remains authoritative.
+        # Do not log connection details from Redis exceptions.
         _disable_after_error(client, exc)
         return None
+
+
+def websocket_lease(operation: str, user_hash: str, session_hash: str, lease: str,
+                    user_limit: int, session_limit: int) -> bool:
+    """Atomically acquire, renew or release a shared WebSocket connection slot.
+
+    Redis failure denies admission or renewal. Existing leases expire after
+    60 seconds if a worker dies. Hashes are HMAC fingerprints, never cookies.
+    """
+    if operation not in {"acquire", "renew", "release"}:
+        raise ValueError("Invalid WebSocket lease operation")
+    _key("ws_user", user_hash)
+    _key("ws_session", session_hash)
+    keys = [f"{_PREFIX}:{{ws-connections}}:user:{user_hash}",
+            f"{_PREFIX}:{{ws-connections}}:session:{session_hash}"]
+    result = _call("eval", _WS_LEASE_LUA, 2, *keys, operation, lease, 60,
+                   user_limit, session_limit)
+    return result == 1
 
 
 def consume_request_budget(fingerprint: str, limit: int, period_seconds: int, now_epoch: int) -> int | None:

@@ -153,6 +153,18 @@ def test_network_diagnostics_never_initializes_installation(tmp_path, monkeypatc
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("platform,environment", [("posix", {}), ("nt", {})])
+def test_windows_network_inventory_without_powershell_is_unavailable(monkeypatch, platform, environment):
+    from deployment import windows_hosts
+
+    monkeypatch.setattr(windows_hosts, "os", SimpleNamespace(name=platform, environ=environment))
+    with pytest.raises(FileNotFoundError):
+        windows_hosts.powershell()
+    with pytest.raises(rt.NativeError, match="unavailable"):
+        net.adapters()
+    assert net._powershell() is None
+
+
 def test_launcher_keeps_remote_modes_explicit():
     from pathlib import Path
     script = (Path(__file__).resolve().parents[2] / "start.bat").read_text()

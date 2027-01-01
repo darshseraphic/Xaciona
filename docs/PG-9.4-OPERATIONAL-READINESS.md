@@ -1,6 +1,9 @@
-# PG-9.4 — PostgreSQL Operational Readiness
+# PG-9.4 – BLOCKED: PostgreSQL Operational Readiness
 
-**Status: In progress.** PG-9.4.1 begins with a read-only operational inventory. It does not authorize production cutover.
+**Status** **BLOCKED** for operational acceptance. Tooling is implemented;
+partial host evidence exists. Approved identities and policies, live verification,
+alert delivery, all eight drills and operator sign-off remain required. See the
+[acceptance register](PG-9.4-OPERATIONS-AND-ACCEPTANCE.md). No cutover is authorized.
 
 ## Purpose
 

@@ -474,7 +474,7 @@ async function refreshRateLimitDashboard(nodes) {
     nodes.cooldowns.textContent = String(data.active_cooldowns ?? 0);
     nodes.hour.textContent = String(countSecurityEvents(data.events_1h));
     nodes.day.textContent = String(countSecurityEvents(data.events_24h));
-    nodes.storage.textContent = data.storage || "SQLite";
+    nodes.storage.textContent = data.storage || "Unknown";
     nodes.cleanup.textContent = data.last_cleanup_at ? new Date(data.last_cleanup_at * 1000).toLocaleString() : "Startup / scheduled";
     renderRateLimitRows(nodes.policies, data.policies);
     renderSecurityEventRows(nodes.events, data.recent_events);

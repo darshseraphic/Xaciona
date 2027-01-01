@@ -67,15 +67,55 @@ def public_user_for(c: DatabaseConnection, row, viewer_id: int) -> dict:
     return data
 
 def visible_online_ids(viewer_id: int, online_ids: list[int]) -> list[int]:
+    """Resolve presence visibility in batches without creating settings rows.
+
+    Missing settings have the same defaults as user_settings. Unknown users
+    are omitted, and the caller fails closed if the database query fails.
+    """
+    if not online_ids:
+        return []
     with core.db() as c:
-        viewer_settings = ensure_user_settings(c, viewer_id)
-        if not viewer_settings["show_activity"]:
+        viewer = c.execute(
+            "SELECT s.show_activity FROM users u LEFT JOIN user_settings s ON s.user_id=u.id WHERE u.id=?",
+            (viewer_id,),
+        ).fetchone()
+        if not viewer or viewer["show_activity"] == 0:
             return []
+        settings = {}
+        # Keep parameter counts within SQLite's supported limits.
+        for start in range(0, len(online_ids), 500):
+            batch = online_ids[start:start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = c.execute(
+                "SELECT u.id,s.show_activity,s.activity_visibility FROM users u "
+                "LEFT JOIN user_settings s ON s.user_id=u.id "
+                f"WHERE u.id IN ({placeholders})", tuple(batch),
+            ).fetchall()
+            for row in rows:
+                settings[row["id"]] = (1 if row["show_activity"] is None else row["show_activity"],
+                                       "everyone" if row["activity_visibility"] is None else row["activity_visibility"])
+        blocked = set()
+        for row in c.execute("SELECT blocker_id,blocked_id FROM blocked_users WHERE blocker_id=? OR blocked_id=?",
+                             (viewer_id, viewer_id)).fetchall():
+            blocked.add(row["blocked_id"] if row["blocker_id"] == viewer_id else row["blocker_id"])
+        contacts = {r["user_id"] for r in c.execute(
+            "SELECT DISTINCT a.user_id FROM groups g JOIN members a ON a.group_id=g.id "
+            "JOIN members b ON b.group_id=g.id WHERE g.kind='dm' AND b.user_id=?", (viewer_id,),
+        ).fetchall()}
+        exceptions = {r["user_id"] for r in c.execute(
+            "SELECT user_id FROM privacy_exceptions WHERE setting='activity_visibility' AND excluded_user_id=?",
+            (viewer_id,),
+        ).fetchall()}
         visible = []
-        for target_id in online_ids:
-            target_settings = ensure_user_settings(c, target_id)
-            if target_settings["show_activity"] and can_view_user_field(c, target_id, viewer_id, "activity_visibility"):
-                visible.append(target_id)
+        for target in online_ids:
+            show, mode = settings.get(target, (0, None))
+            if not show:
+                continue
+            if target == viewer_id or (target not in blocked and (
+                mode == "everyone" or (mode == "contacts" and target in contacts)
+                or (mode == "except" and target in contacts and target not in exceptions)
+            )):
+                visible.append(target)
         return visible
 
 def is_blocked_between(c: DatabaseConnection, user_a: int, user_b: int) -> bool:

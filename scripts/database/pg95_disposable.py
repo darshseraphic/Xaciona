@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def clean_environment() -> dict[str, str]:
     allowed = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
-               "HOME", "USERPROFILE", "LANG", "LC_ALL"}
+               "HOME", "USERPROFILE", "LANG", "LC_ALL", "LD_LIBRARY_PATH"}
     return {k: v for k, v in os.environ.items() if k.upper() in allowed}
 
 
@@ -27,6 +27,22 @@ def command(args: list[str], env: dict[str, str]) -> None:
                             stderr=subprocess.DEVNULL, timeout=120, check=False)
     if result.returncode:
         raise RuntimeError(f"{Path(args[0]).stem} failed (exit {result.returncode})")
+
+
+def private_test_directory(path: Path) -> None:
+    """Create a new synthetic fixture directory with the required protection."""
+    path.mkdir(mode=0o700, exist_ok=False)
+    if os.name == "nt":
+        script = r"""
+$ErrorActionPreference = 'Stop'
+$path = $env:XACIONA_NEW_TEST_DIRECTORY
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+& icacls.exe $path /inheritance:r /grant:r "*$($sid.Value):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+"""
+        env = clean_environment()
+        env["XACIONA_NEW_TEST_DIRECTORY"] = str(path.absolute())
+        command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], env)
 
 
 @contextlib.contextmanager
@@ -41,7 +57,8 @@ def private_cluster(pg_bin: Path, openssl: Path, workers: int, *, wal_archive=Fa
     if " 18." not in version.stdout:
         raise RuntimeError("PG-9.5 requires PostgreSQL 18 binaries")
     root = ROOT / "artifacts" / ("pg95-private-" + secrets.token_hex(12))
-    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    root.parent.mkdir(parents=True, exist_ok=True)
+    private_test_directory(root)
     cluster, data = root / "cluster", root / "app-data"
     data.mkdir(mode=0o700)
     (data / "files").mkdir()
@@ -63,12 +80,18 @@ def private_cluster(pg_bin: Path, openssl: Path, workers: int, *, wal_archive=Fa
                  "-addext", "subjectAltName=IP:127.0.0.1"], env)
         shutil.copyfile(cert, cluster / "server.crt")
         shutil.copyfile(key, cluster / "server.key")
+        if os.name != "nt":
+            # PostgreSQL rejects server private keys readable by group or others.
+            (cluster / "server.key").chmod(0o600)
         with (cluster / "postgresql.conf").open("a", encoding="utf-8") as f:
             f.write("\nssl=on\nlisten_addresses='127.0.0.1'\n")
+            if os.name != "nt":
+                # Disposable tests use TLS over loopback, without a system socket directory.
+                f.write("unix_socket_directories=''\n")
             if wal_archive:
                 from tools.database_backup.wal import archive_command
                 archive = root / "wal-archive"
-                archive.mkdir(mode=0o700)
+                private_test_directory(archive)
                 cmd = archive_command(archive).replace("\\", "\\\\").replace("'", "''")
                 f.write(f"wal_level=replica\narchive_mode=on\narchive_command='{cmd}'\n")
         with socket.socket() as sock:

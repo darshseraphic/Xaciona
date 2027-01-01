@@ -1,4 +1,9 @@
-# PG-10 production transition preparation
+# PG-10 – COMPLETED – ENGINEERING: Production Transition Preparation
+
+**Status** **COMPLETED – ENGINEERING** for the documented disposable rehearsal
+and cutover controls. Production cutover is **NOT AUTHORIZED**. The WP-7 capture
+was accepted within its limited source scope, as recorded in the
+[closure review](PG10-REPRESENTATIVE-DATA-REHEARSAL.md#wp-12-closure-review).
 
 ## Owner authorization record validation
 
@@ -17,7 +22,7 @@ Both commands return `production_execution_authorized=false` and perform no cuto
 
 The offline check uses an identities file containing `source` with `instance_id` and `database_id`, and `target` with `database`, `host`, `port` and `system_identifier`. The record repeats these identities, has `version` 1, a timezone-aware `window_start_utc` and `window_end_utc`, and an `approval` with `decision=go`, `owner`, `reference` and `approved_at_utc`.
 
-Each `evidence` entry for `wp7`, `pg94`, `pg96`, `backup`, `recovery` and `rollback` contains a relative `file`, `sha256`, `reference`, `verified=true`, `source` and `target`. Each referenced sanitized JSON receipt repeats its `kind`, `reference`, `source` and `target` and carries the respective status `accepted`, `accepted`, `go`, `verified`, `verified` or `approved`. Owners must authenticate the record and receipts independently in protected storage. The check verifies bindings and hashes and never authorizes or executes production operations. A validated record alone cannot authenticate an owner.
+Each `evidence` entry for `wp7`, `pg94`, `pg95`, `pg96`, `backup`, `recovery` and `rollback` contains a relative `file`, `sha256`, `reference`, `verified=true`, `source` and `target`. Each referenced sanitized JSON receipt repeats its `kind`, `reference`, `source` and `target` and carries the respective status `accepted`, `accepted`, `accepted`, `go`, `verified`, `verified` or `approved`. Owners must authenticate the record and receipts independently in protected storage. The check verifies bindings and hashes and never authorizes or executes production operations. A validated record alone cannot authenticate an owner.
 
 **Cutover is unauthorized.** These steps require a separate owner-approved change window after PG-9.4, PG-9.5 and PG-9.6 acceptance. No production operations were performed in Work Package 4.
 
@@ -28,6 +33,9 @@ The workspace configuration resolves SQLite to `<XACIONACHAT_DATA>/officechat.db
 Inventory the database and its WAL state, `files/`, `uploads_tmp/`, `audit.key`, `rate_limit.key`, `totp.key`, deployment configuration, PostgreSQL role grants, certificates, connection pool capacity and the application version. Keys and data must stay paired and protected. Active upload fragments require explicit disposition. Preserve the five PG-6 historical payload exclusions by exact identity where applicable. Obtain owner approval for any copied data and restrict access to the rehearsal workspace.
 
 ## Go/no-go checklist
+
+Use the [owner review worksheet](templates/PG10-GO-NO-GO-REVIEW.md) to collect
+the protected evidence and record the separate go/no-go decision.
 
 - Owner accepts PG-9.4 host evidence, PG-9.5 load/soak and PG-9.6 consolidated acceptance.
 - Security approves TLS hostname verification, certificate trust, least-privilege roles and key continuity.
@@ -63,3 +71,5 @@ After the first PostgreSQL write, switching back can lose committed changes. Qui
 `python -m scripts.database.pg10_cutover rollback --traffic-state unknown` returns a conservative recovery decision. A SQLite restore is eligible for owner approval only when traffic is verified never started and the application, snapshot and paired state are verified. Once startup can admit writes, record the boundary before startup and treat uncertain write state as potentially divergent.
 
 The synthetic `pg10_disposable_rehearsal --run --security` workflow exercises source maintenance and shutdown, consistent snapshot preparation, target identity and schema checks, PG-4 through PG-7, reconciliation, projected sequence checks, backup/restore and startup against the migrated target. Its journal records completed stages and failures. A failed attempt requires investigation and a fresh verified target. Production service control and configuration changes remain operator-controlled and require separate authorization.
+
+Authorization validation requires distinct accepted PG-9.4 and PG-9.5 receipts, a PG-9.6 GO receipt, WP-7 acceptance and verified backup/recovery and approved rollback receipts. All must bind to the exact source and target. The approval digest binds the record, but cannot authenticate an owner. Independently verify the owner and receipts through the protected approval process. Validation and claiming a record never execute cutover.

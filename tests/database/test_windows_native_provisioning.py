@@ -111,6 +111,23 @@ def test_extract_retains_server_and_notices_without_admin_tools(tmp_path, monkey
         rt.extract_verified(archive, tmp_path / "runtime")
 
 
+def test_extraction_stage_inherits_installation_permissions(tmp_path, monkeypatch):
+    """A tempfile directory would carry a restrictive Windows DACL into the runtime."""
+    archive = tmp_path / "archive.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for name in ("postgres", "initdb", "pg_ctl", "pg_controldata"):
+            z.writestr(f"pgsql/bin/{name}.exe", b"test")
+    monkeypatch.setattr(rt, "SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("runtime staging must not use tempfile")
+
+    monkeypatch.setattr(rt.tempfile, "TemporaryDirectory", forbidden)
+    monkeypatch.setattr(rt.tempfile, "mkdtemp", forbidden)
+    rt.extract_verified(archive, tmp_path / "runtime")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["archive.zip", "runtime"]
+
+
 def test_tls_has_loopback_san_and_does_not_rotate(tmp_path):
     from cryptography import x509
     import ipaddress

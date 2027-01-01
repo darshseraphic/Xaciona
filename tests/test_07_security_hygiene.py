@@ -61,7 +61,7 @@ class FakeWebSocket:
         self.close_code = None
         self.close_reason = None
 
-    async def send_json(self, payload):
+    async def send_text(self, payload):
         self.sent.append(payload)
 
     async def close(self, code=1000, reason=None):

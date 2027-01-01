@@ -76,11 +76,13 @@ def validate():
 def main():
     validate()
     import uvicorn
+    from app.ws_security import WS_MAX_MESSAGE_BYTES
     proxies = os.environ.get("XACIONA_TRUSTED_PROXY_IPS", "").strip()
     if proxies:
         for address in proxies.split(","):
             ipaddress.ip_network(address.strip(), strict=False)
     uvicorn.run("app.main:app", host="0.0.0.0",
+                ws="websockets", ws_max_size=WS_MAX_MESSAGE_BYTES,
                 port=int(os.environ.get("XACIONA_HTTP_PORT", "8000")), proxy_headers=bool(proxies),
                 forwarded_allow_ips=proxies or "127.0.0.1",
                 timeout_graceful_shutdown=45)

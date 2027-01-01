@@ -126,7 +126,7 @@ function renderServerSettings(root) {
       h("label", { for: "server-storage-limit-input" }, h("b", {}, "Max server storage limit (GB)"),
         h("small", {}, "Enter any whole-number limit from 1 to 1,048,576 GB. An additional 1 GB is reserved for emergency use.")),
       limitInput, saveLimit),
-    h("p", { class: "server-storage-note" }, "XACIONA stores uploaded file contents in the server's data/files directory and keeps file metadata in SQLite. The quota applies to XACIONA-managed files, not the host disk's total capacity."));
+    h("p", { class: "server-storage-note" }, "XACIONA stores uploaded file contents in its configured file storage and keeps file metadata in the application database. The quota applies to XACIONA-managed files, not the host disk's total capacity."));
 
   const cpuChart = serverSparkline(), ramChart = serverSparkline(), memoryChart = serverSparkline(), gpuChart = serverSparkline(), networkChart = serverSparkline();
   cpuChart.id = "server-cpu-chart"; ramChart.id = "server-ram-chart"; memoryChart.id = "server-memory-chart"; gpuChart.id = "server-gpu-chart"; networkChart.id = "server-network-chart";

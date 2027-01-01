@@ -15,6 +15,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 from deployment import windows_native_runtime as rt
@@ -161,6 +162,22 @@ def _load(home):
     return root, active, authority, leaf, ca, key, cert
 
 
+def _publish_new_directory(stage, root):
+    """Publish once, tolerating short-lived Windows sharing violations."""
+    deadline = time.monotonic() + 2
+    while True:
+        if root.exists():
+            raise rt.NativeError("TLS material already exists; retry without replacing it.")
+        try:
+            # Windows rename refuses an existing destination.
+            os.rename(stage, root)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or time.monotonic() >= deadline:
+                raise
+            time.sleep(.05)
+
+
 def ensure(home):
     """Create once, then renew only the leaf under the same protected CA."""
     root = home / "web-tls"
@@ -180,7 +197,7 @@ def ensure(home):
             ca, key = _read_authority(stage / "authorities" / authority)
             _leaf(stage / "certificates" / certificate, ca, key)
             rt.write_json(stage / "active.json", {"authority": authority, "certificate": certificate})
-            os.replace(stage, root)
+            _publish_new_directory(stage, root)
     root, active, authority, leaf, ca, key, cert = _load(home)
     if not initialized.exists():
         rt.write_json(initialized, {"version": 1})

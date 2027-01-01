@@ -8,10 +8,12 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import secrets
+import re
+import shutil
 import stat
 import subprocess
 import tempfile
-import threading
+import time
 import urllib.request
 import zipfile
 
@@ -24,6 +26,68 @@ MAX_EXPANDED = 1200 * 1024 * 1024
 
 class NativeError(RuntimeError):
     """A diagnostic safe to show without exposing credentials."""
+
+
+def pg_environment(runtime):
+    """Restrict DLL search via PATH to this runtime and Windows system directories."""
+    root = Path(os.environ["SystemRoot"])
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith("PG") and k.upper() != "PATH"}
+    env.update(PATH=os.pathsep.join(map(str, (Path(runtime).absolute() / "bin",
+                                             root / "System32", root,
+                                             Path(runtime).absolute() / "lib"))),
+               LC_ALL="C", LANG="C", LANGUAGE="C")
+    return env
+
+
+def exit_status(code):
+    return f"{code} (0x{code & 0xffffffff:08X})"
+
+
+def diagnostic_report(name, report):
+    destination = os.environ.get("XACIONA_NATIVE_DIAGNOSTICS")
+    if destination:
+        directory = Path(destination)
+        directory.mkdir(parents=True, exist_ok=True)
+        write_json(directory / name, report)
+
+
+def verify_runtime(runtime):
+    """Check imports and execute each required version probe before initdb is used."""
+    from deployment.windows_pe import dependency_report, file_version
+    runtime = Path(runtime).absolute()
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    report = dependency_report(runtime / "bin", system)
+    report["vc_runtime"] = {}
+    if os.name == "nt":
+        for name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
+            path = next((p for p in (runtime / "bin" / name, system / name) if p.is_file()), None)
+            report["vc_runtime"][name] = file_version(path) if path else None
+    report["probes"] = {}
+    if not report["missing"] and not report["invalid"]:
+        for name in ("postgres", "initdb", "pg_ctl", "pg_controldata"):
+            try:
+                result = pg_command(runtime, name, "--version", timeout=15)
+                report["probes"][name] = {"exit": result.returncode}
+                if result.returncode or not result.stdout.strip().endswith(" " + VERSION):
+                    report["probes"][name]["version_ok"] = False
+                    break
+                report["probes"][name]["version_ok"] = True
+            except NativeError:
+                report["probes"][name] = {"error": "launch or timeout"}
+                break
+    # Only module names and numeric status codes are written to the optional CI artifact.
+    diagnostic_report("runtime-dependencies.json", report)
+    if report["missing"] or report["invalid"]:
+        details = ", ".join(report["missing"] + report["invalid"])
+        raise NativeError(f"Private PostgreSQL dependency preflight failed: {details}. "
+                          "Check the official runtime and Microsoft Visual C++ 2015–2022 x64 prerequisites.")
+    for name, probe in report["probes"].items():
+        if not probe.get("version_ok"):
+            code = exit_status(probe["exit"]) if "exit" in probe else "launch or timeout"
+            raise NativeError(f"Private {name}.exe version preflight failed: {code}. "
+                              "Check the private runtime and Microsoft Visual C++ x64 runtime.")
+    return report
 
 
 def digest(path):
@@ -70,13 +134,21 @@ def download(destination):
         return
     part = destination.with_name(destination.name + "." + secrets.token_hex(8) + ".part")
     try:
-        with urllib.request.urlopen(URL, timeout=90) as response, part.open("xb") as output:
+        deadline = time.monotonic() + 600
+        next_report = 32 * 1024 * 1024
+        with urllib.request.urlopen(URL, timeout=30) as response, part.open("xb") as output:
             total = 0
             while chunk := response.read(1024 * 1024):
+                if time.monotonic() >= deadline:
+                    raise NativeError("PostgreSQL download exceeded its 10-minute budget.")
                 total += len(chunk)
                 if total > MAX_ARCHIVE:
                     raise NativeError("PostgreSQL archive exceeds the size limit.")
                 output.write(chunk)
+                if os.environ.get("XACIONA_NATIVE_STAGE_TRACE") == "1" and total >= next_report:
+                    print(f"[native-stage] PostgreSQL archive received {total // (1024 * 1024)} MiB",
+                          flush=True)
+                    next_report += 32 * 1024 * 1024
         if digest(part) != SHA256:
             raise NativeError("Downloaded PostgreSQL archive checksum mismatch.")
         os.replace(part, destination)
@@ -89,8 +161,14 @@ def extract_verified(archive, destination):
     archive, destination = Path(archive), Path(destination)
     if digest(archive) != SHA256:
         raise NativeError("PostgreSQL archive checksum mismatch.")
-    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-        stage = Path(temporary) / "runtime"
+    # Do not use tempfile here. On Windows it creates a protected DACL without
+    # an explicit user ACE, and os.replace() keeps it. When elevated, initdb
+    # drops Administrators and then cannot load its DLLs (0xC0000135).
+    # A plain mkdir() inherits the private installation directory's DACL.
+    temporary = destination.parent / f".runtime-stage-{secrets.token_hex(8)}"
+    temporary.mkdir()
+    try:
+        stage = temporary / "runtime"
         stage.mkdir()
         with zipfile.ZipFile(archive) as z:
             total = 0
@@ -120,7 +198,6 @@ def extract_verified(archive, destination):
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with z.open(entry) as source, target.open("xb") as output:
-                        import shutil
                         shutil.copyfileobj(source, output)
         for name in ("postgres.exe", "initdb.exe", "pg_ctl.exe", "pg_controldata.exe"):
             if not (stage / "bin" / name).is_file():
@@ -128,20 +205,31 @@ def extract_verified(archive, destination):
         if destination.exists():
             raise NativeError("Runtime already exists; it will not be replaced.")
         os.replace(stage, destination)
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
 
 
 class _Blob(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
 
 
+def current_user_sid():
+    """Resolve the token user rather than relying on the token's default owner."""
+    try:
+        who = subprocess.run(["whoami.exe", "/user", "/fo", "csv", "/nh"],
+                             capture_output=True, text=True, check=True, timeout=15)
+        sid = next(csv.reader(who.stdout.splitlines()))[1]
+    except (OSError, subprocess.SubprocessError, StopIteration, IndexError):
+        raise NativeError("Could not verify the current Windows identity.") from None
+    if not re.fullmatch(r"S-1-(?:5-21|12-1)(?:-[0-9]+)+", sid):
+        raise NativeError("Cannot establish the current Windows user identity.")
+    return sid
+
+
 def create_private_home(path):
     """Create a new directory with a protected DACL. Never change an existing DACL."""
     path = Path(path)
-    who = subprocess.run(["whoami.exe", "/user", "/fo", "csv", "/nh"],
-                         capture_output=True, text=True, check=True)
-    sid = next(csv.reader(who.stdout.splitlines()))[1]
-    if not sid.startswith(("S-1-5-21-", "S-1-12-1-")):
-        raise NativeError("Cannot establish the current Windows user identity.")
+    sid = current_user_sid()
     if path.exists():
         # Existing directories must already have an explicitly protected DACL.
         script = (
@@ -156,8 +244,11 @@ def create_private_home(path):
         ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0"
         env = dict(os.environ, XACIONA_ACL_PATH=str(path), XACIONA_ACL_SID=sid,
                    PSModulePath=str(ps / "Modules"))
-        check = subprocess.run([str(ps / "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", script],
-                               env=env, capture_output=True)
+        try:
+            check = subprocess.run([str(ps / "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", script],
+                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except subprocess.TimeoutExpired:
+            raise NativeError("Private directory permission verification timed out.") from None
         if check.returncode:
             raise NativeError("Existing native directory must have a protected user/SYSTEM/Administrators DACL.")
         return
@@ -264,85 +355,101 @@ def create_tls(directory):
 def pg_command(runtime, name, *args, input_text=None, timeout=90):
     """Never forward subprocess output, which may contain sensitive diagnostics."""
     try:
-        env = dict(os.environ, LC_ALL="C", LANG="C", LANGUAGE="C")
-        if name == "pg_ctl":
+        env = pg_environment(runtime)
+        binary_dir = Path(runtime).absolute() / "bin"
+        if name == "pg_ctl" and args != ("--version",):
             # A Windows postmaster can inherit pipe handles from pg_ctl and keep
             # communicate() blocked after pg_ctl exits, even with a log path.
-            return subprocess.run([str(Path(runtime) / "bin" / (name + ".exe")), *map(str, args)],
+            return subprocess.run([str(binary_dir / (name + ".exe")), *map(str, args)],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, timeout=timeout, env=env,
+                                  stderr=subprocess.DEVNULL, timeout=timeout, env=env, cwd=binary_dir,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return subprocess.run([str(Path(runtime) / "bin" / (name + ".exe")), *map(str, args)],
-                              input=input_text, text=True, capture_output=True, timeout=timeout, env=env,
+        return subprocess.run([str(binary_dir / (name + ".exe")), *map(str, args)],
+                              input=input_text, text=True, capture_output=True, timeout=timeout, env=env, cwd=binary_dir,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
         raise NativeError(f"Private PostgreSQL {name} could not complete.") from None
 
 
+def initdb_diagnostic(stream, password):
+    """Classify bounded output using fixed messages, never echo arbitrary child output."""
+    stream.seek(0)
+    text = stream.read(16384).decode("utf-8", errors="replace").replace(password, "[redacted]").lower()
+    signals = (
+        ("permission denied", "permission denied"),
+        ("access is denied", "access denied"),
+        ("could not create", "could not create a required file or directory"),
+        ("could not open", "could not open a required file"),
+        ("already exists", "destination already exists"),
+        ("could not find", "required file or executable not found"),
+        ("fatal", "fatal initialization error"),
+        ("error", "initialization error"),
+    )
+    return next((label for phrase, label in signals if phrase in text), "no recognized diagnostic")
+
+
+def initdb_failure(code, stdout, stderr, password, started, launch=None):
+    out = initdb_diagnostic(stdout, password)
+    err = initdb_diagnostic(stderr, password)
+    diagnostic_report("initdb-failure.json", {
+        "executable": "runtime/bin/initdb.exe", "version": VERSION, "exit": code,
+        "status": f"0x{code & 0xffffffff:08X}", "elapsed_seconds": round(time.monotonic() - started, 3),
+          "dependency_preflight": "passed before cluster initialization", "stdout": out, "stderr": err,
+          "launch": launch or {},
+    })
+    return NativeError(f"Private runtime/bin/initdb.exe exited {exit_status(code)}; stdout: {out}; stderr: {err}. "
+                       "Preserve the incomplete cluster.")
+
+
 def initdb_with_password(runtime, cluster, password):
-    """Supply initdb's password through a private, local, one-use named pipe.
+    """Hand off the password over a bounded local pipe and contain initdb's children."""
+    from deployment.windows_initdb_pipe import PasswordPipe
+    from deployment.windows_process import owned_process
+    from deployment.native_stages import stage
 
-    Windows initdb's console password prompt does not reliably read redirected
-    stdin. No plaintext password file or command-line argument is created.
-    """
-    class SecurityAttributes(ctypes.Structure):
-        _fields_ = [("length", wintypes.DWORD), ("descriptor", ctypes.c_void_p),
-                    ("inherit", wintypes.BOOL)]
-
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
-    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
-    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
-    descriptor = ctypes.c_void_p()
-    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            "D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)", 1, ctypes.byref(descriptor), None):
-        raise NativeError("Could not secure the initialization pipe.")
-    kernel.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-        wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
-        ctypes.POINTER(SecurityAttributes)]
-    kernel.CreateNamedPipeW.restype = wintypes.HANDLE
-    kernel.ConnectNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
-    kernel.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-                                 ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel.LocalFree.argtypes = [ctypes.c_void_p]
     name = r"\\.\pipe\xaciona-init-" + secrets.token_hex(24)
-    attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+    started = time.monotonic()
+    deadline = started + 120
+    pipe = None
+    env = pg_environment(runtime)
+    # Report only known directory roles. Never serialize the inherited environment
+    # or the command line, which contains the private password pipe name.
+    launch = {
+        "executable": "<runtime>/bin/initdb.exe",
+        "working_directory": "<runtime>/bin",
+        "path": ["<runtime>/bin", "<windows>/System32", "<windows>", "<runtime>/lib"],
+        "system32_available": (Path(os.environ["SystemRoot"]) / "System32").is_dir(),
+        "creation_flags": "CREATE_NO_WINDOW",
+        "job_object": True,
+        "parent_pid": os.getpid(),
+    }
     try:
-        # Outbound, first instance only, reject remote clients.
-        handle = kernel.CreateNamedPipeW(name, 0x00000002 | 0x00080000, 0x00000008,
-                                         1, 4096, 4096, 0, ctypes.byref(attributes))
+        args = [str(Path(runtime).absolute() / "bin/initdb.exe"), "-D", str(cluster), "-U", "postgres",
+                "--auth=scram-sha-256", "--pwfile=" + name, "--locale=C", "--encoding=UTF8"]
+        # Files avoid inherited pipe handles keeping communicate() blocked.
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            pipe = PasswordPipe(name, current_user_sid())
+            with owned_process(args, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                      cwd=str(Path(runtime).absolute() / "bin"), env=env,
+                    creationflags=subprocess.CREATE_NO_WINDOW) as process:
+                launch["pid"] = process.pid
+                try:
+                    with stage("PostgreSQL initialization password handoff"):
+                        pipe.send(password, process, deadline)
+                    with stage("PostgreSQL initdb completion"):
+                        code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+                except OSError:
+                    code = process.poll()
+                    if code is not None:
+                            raise initdb_failure(code, stdout, stderr, password, started, launch) from None
+                    raise
+            if code:
+                raise initdb_failure(code, stdout, stderr, password, started, launch)
+            return subprocess.CompletedProcess(args, code)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+            raise NativeError("Private initdb timed out; preserve the incomplete cluster.") from None
+        raise NativeError(f"Private initdb initialization failed: {exc} Preserve the incomplete cluster.") from None
     finally:
-        kernel.LocalFree(descriptor)
-    if handle == wintypes.HANDLE(-1).value:
-        raise NativeError("Could not create the initialization pipe.")
-
-    def send():
-        connected = kernel.ConnectNamedPipe(handle, None)
-        if not connected and ctypes.get_last_error() != 535:  # already connected
-            return
-        data = (password + "\n").encode("ascii")
-        written = wintypes.DWORD()
-        kernel.WriteFile(handle, data, len(data), ctypes.byref(written), None)
-
-    thread = threading.Thread(target=send, daemon=True)
-    thread.start()
-    try:
-        # initdb can launch a restricted child on Windows. Pipes inherited by
-        # that child can otherwise keep communicate() waiting after a timeout.
-        with tempfile.TemporaryFile() as output:
-            try:
-                result = subprocess.run([str(Path(runtime) / "bin/initdb.exe"), "-D", str(cluster),
-                    "-U", "postgres", "--auth=scram-sha-256", "--pwfile=" + name,
-                    "--locale=C", "--encoding=UTF8"], stdin=subprocess.DEVNULL,
-                    stdout=output, stderr=output, timeout=120,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            except subprocess.TimeoutExpired:
-                raise NativeError("Private initdb timed out; preserve the incomplete cluster.") from None
-            output.seek(0)
-            result.stdout = output.read(65536).decode(errors="replace")
-            return result
-    finally:
-        kernel.CloseHandle(handle)
-        thread.join(timeout=2)
+        if pipe is not None:
+            pipe.close()

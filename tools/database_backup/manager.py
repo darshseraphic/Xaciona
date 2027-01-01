@@ -79,6 +79,10 @@ def connection_options(config, password_variable="XACIONA_BACKUP_PASSWORD"):
     c = config["connection"]
     if not all(isinstance(c.get(k), str) and c[k] for k in ("host", "database", "user", "ca")):
         raise BackupError("Explicit host, database, user and CA are required")
+    if password_variable == "XACIONA_BACKUP_PASSWORD" and c["user"].lower() in {
+        "postgres", "xaciona_app", "xaciona_migrator", "xaciona_owner", "rehearsal_admin"
+    }:
+        raise BackupError("A dedicated backup identity is required")
     password = os.environ.get(password_variable)
     if not password:
         raise BackupError("Approved backup credential is missing")
@@ -107,6 +111,23 @@ def verify_connection(conn, opts):
     if not 180000 <= row[3] < 190000:
         raise BackupError("This installation supports PostgreSQL 18 backups")
     return row[3]
+
+
+def verify_backup_connection(conn, opts):
+    version = verify_connection(conn, opts)
+    flags = conn.execute(
+        "SELECT rolsuper,rolcreatedb,rolcreaterole,rolbypassrls,EXISTS ("
+        "SELECT 1 FROM pg_roles privileged WHERE privileged.rolname <> session_user "
+        "AND (privileged.rolsuper OR privileged.rolcreatedb OR privileged.rolcreaterole "
+        "OR privileged.rolbypassrls OR privileged.rolname IN "
+        "('xaciona_owner','xaciona_migrator','xaciona_app','pg_write_all_data',"
+        "'pg_execute_server_program','pg_read_server_files','pg_write_server_files')) "
+        "AND pg_has_role(session_user,privileged.oid,'MEMBER')) "
+        "FROM pg_roles WHERE rolname=session_user"
+    ).fetchone()
+    if not flags or any(flags):
+        raise BackupError("Backup identity must not have administrative privileges")
+    return version
 
 
 def state_files(data):
@@ -208,7 +229,7 @@ def backup(config, *, quiesced=False):
                 dump = temp / "database.dump"
                 with psycopg.connect(**opts) as conn:
                     conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    version = verify_connection(conn, opts)
+                    version = verify_backup_connection(conn, opts)
                     snapshot = conn.execute("SELECT pg_export_snapshot()").fetchone()[0]
                     role = config.get("dump_role")
                     if role and not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", role):
@@ -349,7 +370,7 @@ def monitor(config):
     if config.get("monitor_archive") is True:
         opts = connection_options(config)
         with psycopg.connect(**opts) as conn:
-            verify_connection(conn, opts)
+            verify_backup_connection(conn, opts)
             mode, archived, failed = conn.execute(
                 "SELECT current_setting('archive_mode'),last_archived_time,last_failed_time "
                 "FROM pg_stat_archiver").fetchone()

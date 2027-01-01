@@ -20,7 +20,7 @@ def records(root):
     source = {"instance_id": "source-instance", "database_id": "source-database"}
     target = {"database": "target", "host": "db.example.test", "port": 5432, "system_identifier": "123456"}
     evidence = {}
-    for kind, status in {"wp7": "accepted", "pg94": "accepted", "pg96": "go", "backup": "verified",
+    for kind, status in {"wp7": "accepted", "pg94": "accepted", "pg95": "accepted", "pg96": "go", "backup": "verified",
                          "recovery": "verified", "rollback": "approved"}.items():
         receipt = {"kind": kind, "status": status, "reference": "ref-" + kind, "source": source, "target": target}
         path = root / (kind + ".json")
@@ -85,3 +85,11 @@ def test_claim_is_single_use_and_never_executes(tmp_path):
     second = cutover.claim_authorization(record, **args)
     assert first["status"] == "claimed" and first["production_execution_authorized"] is False
     assert second["status"] == "blocked" and "authorization_already_claimed" in second["issues"]
+
+
+def test_cutover_requires_operational_pg95_acceptance(tmp_path):
+    record, source, target = records(tmp_path)
+    del record["evidence"]["pg95"]
+    record["approval"]["binding_sha256"] = cutover.authorization_digest(record)
+    result = cutover.validate_authorization(record, **arguments(tmp_path, source, target))
+    assert "pg95_evidence_binding_required" in result["issues"]

@@ -1,4 +1,29 @@
-# PG-11 backup management
+# PG-11 – COMPLETED – ENGINEERING: Backup and Recovery Management
+
+**Status** **COMPLETED – ENGINEERING** for the implemented backup, restore and
+point-in-time recovery tooling tested on disposable PostgreSQL. Operational
+scheduling, retention, recovery objectives, alerting and ownership require
+separate approval. The [roadmap](POSTGRESQL-MIGRATION-ROADMAP.md) records scope.
+
+## Owner review before operational acceptance
+
+The following decisions require an explicit owner approval reference. The options
+are proposals for review and carry no default approval.
+
+| Decision | Options or evidence to review |
+|---|---|
+| RPO | Choose the maximum tolerable data loss. Compare periodic logical backups with continuous WAL archiving and account for paired file and key recovery. |
+| RTO | Choose the maximum acceptable recovery time. Measure a full isolated restore and compare it with the proposed objective. |
+| Backup interval and maximum age | Choose an interval and alert threshold consistent with the approved RPO and measured backup duration. |
+| Recovery identity | Name the separately authorized recovery operator and protected key access mechanism. Keep application and backup identities separate. |
+| Monitoring and escalation | Name the monitoring owner, approved receiver and escalation contact. Verify actual delivery and acknowledgement. |
+| Retention and legal hold | Approve daily, weekly and monthly bucket counts, protected IDs, legal-hold authority and the review process. Missing or invalid policy preserves every backup. |
+| Storage and recovery location | Approve protected backup, WAL, matching application-state and isolated recovery locations. Confirm encryption, access and available capacity. |
+| WAL configuration | Approve any server configuration change separately. Verify archive continuity and a recovery point on a disposable target. |
+
+Record the decision, approving identity, reference and timestamp in protected
+operational evidence. A successful disposable rehearsal does not approve these
+settings for a live installation.
 
 ## Compose installations
 
@@ -41,7 +66,7 @@ backups. Scheduling, retention and legal holds require owner approval.
 
 Provision a private, non-synchronized storage root and its WAL archive directory before use. Windows roots require a protected DACL containing only the current owner, SYSTEM, Administrators and explicitly configured `allowed_sids`. On POSIX the current user must own the root with no group or other access. Keep the recipient private key in a separately protected directory. The current OpenSSL integration requires a private key accessible to the approved recovery identity without an interactive passphrase. Use an approved protected key provider or encrypted volume as required by policy.
 
-The configuration supplies `storage_root`, `allowed_sids`, `application_data`, `recipient_certificate`, `wal_archive_directory`, and absolute paths in `tools` for `pg_dump`, `pg_restore`, `pg_basebackup`, `pg_verifybackup` and `openssl`. `connection` contains `host`, `port`, `database`, `user` and `ca`. PostgreSQL 18 and hostname-verified TLS are required. Remove inherited libpq settings. `XACIONA_BACKUP_PASSWORD` supplies the backup credential. Optional `configuration_files` maps safe names to required protected configuration files included in the encrypted state archive.
+The configuration supplies `storage_root`, `allowed_sids`, `application_data`, `recipient_certificate`, `wal_archive_directory`, and absolute paths in `tools` for `pg_dump`, `pg_restore`, `pg_basebackup`, `pg_verifybackup` and `openssl`. `connection` contains `host`, `port`, `database`, `user` and `ca`. PostgreSQL 18 and hostname-verified TLS are required. Remove inherited libpq settings. Use a dedicated non-administrative backup identity with the required read permissions and replication privilege for physical backups. Application, migration, owner and superuser identities are rejected. `XACIONA_BACKUP_PASSWORD` supplies the backup credential. Optional `configuration_files` maps safe names to required protected configuration files included in the encrypted state archive.
 
 For scheduling, supply `schedule.interval_seconds` and `schedule.approval_reference` from the owner. Configure `monitoring.max_backup_age_seconds`, `monitoring.min_free_bytes` and, for notifications, `monitoring.receiver_approval_reference`. Supply the approved receiver through `XACIONA_BACKUP_ALERT_URL` only when dispatch is authorized. Retention requires an approved `retention.approval_reference`, integer `daily`, `weekly` and `monthly` bucket counts, and a `legal_holds` list of backup IDs. Optional `protected_backup_ids` are preserved. Missing or invalid policies preserve every backup. No command deletes backups.
 

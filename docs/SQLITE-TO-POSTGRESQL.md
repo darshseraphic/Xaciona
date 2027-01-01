@@ -46,3 +46,5 @@ setup for all Compose commands.
 The default Compose initializer is for fresh installations. It cannot import
 an existing SQLite database. Production cutover and transfer of a rehearsed
 database into a deployed environment remain explicit operator operations.
+
+The [retirement inventory](SQLITE-RETIREMENT-INVENTORY.md) identifies remaining compatibility and migration dependencies. SQLite retirement is blocked until production cutover, recovery and installation eligibility are independently accepted.

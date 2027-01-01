@@ -1,6 +1,11 @@
-# XACIONA PG-9 — Cross-System Acceptance and Operational Readiness
+# PG-9 – IN PROGRESS: Cross-System Acceptance and Operational Readiness
 
-**Last updated:** 28 December 2026 (Asia/Kolkata)  
+**Status** **IN PROGRESS**. PG-9.1–PG-9.3 are accepted for their recorded
+staging scope. PG-9.4 is blocked, PG-9.5 awaits operational acceptance, and
+PG-9.6 awaits accepted prerequisites. See the [current roadmap](POSTGRESQL-MIGRATION-ROADMAP.md).
+
+**Historical evidence baseline:** 28 December 2026
+
 **Historical staging status:** PG-9.1/9.2/9.3 accepted; PG-9.4 operational evidence and owner approval remained outstanding at this review. See the migration roadmap for subsequent work.
 **PG-10 production cutover:** Not authorized; SQLite remains the production source of truth.
 
@@ -16,8 +21,8 @@ PG-9 establishes cross-system migration evidence and operational readiness for t
 | PG-9.2 | Full application runtime on a generated disposable PostgreSQL clone using `xaciona_app` | **Accepted.** 22 passed, zero failures/errors/skips, migrations `0001`–`0008` on the disposable clone, zero known runtime gaps. |
 | PG-9.3 | Backup/restore, crypto/durable-data continuity, PG-6 waiver identity reconciliation and controlled pool recovery | **Accepted.** Final report status `passed`; final restore and restart evidence recorded below. |
 | PG-9.4 | Operational readiness: service health, credentials, monitoring, diagnostics, capacity and runbooks | **Implementation delivered for PG-9.4.1–PG-9.4.6; actual host evidence and operator acceptance remain.** |
-| PG-9.5 | HTTP/WebSocket application load and soak testing | Planned |
-| PG-9.6 | Consolidated PG-9 acceptance and migration closure | Planned |
+| PG-9.5 | HTTP/WebSocket application load and soak testing | **Technical testing completed** on disposable targets; operational acceptance pending. |
+| PG-9.6 | Consolidated PG-9 acceptance and migration closure | **Blocked** pending accepted prerequisites and owner sign-off. |
 | PG-10 | Separately authorized production cutover | Not authorized |
 
 ### PG-9.4 subphase status
@@ -67,8 +72,8 @@ See [`PG-9.3-DISASTER-RECOVERY.md`](PG-9.3-DISASTER-RECOVERY.md) for runbook det
 
 ## Guardrails
 
-- SQLite remains the production source of truth.
-- PostgreSQL is a local/isolated migration and validation target until PG-10 is separately authorized.
+- For the original installation covered by this historical acceptance, SQLite remains the source until a separately authorized PG-10 cutover.
+- New installations default to PostgreSQL. The historical staging results do not authorize switching an existing installation.
 - No dual-writer architecture is introduced.
 - The application role remains least-privileged and does not own schema objects or perform migrations/DDL.
 - Applied migration checksums are immutable; schema changes are forward-only.
@@ -80,6 +85,6 @@ See [`PG-9.3-DISASTER-RECOVERY.md`](PG-9.3-DISASTER-RECOVERY.md) for runbook det
 ## Next gates
 
 1. PG-9.4: complete operational readiness, observability, service/credential runbooks, disk/capacity alerts and incident handling.
-2. PG-9.5: perform representative HTTP/WebSocket load and soak tests against an isolated environment; include pool saturation and failure/recovery behavior.
+2. PG-9.5: obtain operational acceptance of the completed disposable load and soak evidence, including target and application identity binding.
 3. PG-9.6: reconcile and review all PG-9 evidence, exclusions, cleanup and safety reports; publish consolidated acceptance.
 4. Only after PG-9 closure may the team prepare a separate PG-10 go/no-go review. PG-10 requires explicit authorization; it is not implied by PG-9 acceptance.

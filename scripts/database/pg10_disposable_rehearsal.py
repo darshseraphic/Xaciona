@@ -40,9 +40,25 @@ def write_report(path: Path, data: dict) -> None:
 def runtime_probe(module: str, report: Path) -> dict:
     """Start the application with its selected backend resolved at import time."""
     code = '''
-import importlib, json, sys, traceback
+import importlib, json, os, re, sys, traceback
 from pathlib import Path
 try:
+    # PG-5/6 run before PG-7 imports the integrity marker. Only this synthetic
+    # rehearsal may use the generated source key for the runtime quota probe.
+    key_path = os.environ.get("XACIONA_SYNTHETIC_RATE_KEY")
+    if key_path:
+        from app import rate_limit
+        path = Path(key_path).resolve(strict=True)
+        root = Path.cwd() / "artifacts"
+        if not (path.is_relative_to(root.resolve()) and path.name == "rate_limit.key"
+                and any(p.startswith("pg10-wp5-") for p in path.parts)
+                and os.environ.get("XACIONA_DB_HOST") == "127.0.0.1"
+                and re.fullmatch(r"xaciona_pg42_rehearsal_[0-9a-f]+_test", os.environ["XACIONA_DB_NAME"])):
+            raise RuntimeError("Synthetic quota probe target is not approved")
+        key = path.read_bytes()
+        if len(key) != 32:
+            raise RuntimeError("Synthetic quota probe key is invalid")
+        rate_limit._KEY = key
     m = importlib.import_module(sys.argv[1])
     if hasattr(m, "run_and_write"):
         r = m.run_and_write(Path(sys.argv[2]))
@@ -322,9 +338,31 @@ def run(output: Path, pg_bin: Path, openssl: Path, *, security: bool = False) ->
                                XACIONA_DISABLE_BACKGROUND_MAINTENANCE="true", XACIONA_ALLOWED_HOSTS="testserver,localhost")
             stage = "pg7_synthetic_fixture"
             run_command([sys.executable, str(ROOT / "scripts/database/pg7_synthetic_fixture.py"), str(seed_data)], env=fixture_env)
+            # Exercise the populated PG-5/PG-6 tables in the same isolated rehearsal.
+            upload_id = secrets.token_hex(16)
+            partial = b"Synthetic partial upload"
+            (source_tmp / upload_id).write_bytes(partial)
+            with closing(sqlite_backend.connect()) as conn:
+                conn.execute("INSERT INTO groups(id,name,kind,created_by,created_at) VALUES (2,'dm:1:2','dm',1,1)")
+                conn.execute("INSERT INTO members(group_id,user_id,role) VALUES (2,1,'admin'),(2,2,'member')")
+                conn.execute("INSERT INTO messages(id,group_id,user_id,body,created_at) VALUES (4,2,2,'Synthetic direct message',2)")
+                conn.execute("INSERT INTO conversation_user_state(user_id,group_id,last_read_message_id,updated_at) VALUES (1,2,4,2)")
+                conn.execute("INSERT INTO message_reactions(message_id,user_id,emoji,created_at) VALUES (1,2,'like',2)")
+                conn.execute("INSERT INTO message_stars(message_id,user_id,created_at) VALUES (1,1,2)")
+                conn.execute("INSERT INTO message_reports(message_id,user_id,created_at) VALUES (1,2,2)")
+                conn.execute("INSERT INTO message_user_deletions(message_id,user_id,deleted_at) VALUES (1,1,2)")
+                conn.execute("INSERT INTO message_user_hidden(message_id,user_id,hidden_at) VALUES (4,1,2)")
+                conn.execute("INSERT INTO uploads(id,user_id,group_id,name,size,received,created_at) VALUES (?,2,1,'partial.txt',?,?,2)",
+                             (upload_id, len(partial) + 10, len(partial)))
+                now = int(time.time())
+                conn.execute("INSERT INTO file_upload_approval_requests(id,user_id,group_id,name,size,extension,reason_code,reason,created_at,request_expires_at) "
+                             "VALUES (?,2,1,'pending.txt',10,'.txt','synthetic','Synthetic approval',?,?)",
+                             (secrets.token_hex(16), now, now + 86400))
+                conn.commit()
             for name in ("audit.key", "rate_limit.key", "totp.key"):
                 with (source_data / name).open("xb") as dst:
                     dst.write((seed_data / name).read_bytes())
+            os.environ["XACIONA_SYNTHETIC_RATE_KEY"] = str(source_data / "rate_limit.key")
             stage = "source_maintenance_shutdown"
             run_command([sys.executable, "-m", "scripts.database.pg10_maintenance_probe",
                          str(output / "maintenance.marker"), str(output / "source-maintenance.json")], env=fixture_env)
@@ -338,12 +376,42 @@ def run(output: Path, pg_bin: Path, openssl: Path, *, security: bool = False) ->
             stage = value
             journal.enter(value)
 
+        def synthetic_runtime_probe(module, report):
+            quota_probe = security and module in {
+                "tools.database_migration.pg5_runtime_acceptance", "tools.database_migration.pg6_runtime_acceptance"
+            }
+            if quota_probe:
+                with closing(connect_target("127.0.0.1", port, db, migrator_password, str(cert), writable=True)) as conn:
+                    identity = conn.execute("SELECT current_database() AS db, "
+                                            "(SELECT system_identifier::text FROM pg_control_system()) AS system_id").fetchone()
+                    if identity["db"] != db or identity["system_id"] != str(system_identifier):
+                        raise RuntimeError("Unexpected synthetic probe target")
+                    conn.execute("SET LOCAL ROLE xaciona_owner")
+                    count = conn.execute("SELECT count(*) AS n FROM xaciona.rate_limit_buckets WHERE scope IN "
+                                         "('websocket_send_user','websocket_send_session')").fetchone()["n"]
+                    if count:
+                        raise RuntimeError("Synthetic quota probe requires empty target scopes")
+            result = runtime_probe(module, report)
+            if quota_probe and result["status"] == "passed":
+                # Runtime sends create quota buckets before PG-7 imports the source
+                # buckets. Remove only this fresh rehearsal's probe-only rows.
+                with closing(connect_target("127.0.0.1", port, db, migrator_password, str(cert), writable=True)) as conn:
+                    identity = conn.execute("SELECT current_database() AS db, "
+                                            "(SELECT system_identifier::text FROM pg_control_system()) AS system_id").fetchone()
+                    if identity["db"] != db or identity["system_id"] != str(system_identifier):
+                        raise RuntimeError("Unexpected synthetic cleanup target")
+                    conn.execute("SET LOCAL ROLE xaciona_owner")
+                    conn.execute("DELETE FROM xaciona.rate_limit_buckets WHERE scope IN "
+                                 "('websocket_send_user','websocket_send_session')")
+                    conn.commit()
+            return result
+
         from tools.database_migration.pg10_engine import migrate_core
         migrate_core(output=output, snapshot=snapshot, source_data=source_data, target_data=target_data,
                      db=db, port=port, cert=cert, app_password=app_password,
                      migrator_password=migrator_password, expected_system_identifier=system_identifier,
                      security=security, on_stage=on_stage,
-                     permission_window=pg6_permission_window, runtime_probe=runtime_probe,
+                     permission_window=pg6_permission_window, runtime_probe=synthetic_runtime_probe,
                      write_report=write_report)
         if security:
             on_stage("pg7_security")

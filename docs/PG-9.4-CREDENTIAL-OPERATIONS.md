@@ -1,4 +1,4 @@
-# PG-9.4.3 — Credential, DPAPI and key operations
+# PG-9.4.3 – BLOCKED: Credential, DPAPI and Key Operations
 
 **Status: implementation/documentation prepared; host identity verification and owner approval pending.**
 
