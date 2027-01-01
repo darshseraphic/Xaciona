@@ -49,6 +49,7 @@ def make_evidence(root):
                 "evidence_index": [{"stage": f"OA{n}", "sha256": str(n) * 64} for n in range(2, 6)],
                 "stage_status": {f"OA{n}": {"status": "PASSED"} for n in range(1, 6)},
                 "operator_signoff": {"approval_granted": True, "status": "APPROVED_BY_OPERATOR", "operator": "test",
+                                     "approved_at_utc": STAMP,
                                      "reviewed_evidence_sha256": "a" * 64}},
     }
     oa6 = reports["OA6"]
@@ -134,6 +135,17 @@ def test_rejects_untrusted_or_incomplete_evidence(tmp_path, mutation, expected):
 
 def test_empty_manifest_never_consolidates(tmp_path):
     assert assess({}, tmp_path, now=NOW, consolidate=True)["status"] == "blocked"
+
+
+def test_oa6_requires_timezone_aware_final_approval(tmp_path):
+    manifest = make_evidence(tmp_path)
+    entry = manifest["evidence"]["OA6"]
+    path = tmp_path / entry["file"]
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report["operator_signoff"]["approved_at_utc"] = "2026-12-30T11:00:00"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    entry["sha256"] = entry["approval"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert "OA6:evidence_checks_failed" in assess(manifest, tmp_path, now=NOW, consolidate=True)["blockers"]
 
 
 def test_oa6_changed_evidence_index_invalidates_review(tmp_path):

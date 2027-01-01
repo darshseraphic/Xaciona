@@ -189,6 +189,21 @@ def test_oa5_always_emits_eight_individually_identified_drills(tmp_path, monkeyp
     payload = oa.run_oa5()
     assert len(payload["drills"]) == 8
     assert len({item["drill"] for item in payload["drills"]}) == 8
+    assert payload["overall_status"] != "PASSED"
+
+    monkeypatch.setenv("PG94_DB_SYSTEM_IDENTIFIER", "123456789")
+    attestation = {"target": oa.evidence_target(), "input_sha256": payload["input_sha256"],
+                   "drills": {f"DR-{n:02d}": {"non_destructive": True,
+                              "facilitator": "Synthetic Operator", "completed_at_utc": oa.utc_now(),
+                              "evidence_ref": "synthetic-test"} for n in range(1, 9)}}
+    path = tmp_path / "synthetic-attestation.json"
+    path.write_text(json.dumps(attestation), encoding="utf-8")
+    monkeypatch.setenv("PG94_DRILL_ATTESTATIONS_FILE", str(path))
+    verified = oa.run_oa5()
+    assert all(item.get("non_destructive") is True for item in verified["drills"])
+    attestation["input_sha256"] = {}
+    path.write_text(json.dumps(attestation), encoding="utf-8")
+    assert all("non_destructive" not in item for item in oa.run_oa5()["drills"])
 
 
 def test_oa6_never_accepts_without_all_stage_reports_and_signoff(tmp_path, monkeypatch):
@@ -397,9 +412,17 @@ def test_oa6_passes_only_with_all_stage_evidence_and_explicit_operator_signoff(t
                                         "system_identifier": "123456789"}}
         if stage == "OA5":
             report["drills"] = [{"drill": f"DR-{n:02d} test", "status": "PASS"} for n in range(1, 9)]
+            for drill in report["drills"]:
+                drill.update(non_destructive=True, facilitator="Synthetic Operator",
+                             completed_at_utc=oa.utc_now(), evidence_ref="synthetic-test")
+            report["generated_utc"] = oa.utc_now()
             report["drills"][-1]["evidence"] = {"synthetic_failure_observed": True, "fresh_staging_query_verified": True}
             report["input_sha256"] = hashes
             report["drill_provenance"] = oa.drill_provenance(report["target"], hashes)
+            assert oa._validate_stage_report(stage, report)
+            report["drills"][0]["non_destructive"] = False
+            assert not oa._validate_stage_report(stage, report)
+            report["drills"][0]["non_destructive"] = True
         else:
             report["checks"] = [{"name": name, "status": "PASS"} for name in sorted(oa._REQUIRED_CHECKS[stage])]
             if stage == "OA2":
@@ -409,8 +432,13 @@ def test_oa6_passes_only_with_all_stage_evidence_and_explicit_operator_signoff(t
         path.write_text(json.dumps(report), encoding="utf-8")
         hashes[stage] = hashlib.sha256(path.read_bytes()).hexdigest()
     digest = oa.run_oa6()["review_sha256"]
+    for timestamp in ("", "2026-12-30T12:00:00", "not-a-date", "2999-01-01T00:00:00Z"):
+        rejected = oa.run_oa6(operator_signoff="Synthetic Operator", approve_final=True,
+                              reviewed_evidence_sha256=digest, approved_at_utc=timestamp)
+        assert rejected["overall_status"] == "INCOMPLETE"
+        assert rejected["operator_signoff"]["approval_granted"] is False
     payload = oa.run_oa6(operator_signoff="NON-CHALANT\\Darshvici", approve_final=True,
-                         reviewed_evidence_sha256=digest)
+                         reviewed_evidence_sha256=digest, approved_at_utc=oa.utc_now())
     assert payload["overall_status"] == "PASSED"
     assert payload["cutover_authorized"] is False
     assert payload["operator_signoff"]["approval_granted"] is True
