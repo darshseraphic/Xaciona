@@ -152,6 +152,20 @@ def test_preflight_checks_all_versions_and_loader_status(tmp_path, monkeypatch):
         rt.verify_runtime(tmp_path)
 
 
+def test_preflight_passes_all_private_and_system_search_directories(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    root = tmp_path / "Windows"
+    runtime = tmp_path / "runtime"
+    monkeypatch.setenv("SystemRoot", str(root))
+    report = Mock(return_value={"imports": {}, "missing": [], "invalid": []})
+    monkeypatch.setattr(pe, "dependency_report", report)
+    monkeypatch.setattr(rt, "pg_command", lambda runtime, name, *a, **kw:
+                        SimpleNamespace(returncode=0, stdout=name + " (PostgreSQL) 18.7"))
+    rt.verify_runtime(runtime)
+    report.assert_called_once_with(runtime / "bin", root / "System32", runtime / "lib", root)
+
+
 def test_child_environment_does_not_use_global_postgres_paths(tmp_path, monkeypatch):
     monkeypatch.setenv("SystemRoot", str(tmp_path / "windows"))
     monkeypatch.setenv("PATH", "unrelated-postgres")
