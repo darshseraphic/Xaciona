@@ -148,6 +148,21 @@ def test_oa6_requires_timezone_aware_final_approval(tmp_path):
     assert "OA6:evidence_checks_failed" in assess(manifest, tmp_path, now=NOW, consolidate=True)["blockers"]
 
 
+@pytest.mark.parametrize("missing", ["minimum_soak_seconds", "operational_acceptance", "owner",
+                                      "target", "sha256"])
+def test_pg95_requires_bound_operational_acceptance(tmp_path, missing):
+    manifest = make_evidence(tmp_path)
+    entry = manifest["evidence"]["PG-9.5"]
+    if missing == "minimum_soak_seconds":
+        entry.pop(missing)
+        entry["approval"].pop(missing)
+    else:
+        entry["approval"].pop(missing)
+    result = assess(manifest, tmp_path, now=NOW, consolidate=True)
+    assert result["status"] == "blocked"
+    assert any(item.startswith("PG-9.5:") for item in result["blockers"])
+
+
 def test_oa6_changed_evidence_index_invalidates_review(tmp_path):
     manifest = make_evidence(tmp_path)
     entry = manifest["evidence"]["OA6"]
