@@ -50,6 +50,13 @@ For an isolated load run, provide that same Redis URL in the environment and run
 
 ## Phase 5 and 6 verification
 
+For repeated quiet-latency measurements and a 30-minute connection-churn soak,
+run `python -m scripts.testing.ws_endurance --pg-bin <postgresql-18-bin> --openssl <openssl-executable>`
+with `XACIONA_WS_VALIDATION_REDIS_URL` set to a dedicated disposable loopback
+Redis instance. The runner creates its own private PostgreSQL cluster. Never
+use a shared Redis instance. The [final completion review](FINAL-COMPLETION-REVIEW.md)
+records the latest results and measurement limitations.
+
 The isolated PostgreSQL 18 and Redis run opened 10, 25, 50, 100 and 250 connections without unexpected closures. The final stage used 50 synthetic users and two sessions per user. A seven-send session flood accepted six messages, closed with 1013, and produced no denied message row or observed broadcast. All connection, sender, renewal and active Redis lease counts returned to zero, and a new connection succeeded.
 
 At 250 connections, sampled peak application RSS was 193.7 MiB, compared with 91.4 MiB before the run. RSS remained at 193.7 MiB at the last sample after five seconds idle. Queue and sender state was released, but a return to the original RSS was not demonstrated. Sampled peak queue depth was 8 and peak queued payload per connection was 5,525 bytes. The sampler observed at most five database connections, two active connections, no lock waiters and three pool waiters. Sampling can miss short peaks. Peak PostgreSQL CPU was 84.71% of one core, summed across its processes.

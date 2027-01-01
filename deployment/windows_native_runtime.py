@@ -27,6 +27,67 @@ class NativeError(RuntimeError):
     """A diagnostic safe to show without exposing credentials."""
 
 
+def pg_environment(runtime):
+    """Restrict DLL search via PATH to this runtime and Windows system directories."""
+    root = Path(os.environ["SystemRoot"])
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith("PG") and k.upper() != "PATH"}
+    env.update(PATH=os.pathsep.join(map(str, (Path(runtime).absolute() / "bin",
+                                             root / "System32", root))),
+               LC_ALL="C", LANG="C", LANGUAGE="C")
+    return env
+
+
+def exit_status(code):
+    return f"{code} (0x{code & 0xffffffff:08X})"
+
+
+def diagnostic_report(name, report):
+    destination = os.environ.get("XACIONA_NATIVE_DIAGNOSTICS")
+    if destination:
+        directory = Path(destination)
+        directory.mkdir(parents=True, exist_ok=True)
+        write_json(directory / name, report)
+
+
+def verify_runtime(runtime):
+    """Check imports and execute each required version probe before initdb is used."""
+    from deployment.windows_pe import dependency_report, file_version
+    runtime = Path(runtime).absolute()
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    report = dependency_report(runtime / "bin", system)
+    report["vc_runtime"] = {}
+    if os.name == "nt":
+        for name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
+            path = next((p for p in (runtime / "bin" / name, system / name) if p.is_file()), None)
+            report["vc_runtime"][name] = file_version(path) if path else None
+    report["probes"] = {}
+    if not report["missing"] and not report["invalid"]:
+        for name in ("postgres", "initdb", "pg_ctl", "pg_controldata"):
+            try:
+                result = pg_command(runtime, name, "--version", timeout=15)
+                report["probes"][name] = {"exit": result.returncode}
+                if result.returncode or not result.stdout.strip().endswith(" " + VERSION):
+                    report["probes"][name]["version_ok"] = False
+                    break
+                report["probes"][name]["version_ok"] = True
+            except NativeError:
+                report["probes"][name] = {"error": "launch or timeout"}
+                break
+    # Only module names and numeric status codes are written to the optional CI artifact.
+    diagnostic_report("runtime-dependencies.json", report)
+    if report["missing"] or report["invalid"]:
+        details = ", ".join(report["missing"] + report["invalid"])
+        raise NativeError(f"Private PostgreSQL dependency preflight failed: {details}. "
+                          "Check the official runtime and Microsoft Visual C++ 2015–2022 x64 prerequisites.")
+    for name, probe in report["probes"].items():
+        if not probe.get("version_ok"):
+            code = exit_status(probe["exit"]) if "exit" in probe else "launch or timeout"
+            raise NativeError(f"Private {name}.exe version preflight failed: {code}. "
+                              "Check the private runtime and Microsoft Visual C++ x64 runtime.")
+    return report
+
+
 def digest(path):
     checksum = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -285,19 +346,49 @@ def create_tls(directory):
 def pg_command(runtime, name, *args, input_text=None, timeout=90):
     """Never forward subprocess output, which may contain sensitive diagnostics."""
     try:
-        env = dict(os.environ, LC_ALL="C", LANG="C", LANGUAGE="C")
-        if name == "pg_ctl":
+        env = pg_environment(runtime)
+        binary_dir = Path(runtime).absolute() / "bin"
+        if name == "pg_ctl" and args != ("--version",):
             # A Windows postmaster can inherit pipe handles from pg_ctl and keep
             # communicate() blocked after pg_ctl exits, even with a log path.
-            return subprocess.run([str(Path(runtime) / "bin" / (name + ".exe")), *map(str, args)],
+            return subprocess.run([str(binary_dir / (name + ".exe")), *map(str, args)],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, timeout=timeout, env=env,
+                                  stderr=subprocess.DEVNULL, timeout=timeout, env=env, cwd=binary_dir,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return subprocess.run([str(Path(runtime) / "bin" / (name + ".exe")), *map(str, args)],
-                              input=input_text, text=True, capture_output=True, timeout=timeout, env=env,
+        return subprocess.run([str(binary_dir / (name + ".exe")), *map(str, args)],
+                              input=input_text, text=True, capture_output=True, timeout=timeout, env=env, cwd=binary_dir,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
         raise NativeError(f"Private PostgreSQL {name} could not complete.") from None
+
+
+def initdb_diagnostic(stream, password):
+    """Classify bounded output using fixed messages, never echo arbitrary child output."""
+    stream.seek(0)
+    text = stream.read(16384).decode("utf-8", errors="replace").replace(password, "[redacted]").lower()
+    signals = (
+        ("permission denied", "permission denied"),
+        ("access is denied", "access denied"),
+        ("could not create", "could not create a required file or directory"),
+        ("could not open", "could not open a required file"),
+        ("already exists", "destination already exists"),
+        ("could not find", "required file or executable not found"),
+        ("fatal", "fatal initialization error"),
+        ("error", "initialization error"),
+    )
+    return next((label for phrase, label in signals if phrase in text), "no recognized diagnostic")
+
+
+def initdb_failure(code, stdout, stderr, password, started):
+    out = initdb_diagnostic(stdout, password)
+    err = initdb_diagnostic(stderr, password)
+    diagnostic_report("initdb-failure.json", {
+        "executable": "runtime/bin/initdb.exe", "version": VERSION, "exit": code,
+        "status": f"0x{code & 0xffffffff:08X}", "elapsed_seconds": round(time.monotonic() - started, 3),
+        "dependency_preflight": "passed before cluster initialization", "stdout": out, "stderr": err,
+    })
+    return NativeError(f"Private runtime/bin/initdb.exe exited {exit_status(code)}; stdout: {out}; stderr: {err}. "
+                       "Preserve the incomplete cluster.")
 
 
 def initdb_with_password(runtime, cluster, password):
@@ -307,19 +398,30 @@ def initdb_with_password(runtime, cluster, password):
     from deployment.native_stages import stage
 
     name = r"\\.\pipe\xaciona-init-" + secrets.token_hex(24)
-    deadline = time.monotonic() + 120
+    started = time.monotonic()
+    deadline = started + 120
     pipe = None
     try:
-        pipe = PasswordPipe(name, current_user_sid())
-        args = [str(Path(runtime) / "bin/initdb.exe"), "-D", str(cluster), "-U", "postgres",
+        args = [str(Path(runtime).absolute() / "bin/initdb.exe"), "-D", str(cluster), "-U", "postgres",
                 "--auth=scram-sha-256", "--pwfile=" + name, "--locale=C", "--encoding=UTF8"]
-        # Restricted children can inherit stdout pipes, keeping communicate() blocked.
-        with tempfile.TemporaryFile() as output, owned_process(args, stdin=subprocess.DEVNULL,
-                stdout=output, stderr=output, creationflags=subprocess.CREATE_NO_WINDOW) as process:
-            with stage("PostgreSQL initialization password handoff"):
-                pipe.send(password, process, deadline)
-            with stage("PostgreSQL initdb completion"):
-                code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+        # Files avoid inherited pipe handles keeping communicate() blocked.
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            pipe = PasswordPipe(name, current_user_sid())
+            with owned_process(args, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                    cwd=str(Path(runtime).absolute() / "bin"), env=pg_environment(runtime),
+                    creationflags=subprocess.CREATE_NO_WINDOW) as process:
+                try:
+                    with stage("PostgreSQL initialization password handoff"):
+                        pipe.send(password, process, deadline)
+                    with stage("PostgreSQL initdb completion"):
+                        code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+                except OSError:
+                    code = process.poll()
+                    if code is not None:
+                        raise initdb_failure(code, stdout, stderr, password, started) from None
+                    raise
+            if code:
+                raise initdb_failure(code, stdout, stderr, password, started)
             return subprocess.CompletedProcess(args, code)
     except (OSError, subprocess.TimeoutExpired) as exc:
         if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):

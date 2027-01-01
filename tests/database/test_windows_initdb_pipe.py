@@ -57,3 +57,34 @@ def test_early_child_exit_does_not_block_pipe_cleanup():
                 pipe.send("synthetic-test-only", process, time.monotonic() + 10)
     finally:
         pipe.close()
+
+
+def test_cancelled_handoff_cleans_up_owned_process_and_pipe(monkeypatch):
+    pipe = make_pipe()
+    def cancel(*args):
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(pipe, "send", cancel)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            with owned_process([sys.executable, "-c", "import time; time.sleep(30)"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=subprocess.CREATE_NO_WINDOW) as process:
+                pipe.send("synthetic-test-only", process, time.monotonic() + 10)
+        assert process.poll() is not None
+    finally:
+        pipe.close()
+        pipe.close()
+
+
+def test_write_failure_is_reported_without_password(monkeypatch):
+    import ctypes
+    from types import SimpleNamespace
+    from deployment.windows_initdb_pipe import PasswordPipe
+    pipe = PasswordPipe.__new__(PasswordPipe)
+    pipe.handle, pipe.event = 1, 2
+    pipe.kernel = SimpleNamespace(ConnectNamedPipe=lambda *a: True, ResetEvent=lambda *a: True,
+                                  WriteFile=lambda *a: False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 109)
+    with pytest.raises(OSError, match="pipe write failed") as error:
+        pipe.send("synthetic-secret", SimpleNamespace(poll=lambda: 7), time.monotonic() + 1)
+    assert "synthetic-secret" not in str(error.value)

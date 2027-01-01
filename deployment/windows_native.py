@@ -142,9 +142,8 @@ def runtime_install(home, paths, *, allow_install=True):
         actual = runtime_hashes(runtime)
     if not expected or actual != expected:
         raise rt.NativeError("Private PostgreSQL runtime failed integrity verification.")
-    result = rt.pg_command(runtime, "postgres", "--version")
-    if result.returncode or not result.stdout.strip().endswith(" " + rt.VERSION):
-        raise rt.NativeError("Unexpected private PostgreSQL version.")
+    with stage("PostgreSQL executable dependency preflight"):
+        rt.verify_runtime(runtime)
 
 
 def runtime_hashes(runtime):

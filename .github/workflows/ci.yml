@@ -168,8 +168,17 @@ jobs:
         env:
           XACIONA_NATIVE_INTEGRATION: "1"
           XACIONA_CI_WEB_TRUST: "1"
+          XACIONA_NATIVE_DIAGNOSTICS: ${{ github.workspace }}/artifacts/native-diagnostics
           PYTHONUNBUFFERED: "1"
         run: python -m tests.integration.windows_native_rehearsal
+      - name: Upload sanitized native dependency diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-native-dependency-diagnostics
+          path: artifacts/native-diagnostics/*.json
+          if-no-files-found: ignore
+          retention-days: 7
 
   container-build:
     name: PostgreSQL 18 Compose integration

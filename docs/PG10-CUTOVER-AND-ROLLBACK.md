@@ -34,6 +34,9 @@ Inventory the database and its WAL state, `files/`, `uploads_tmp/`, `audit.key`,
 
 ## Go/no-go checklist
 
+Use the [owner review worksheet](templates/PG10-GO-NO-GO-REVIEW.md) to collect
+the protected evidence and record the separate go/no-go decision.
+
 - Owner accepts PG-9.4 host evidence, PG-9.5 load/soak and PG-9.6 consolidated acceptance.
 - Security approves TLS hostname verification, certificate trust, least-privilege roles and key continuity.
 - Operations confirms the maintenance window, service shutdown/startup procedure, operator identities, monitoring and rollback authority.

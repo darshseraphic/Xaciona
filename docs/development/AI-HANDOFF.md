@@ -1,5 +1,8 @@
 # XACIONA — Project Handoff for AI Coding Agents
 
+See the [final completion review](../FINAL-COMPLETION-REVIEW.md) for the latest
+read-only host findings, local regression results and remaining release gates.
+
 ## Release defaults
 
 New installations use private PostgreSQL 18 through `start.bat` or Docker Compose. SQLite is explicit legacy mode. LAN access is opt-in with `start.bat --lan`; normal startup binds loopback. The historical staging acceptance notes below do not describe every new installation.

@@ -38,7 +38,8 @@
 | PG-12 | SQLite retirement blocked and optional. Legacy support remains available. |
 
 The [migration roadmap](docs/POSTGRESQL-MIGRATION-ROADMAP.md) records evidence
-and scope. Browse the [documentation index](docs/README.md) for deployment,
+and scope. The [final completion review](docs/FINAL-COMPLETION-REVIEW.md) records
+the latest verification and release decisions. Browse the [documentation index](docs/README.md) for deployment,
 security, operations and development guides.
 
 ## Contents

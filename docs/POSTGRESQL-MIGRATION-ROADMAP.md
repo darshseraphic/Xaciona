@@ -1,5 +1,8 @@
 # XACIONA PostgreSQL Migration Roadmap — PG-3 to PG-12
 
+See the [final completion review](FINAL-COMPLETION-REVIEW.md) for the latest
+engineering verification and outstanding operational decisions.
+
 **Release default** PostgreSQL 18 is provisioned for new Windows and Compose installations. SQLite remains available explicitly. The historical operational acceptance records below apply to the original staging environment and do not authorize a production cutover or automatically transfer existing SQLite data.
 
 **Last updated:** 29 December 2026

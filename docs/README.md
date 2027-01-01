@@ -19,6 +19,7 @@ start. The [administrator guide](GUIDE.md) covers first launch and daily use.
 
 ## PostgreSQL migration
 
+- [Final completion review and outstanding decisions](FINAL-COMPLETION-REVIEW.md)
 - [Migration roadmap and current gate status](POSTGRESQL-MIGRATION-ROADMAP.md)
 - [PG-8 connection pooling and optimization](PG-8-POSTGRESQL-OPTIMIZATION.md)
 - [PG-9 operational readiness](PG-9-ARCHITECTURE.md)
