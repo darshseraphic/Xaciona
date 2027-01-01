@@ -1,5 +1,21 @@
 # XACIONA PostgreSQL Migration Roadmap — PG-3 to PG-12
 
+## 2027-01-01 — Enhancement gate-readiness review
+
+The engineering changes through `917ced0` add runtime preflight regression
+coverage, bound OA-5 drill attestations and timed OA-6 approval validation.
+PG-9.6 preflight and consolidation were tested with synthetic evidence.
+The Windows Python 3.14.11 SQLite baseline was 1,303 passed, 17 skipped,
+1 failed. The final run was 1,326 passed, 17 skipped, 1 failed. Both failed
+`test_password_handoff_to_child` before pipe connection with child exit 1.
+The focused gate suite passed 204 tests. CI not yet run for these commits.
+
+PG-9.4 remains blocked, PG-9.5 operational acceptance pending, PG-9.6
+consolidation pending, PG-10 cutover not authorized and PG-11 operational
+policies unapproved. The disposable PG-11 rehearsal was blocked because it
+generates credentials and keys, which the work plan prohibits. See the
+[owner decisions](PG-OWNER-DECISIONS.md) and [host runbook](PG-HOST-RUNBOOK.md).
+
 See the [final completion review](FINAL-COMPLETION-REVIEW.md) for the latest
 engineering verification and outstanding operational decisions.
 

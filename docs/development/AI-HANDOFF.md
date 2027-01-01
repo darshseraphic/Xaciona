@@ -1,5 +1,21 @@
 # XACIONA — Project Handoff for AI Coding Agents
 
+## 2027-01-01 — Enhancement gate-readiness work
+
+Changes through `917ced0` add Windows runtime search-path coverage and require
+bound drill attestations and a timezone-aware OA-6 approval timestamp.
+Synthetic PG-9.5/9.6 and offline PG-10 guard tests passed. Focused gate tests
+passed 204. Windows Python 3.14.11 SQLite baseline was 1,303 passed, 17 skipped,
+1 failed. Final regression was 1,326 passed, 17 skipped, 1 failed on the same
+Windows password-pipe test. CI not yet run for these commits.
+
+The PG-11 disposable rehearsal remains blocked by the plan's prohibition on
+creating credentials and keys. No staging or production database was accessed,
+and no operational approvals were recorded. PG-9.4 remains blocked, PG-9.5
+operational acceptance and PG-9.6 consolidation remain pending, PG-10 cutover
+is unauthorized and PG-11 policies remain unapproved. Use the
+[decision sheet](../PG-OWNER-DECISIONS.md) and [host runbook](../PG-HOST-RUNBOOK.md).
+
 See the [final completion review](../FINAL-COMPLETION-REVIEW.md) for the latest
 read-only host findings, local regression results and remaining release gates.
 
