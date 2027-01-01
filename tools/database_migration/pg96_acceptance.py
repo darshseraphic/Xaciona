@@ -83,6 +83,8 @@ def _checks(phase, report, database):
     if phase == "OA6":
         stages = _object(report.get("stage_status"))
         signoff = _object(report.get("operator_signoff"))
+        approved_at = _time(signoff.get("approved_at_utc"))
+        generated_at = _time(report.get("generated_utc"))
         validation = _object(report.get("evidence_validation"))
         index = report.get("evidence_index")
         indexed = {item.get("stage"): item.get("sha256") for item in index if isinstance(item, dict)} if isinstance(index, list) else {}
@@ -104,7 +106,8 @@ def _checks(phase, report, database):
                 and type(validation.get("max_age_seconds")) is int and validation["max_age_seconds"] > 0
                 and all(isinstance(indexed.get(f"OA{n}"), str) and SHA256.fullmatch(indexed[f"OA{n}"])
                         for n in range(2, 6))
-                and signoff.get("status") == "APPROVED_BY_OPERATOR" and _present(signoff.get("operator")))
+                and signoff.get("status") == "APPROVED_BY_OPERATOR" and _present(signoff.get("operator"))
+                and approved_at is not None and generated_at is not None and approved_at <= generated_at)
     if report.get("phase") != phase:
         return False
     if phase == "PG-9.1":

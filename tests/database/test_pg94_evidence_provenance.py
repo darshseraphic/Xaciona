@@ -26,6 +26,9 @@ def reports(root, monkeypatch, mutation=None):
         if stage == "OA5":
             report.update(input_sha256=dict(hashes), drill_provenance=oa.drill_provenance(target, hashes),
                 drills=[{"drill": f"DR-{n:02d} test", "status": "PASS"} for n in range(1, 9)])
+            for drill in report["drills"]:
+                drill.update(non_destructive=True, facilitator="Synthetic Operator",
+                             completed_at_utc=report["generated_utc"], evidence_ref="synthetic-test")
             report["drills"][-1]["evidence"] = {"synthetic_failure_observed": True, "fresh_staging_query_verified": True}
             if mutation == "checksum":
                 report["input_sha256"]["OA2"] = "0" * 64
@@ -61,7 +64,7 @@ def reports(root, monkeypatch, mutation=None):
 def test_mixed_local_and_staging_drills_are_valid_with_explicit_signoff(tmp_path, monkeypatch):
     reports(tmp_path, monkeypatch)
     digest = oa.run_oa6()["review_sha256"]
-    assert oa.run_oa6("test owner", True, digest)["overall_status"] == "PASSED"
+    assert oa.run_oa6("test owner", True, digest, oa.utc_now())["overall_status"] == "PASSED"
     assert oa.run_oa6("test owner", True, "0" * 64)["overall_status"] == "INCOMPLETE"
     assert oa.run_oa6("test owner", True)["overall_status"] == "INCOMPLETE"
     assert oa.run_oa6("", False)["overall_status"] == "INCOMPLETE"

@@ -38,11 +38,14 @@ $env:PG94_TEST_RECEIVER_APPROVAL_REFERENCE = $OwnerApprovalReference
 & $Python -m scripts.database.pg94_operational_acceptance --stage OA6
 ```
 
-Review each exit code and report before proceeding. OA-6 remains incomplete
-until the authorized owner runs the separate approval command after reviewing all evidence.
+Review each exit code and report before proceeding. OA-5 requires protected
+operator drill attestations through `PG94_DRILL_ATTESTATIONS_FILE`. See the
+[validator audit](PG-9.4-VALIDATOR-AUDIT.md) for the input binding and fields.
+OA-6 remains incomplete until the authorized owner records the separate
+approval after reviewing all evidence.
 
 ```powershell
-& $Python -m scripts.database.pg94_operational_acceptance --stage OA6 --operator-signoff $OwnerIdentity --approve-final --reviewed-evidence-sha256 $OwnerReviewedEvidenceSha256
+& $Python -m scripts.database.pg94_operational_acceptance --stage OA6 --operator-signoff $OwnerIdentity --approve-final --reviewed-evidence-sha256 $OwnerReviewedEvidenceSha256 --approved-at-utc $OwnerApprovalTimestamp
 ```
 
 The receiver digest and reference are owner-controlled attestations. Each

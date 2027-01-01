@@ -1,6 +1,8 @@
 import hashlib
 import json
 from datetime import datetime, timezone
+from pathlib import Path
+import sys
 
 import pytest
 
@@ -49,6 +51,7 @@ def make_evidence(root):
                 "evidence_index": [{"stage": f"OA{n}", "sha256": str(n) * 64} for n in range(2, 6)],
                 "stage_status": {f"OA{n}": {"status": "PASSED"} for n in range(1, 6)},
                 "operator_signoff": {"approval_granted": True, "status": "APPROVED_BY_OPERATOR", "operator": "test",
+                                     "approved_at_utc": STAMP,
                                      "reviewed_evidence_sha256": "a" * 64}},
     }
     oa6 = reports["OA6"]
@@ -134,6 +137,68 @@ def test_rejects_untrusted_or_incomplete_evidence(tmp_path, mutation, expected):
 
 def test_empty_manifest_never_consolidates(tmp_path):
     assert assess({}, tmp_path, now=NOW, consolidate=True)["status"] == "blocked"
+
+
+@pytest.mark.parametrize("command", ["preflight", "consolidate"])
+@pytest.mark.parametrize("case", ["blank", "missing", "hash", "expired", "target", "approval", "oa6_link", "valid"])
+def test_pg96_cli_evidence_gates(tmp_path, monkeypatch, capsys, command, case):
+    from scripts.database import pg96_acceptance as cli
+
+    manifest = make_evidence(tmp_path)
+    entries = manifest["evidence"]
+    if case == "blank":
+        template = Path(__file__).resolve().parents[2] / "docs/templates/pg96-evidence.example.json"
+        manifest = json.loads(template.read_text(encoding="utf-8"))
+    elif case == "missing":
+        (tmp_path / entries["PG-9.1"]["file"]).unlink()
+    elif case == "hash":
+        entries["PG-9.1"]["sha256"] = entries["PG-9.1"]["approval"]["sha256"] = "f" * 64
+    elif case == "expired":
+        entries["PG-9.1"]["max_age_seconds"] = 1
+    elif case == "target":
+        entries["PG-9.4"]["approval"]["target"] = {"database": "other"}
+    elif case == "approval":
+        entries["PG-9.4"]["approval"]["approved"] = False
+    elif case == "oa6_link":
+        entries["OA6"]["approval"]["pg94_sha256"] = "f" * 64
+    path = tmp_path / "synthetic-manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(cli, "assess", lambda manifest, root, **kw: assess(manifest, root, now=NOW, **kw))
+    monkeypatch.setattr(sys, "argv", ["pg96_acceptance", command, "--manifest", str(path)])
+    code = cli.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["production_cutover_authorized"] is False
+    if case == "valid":
+        assert code == 0
+        assert result["status"] == ("go" if command == "consolidate" else "ready_for_consolidation")
+    else:
+        assert code == 1 and result["status"] == "blocked" and result["blockers"]
+
+
+def test_oa6_requires_timezone_aware_final_approval(tmp_path):
+    manifest = make_evidence(tmp_path)
+    entry = manifest["evidence"]["OA6"]
+    path = tmp_path / entry["file"]
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report["operator_signoff"]["approved_at_utc"] = "2026-12-30T11:00:00"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    entry["sha256"] = entry["approval"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert "OA6:evidence_checks_failed" in assess(manifest, tmp_path, now=NOW, consolidate=True)["blockers"]
+
+
+@pytest.mark.parametrize("missing", ["minimum_soak_seconds", "operational_acceptance", "owner",
+                                      "target", "sha256"])
+def test_pg95_requires_bound_operational_acceptance(tmp_path, missing):
+    manifest = make_evidence(tmp_path)
+    entry = manifest["evidence"]["PG-9.5"]
+    if missing == "minimum_soak_seconds":
+        entry.pop(missing)
+        entry["approval"].pop(missing)
+    else:
+        entry["approval"].pop(missing)
+    result = assess(manifest, tmp_path, now=NOW, consolidate=True)
+    assert result["status"] == "blocked"
+    assert any(item.startswith("PG-9.5:") for item in result["blockers"])
 
 
 def test_oa6_changed_evidence_index_invalidates_review(tmp_path):

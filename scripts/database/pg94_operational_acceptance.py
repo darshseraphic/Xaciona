@@ -1071,6 +1071,23 @@ def drill_status(name: str, status: str, detail: str, evidence: dict[str, Any] |
     return {"drill": name, "status": status, "detail": detail, "evidence": evidence or {}}
 
 
+def _aware_time(value):
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo and stamp.utcoffset() is not None else None
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _drill_attested(drill, generated):
+    completed = _aware_time(drill.get("completed_at_utc"))
+    cutoff = _aware_time(generated)
+    return (drill.get("non_destructive") is True and completed is not None
+            and cutoff is not None and completed <= cutoff
+            and all(isinstance(drill.get(k), str) and drill[k].strip()
+                    for k in ("facilitator", "evidence_ref")))
+
+
 def probe_closed_peer_connection(timeout: float = 2.0, max_attempts: int = 1) -> dict[str, Any]:
     """Create a local stream pair, close one peer, and verify EOF on the other.
 
@@ -1330,7 +1347,25 @@ def run_oa5() -> dict[str, Any]:
         error = safe_error(exc)
         drills.append(drill_status("DR-08 Read-only connection recovery", "BLOCKED" if not expected_failure_observed else "FAIL", f"Staging connection recovery could not be verified ({error['type']}).", {"synthetic_failure_observed": expected_failure_observed, "synthetic_port": None, "synthetic_probe_method": (probe_result.get("method") if probe_result else None), "error": error}))
 
+    # Operator attestations are supplied separately and bound to the exact
+    # upstream reports. Probes alone cannot attest to a facilitated exercise.
+    attestation_path = os.environ.get("PG94_DRILL_ATTESTATIONS_FILE", "").strip()
+    if attestation_path:
+        try:
+            attestation = json.loads(Path(attestation_path).read_text(encoding="utf-8-sig"))
+            if (evidence_target() and set(inputs) == {"OA2", "OA3", "OA4"}
+                    and attestation.get("target") == evidence_target() and attestation.get("input_sha256") == inputs):
+                records = attestation.get("drills", {})
+                for drill in drills:
+                    record = records.get(drill["drill"][:5], {})
+                    for field in ("non_destructive", "facilitator", "completed_at_utc", "evidence_ref"):
+                        if field in record:
+                            drill[field] = record[field]
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass  # Missing or malformed attestations leave the gate incomplete.
     statuses = [d["status"] for d in drills]
+    if not all(_drill_attested(d, utc_now()) for d in drills):
+        statuses.append("BLOCKED")
     status = "FAILED" if "FAIL" in statuses else ("INCOMPLETE" if any(s not in {"PASS"} for s in statuses) else "PASSED")
     return {
         "schema_version": SCHEMA_VERSION, "stage": "OA5", "generated_utc": utc_now(),
@@ -1372,7 +1407,8 @@ def _validate_stage_report(stage: str, data: Any) -> bool:
                 or data.get("drill_provenance") != drill_provenance(target, inputs)):
             return False
         recovery = next((x for x in items if x["drill"].startswith("DR-08 ")), {})
-        return (len(names) == 8 and all(sum(name.startswith(f"DR-{n:02d} ") for name in names) == 1 for n in range(1, 9))
+        return (len(names) == 8 and all(_drill_attested(item, data.get("generated_utc")) for item in items)
+                and all(sum(name.startswith(f"DR-{n:02d} ") for name in names) == 1 for n in range(1, 9))
                 and isinstance(recovery.get("evidence"), dict)
                 and recovery["evidence"].get("synthetic_failure_observed") is True
                 and recovery["evidence"].get("fresh_staging_query_verified") is True)
@@ -1660,7 +1696,7 @@ def inspect_oa1() -> dict[str, Any]:
 
 
 def run_oa6(operator_signoff: str = "", approve_final: bool = False,
-            reviewed_evidence_sha256: str = "") -> dict[str, Any]:
+            reviewed_evidence_sha256: str = "", approved_at_utc: str = "") -> dict[str, Any]:
     stage_data: dict[str, Any] = {"OA1": inspect_oa1()}
     evidence: list[dict[str, Any]] = []
     selected_hashes: dict[str, str] = {}
@@ -1714,18 +1750,22 @@ def run_oa6(operator_signoff: str = "", approve_final: bool = False,
     from tools.database_migration.pg94_evidence_binding import review_digest
     review_sha256 = review_digest(evidence_target(), stage_data["OA1"].get("evidence", []), selected_hashes)
     binding_ok = bool(reviewed_evidence_sha256) and reviewed_evidence_sha256 == review_sha256
+    approval_time = _aware_time(approved_at_utc)
+    time_ok = bool(approval_time and approval_time <= now
+                   and all(_aware_time(stamps.get(s)) and _aware_time(stamps[s]) <= approval_time
+                           for s in ("OA2", "OA3", "OA4", "OA5")))
     if not operator_signoff.strip():
         signoff_status = "PENDING_OPERATOR_SIGNOFF"
     elif not approve_final:
         signoff_status = "IDENTITY_RECORDED_APPROVAL_PENDING"
-    elif not all_pass or not binding_ok:
+    elif not all_pass or not binding_ok or not time_ok:
         signoff_status = "APPROVAL_BLOCKED_BY_EVIDENCE"
     else:
         signoff_status = "APPROVED_BY_OPERATOR"
-    final = "PASSED" if all_pass and operator_signoff.strip() and approve_final and binding_ok else "INCOMPLETE"
+    final = "PASSED" if all_pass and operator_signoff.strip() and approve_final and binding_ok and time_ok else "INCOMPLETE"
     checks = [outcome(f"{stage} consolidated evidence", data.get("status", "BLOCKED"), str(data.get("detail", data.get("report", data.get("error_type", "No evidence."))))) for stage, data in stage_data.items()]
-    signoff_ok = bool(operator_signoff.strip() and approve_final and all_pass and binding_ok)
-    checks.append(outcome("Operator sign-off", "PASS" if signoff_ok else "BLOCKED", "Operator explicitly approved PG-9.4 acceptance; production cutover remains unauthorized." if signoff_ok else "An operator identity, explicit approval and the reviewed evidence digest are required."))
+    signoff_ok = bool(operator_signoff.strip() and approve_final and all_pass and binding_ok and time_ok)
+    checks.append(outcome("Operator sign-off", "PASS" if signoff_ok else "BLOCKED", "Operator explicitly approved PG-9.4 acceptance; production cutover remains unauthorized." if signoff_ok else "An operator identity, explicit approval, timezone-aware timestamp and reviewed evidence digest are required."))
     payload = {
         "schema_version": SCHEMA_VERSION, "stage": "OA6", "generated_utc": utc_now(),
         "target": evidence_target(),
@@ -1737,6 +1777,7 @@ def run_oa6(operator_signoff: str = "", approve_final: bool = False,
         "overall_status": final, "checks": checks, "stage_status": stage_data,
         "evidence_index": evidence, "failed_check_register": [x for x in checks if x["status"] not in {"PASS", "PASSED", "PASSED_WITH_APPROVED_EXCEPTIONS"}],
         "operator_signoff": {"operator": operator_signoff.strip() or None, "status": signoff_status,
+                             "approved_at_utc": approval_time.isoformat() if signoff_ok else None,
                              "approval_granted": signoff_ok, "reviewed_evidence_sha256":
                              reviewed_evidence_sha256 if isinstance(reviewed_evidence_sha256, str)
                              and len(reviewed_evidence_sha256) == 64
@@ -1748,7 +1789,7 @@ def run_oa6(operator_signoff: str = "", approve_final: bool = False,
 
 
 def run_stage(stage: str, operator_signoff: str = "", approve_final: bool = False,
-              reviewed_evidence_sha256: str = "") -> dict[str, Any]:
+              reviewed_evidence_sha256: str = "", approved_at_utc: str = "") -> dict[str, Any]:
     if stage == "OA2":
         return run_oa2()
     if stage == "OA3":
@@ -1758,7 +1799,7 @@ def run_stage(stage: str, operator_signoff: str = "", approve_final: bool = Fals
     if stage == "OA5":
         return run_oa5()
     if stage == "OA6":
-        return run_oa6(operator_signoff, approve_final, reviewed_evidence_sha256)
+        return run_oa6(operator_signoff, approve_final, reviewed_evidence_sha256, approved_at_utc)
     raise ValueError(f"Unsupported stage: {stage}")
 
 
@@ -1768,12 +1809,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--operator-signoff", default=os.environ.get("PG94_OPERATOR_SIGNOFF", ""))
     parser.add_argument("--approve-final", action="store_true", help="Record explicit operator acceptance of PG-9.4 after all gates pass; does not authorize PG-10 cutover.")
     parser.add_argument("--reviewed-evidence-sha256", default="", help="Exact OA-6 evidence digest reviewed by the owner.")
+    parser.add_argument("--approved-at-utc", default="", help="Owner-recorded timezone-aware approval timestamp.")
     args = parser.parse_args(argv)
     sequence = ["OA2", "OA3", "OA4", "OA5", "OA6"] if args.stage == "all" else [args.stage]
     last_payload: dict[str, Any] | None = None
     for stage in sequence:
         try:
-            payload = run_stage(stage, args.operator_signoff, args.approve_final, args.reviewed_evidence_sha256)
+            payload = run_stage(stage, args.operator_signoff, args.approve_final, args.reviewed_evidence_sha256, args.approved_at_utc)
         except Exception as exc:
             payload = {
                 "schema_version": SCHEMA_VERSION, "stage": stage, "generated_utc": utc_now(),
