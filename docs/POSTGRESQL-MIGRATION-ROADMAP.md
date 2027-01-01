@@ -43,7 +43,7 @@ authenticated owner decision for the exact change window and target.
 | PG-5 | Messaging, groups and conversation migration | Critical | **Complete — staging accepted** |
 | PG-6 | File management, polls and attachment migration | High | **Complete with documented PG-6.3 waiver:** five unavailable historical file payloads were not transferred; metadata and message relationships were preserved. Exact missing identities are reconciled in PG-9.3. |
 | PG-7 | Security Layers 2–6 database migration | Critical | **Complete — staging accepted** |
-| PG-8 | Connection pooling and database optimization | High | **Complete — staging accepted** |
+| PG-8 | [Connection pooling and database optimization](PG-8-POSTGRESQL-OPTIMIZATION.md) | High | **Completed — staging accepted** |
 | PG-9 | SQLite-to-PostgreSQL migration utility and operational readiness | Critical | **In progress** — PG-9.1–PG-9.3 accepted, PG-9.4 blocked, PG-9.5 disposable technical testing passed, PG-9.6 pending. |
 | PG-10 | Full regression testing and production cutover | Critical | **WP-10 engineering milestone accepted** — disposable migration and cutover tooling rehearsed. An owner-authorized offline WP-7 capture has now been migrated and restored with the limitations below. Production authorization remains outstanding. |
 | PG-11 | PostgreSQL backup and recovery management | High | **Implemented and synthetic recovery tested** — WP-10 milestone accepted. Operational policies remain owner-controlled. |
@@ -58,7 +58,7 @@ authenticated owner decision for the exact change window and target.
 | PG-9.3 | PostgreSQL backup/restore, key and durable-data continuity, historical PG-6 waiver identity reconciliation, controlled pool recovery | **Accepted.** Final backup/restore report `PG93-recovery-20261228-112903-965-f1949fd1bc2d.json` returned `passed`; restart report `PG93-restart-drill-20261228-110915-809-ce094c86da33.json` returned `passed`. |
 | PG-9.4 | Operational readiness: service health, credential lifecycle, monitoring, alerts, diagnostics, capacity and runbooks | **BLOCKED** — host remediation, live evidence and operator approval remain pending. The WP-3 hard-link failures are historical. |
 | PG-9.5 | HTTP/WebSocket application load and soak testing | **Disposable technical testing passed** — 5-, 15-, 30- and 60-minute runs. Operational acceptance remains gated. |
-| PG-9.6 | Consolidated PG-9 acceptance and migration closure | Planned |
+| PG-9.6 | Consolidated PG-9 acceptance and migration closure | **Blocked** pending accepted prerequisite evidence and owner sign-off. |
 
 ### PG-9.4 subphase status
 
@@ -94,7 +94,7 @@ The operator-controlled restart drill passed. It proved the postmaster start tim
 - Complete all eight non-destructive PG-9.4.6 drills and the consolidated PG-9.4 acceptance review.
 - Do not treat source implementation or synthetic unit-test fixtures as host acceptance.
 
-### PG-9.5 — HTTP/WebSocket load and soak testing
+### PG-9.5 — Technical testing completed, acceptance pending
 
 - Exercise representative HTTP APIs and WebSocket messaging end-to-end.
 - Test concurrent users, message fanout, upload/download workflows and group activity.
@@ -134,15 +134,19 @@ Run `python -m scripts.database.pg96_acceptance preflight --manifest <protected-
 - `docs/PG-9.3-DISASTER-RECOVERY.md` — restore/restart procedure and detailed results.
 - `docs/PG-9.3-ACCEPTANCE.md` — concise final acceptance record.
 
-## WP-5 update
+## Historical work-package records
+
+The following records describe decisions at each milestone. The current gate review below supersedes earlier pending statements.
+
+### WP-5 update
 
 The [synthetic PG-7 security rehearsal](PG10-WORK-PACKAGE-5-REPORT.md) passed on disposable PostgreSQL 18.7. PG-10 preparation now includes verified security-key recovery and schema integrity evidence. PG-9.4 remains blocked pending host evidence and owner acceptance. PG-9.5 and PG-9.6 remain pending. Representative-data rehearsal and production authorization remain owner-controlled.
 
-## WP-6 update
+### WP-6 update
 
 [WP-6](PG10-WORK-PACKAGE-6-REPORT.md) added protected offline intake, read-only target and reconciliation preparation, and synthetic-only runtime selection. Its focused tests passed. WP-7 representative execution and recovery remain blocked pending owner-authorized source, key access and a disposable target. The later WP-10 milestone passed disposable PG-9.5 technical testing. PG-9.4 and PG-9.6 acceptance remain outstanding. PG-10 cutover is unauthorized.
 
-## WP-7 execution gate
+### WP-7 execution gate
 
 The protected [local handoff](PG10-REPRESENTATIVE-DATA-REHEARSAL.md) now validates
 capture evidence and can invoke the existing migration utilities after explicit
@@ -159,15 +163,15 @@ PG-9.4 remains blocked and PG-9.6 remains pending. Production cutover is unautho
 
 [WP-7](PG10-WORK-PACKAGE-7-REPORT.md) remains blocked because the protected owner handoff and verified disposable target were not supplied. No representative migration, runtime or recovery was executed. Historical acceptance and the PG-6 exclusions are unchanged.
 
-## WP-8 host review
+### WP-8 host review
 
 [WP-8](PG94-WORK-PACKAGE-8-HOST-REVIEW.md) collected read-only Windows service, ACL and disk evidence and reviewed historical recovery linkage. PG-9.4 remains blocked pending approved runtime identities, live database and TLS verification, alert delivery, policy decisions and operator sign-off. PG-9.5/9.6 remain gated. WP-7 remains separately blocked.
 
-## WP-9 owner handoff
+### WP-9 owner handoff
 
 The [PG-9.4 acceptance register](PG-9.4-OPERATIONS-AND-ACCEPTANCE.md#wp-9-owner-handoff) records owner decisions, gated commands, technical drills and OA-6 evidence requirements. The current shell could not refresh CIM metadata due to access restrictions. WP-8 remains the latest partial host evidence. PG-9.4 stays BLOCKED, PG-9.5/9.6 remain gated, and WP-7 awaits its independent protected handoff. No operational approvals or production cutover were granted.
 
-## WP-10 engineering increment
+### WP-10 engineering increment
 
 The [PG-11 operations guide](PG11-BACKUP-OPERATIONS.md) describes the implemented backup manager. The disposable PostgreSQL 18 result in the local `artifacts/pg11-wp10-rehearsal-04.json` verifies encrypted backup, scheduled execution, file and key recovery, runtime, failure monitoring and point-in-time recovery. No retention schedule or deletion was approved.
 
@@ -192,7 +196,7 @@ The final isolated full regression suite passed 1,040 tests with six skipped and
 
 WP-10 is accepted as an engineering milestone. No further synthetic load, migration or backup runs are needed without a demonstrated defect. WP-7 awaits the authorized offline snapshot, paired protected storage, original-key access and verified disposable PostgreSQL target. PG-9.4 awaits host evidence and owner decisions. PG-9.6 remains pending consolidated acceptance. Execute the existing procedures when authorized inputs arrive. Production cutover requires separate explicit owner authorization.
 
-### WP-7 authorized disposable execution
+#### WP-7 authorized disposable execution
 
 The owner-authorized offline snapshot migrated through PG-4–PG-7 on private PostgreSQL 18.7. All 33 mapped tables and 11 security entities reconciled. Audit and rate-limit key markers, audit-chain integrity, foreign keys and 12 sequences verified. Guarded runtime probes and a separate database/storage/key restore passed after correcting the probe host allowlist and aligning the audit identity sequence after explicit-ID test writes.
 
@@ -200,12 +204,12 @@ The snapshot contained one account and one group, with no messages, files, uploa
 
 PG-9.4 remains blocked, PG-9.6 remains pending, and production cutover remains unauthorized. The approved source checkpoint was a one-time physical-write exception. No operational PostgreSQL target was changed.
 
-### WP-12 closure
+#### WP-12 closure
 
 WP-7 is accepted with documented source scope. The [coverage and marker review](PG10-REPRESENTATIVE-DATA-REHEARSAL.md#wp-12-closure-review) verifies the configured capture and classifies original TOTP decryption as not applicable to the empty ciphertext set. The staging marker authenticates a database name, not a cluster or live connection. Recovery identity and audit continuity were checked separately. A marker rebound to the recovery name remains unverified.
 
 The owner selected the dedicated PostgreSQL service identity for planning. [PG-9.4](PG-9.4-OPERATIONS-AND-ACCEPTANCE.md#wp-12-dedicated-service-decision) remains blocked pending exact change approval, runtime identity and local policy references, staging evidence and OA-6 sign-off. PG-9.6 and production cutover remain gated.
-# Current programme status
+## Current programme status
 
 - WP-7 is accepted within its documented source scope. The authorized snapshot contained one account and one group, with no populated messaging, files, uploads or polls. Original audit and rate-limit continuity passed. Original TOTP decryption was not applicable because no ciphertext existed. A separately rebound recovery marker remains unverified.
 - PG-9.4 remains blocked pending approved host identity, policy, live evidence, eight drills and owner sign-off. PG-9.5 disposable technical load/soak passed; operational acceptance remains pending. PG-9.6 requires those accepted inputs.

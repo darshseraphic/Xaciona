@@ -62,7 +62,7 @@ def test_download_deadline_removes_partial_archive(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job object integration")
 def test_owned_job_releases_descendants_with_inherited_handles(tmp_path):
-    from tests.integration.windows_process import owned_process
+    from deployment.windows_process import owned_process
     import psutil
     pidfile = tmp_path / "child.pid"
     code = ("import subprocess,sys,time; from pathlib import Path; "

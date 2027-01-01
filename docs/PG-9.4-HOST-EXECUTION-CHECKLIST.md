@@ -1,4 +1,8 @@
-# PG-9.4 Windows Host Execution Checklist
+# PG-9.4 – BLOCKED: Windows Host Execution Checklist
+
+**Status** **BLOCKED** for final acceptance. Use this checklist only with
+approved identities and policies. The [acceptance register](PG-9.4-OPERATIONS-AND-ACCEPTANCE.md)
+records the remaining evidence requirements.
 
 **Purpose:** Complete the host-side evidence and operator approvals for PG-9.4.1–PG-9.4.6 on the isolated local PostgreSQL staging target.
 

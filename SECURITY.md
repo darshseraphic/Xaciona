@@ -71,7 +71,7 @@ Limiter identifiers use HMAC-SHA-256 with the separate server-local `data/rate_l
 
 Back up `data/rate_limit.key` together with `data/officechat.db`. XACIONA checks a keyed integrity marker and fails startup if the key is missing or replaced; restore the key and database from the same backup generation. On POSIX systems the application attempts to set mode `0600`. On Windows, protect the data directory with restrictive NTFS permissions. Never commit the key to source control or include it in a public support report.
 
-By default, XACIONA trusts the direct network peer and ignores forwarded client-address headers. When operating behind a reverse proxy, set `XACIONA_TRUSTED_PROXY_CIDRS` to the exact proxy IPs/CIDRs you control. Do not trust arbitrary `X-Forwarded-For` values. Application-level rate limiting is not DDoS protection; public deployments also need suitable proxy/firewall limits and upstream network protection. See [`docs/security/security-layer-3.md`](docs/security/security-layer-3.md) for thresholds, cooldown behavior, configuration, and operational limitations.
+By default, XACIONA trusts the direct network peer and ignores forwarded client-address headers. When operating behind a reverse proxy, set `XACIONA_TRUSTED_PROXY_CIDRS` to the exact proxy IPs/CIDRs you control. Do not trust arbitrary `X-Forwarded-For` values. Application-level rate limiting is not DDoS protection; public deployments also need suitable proxy/firewall limits and upstream network protection. See [rate-limit controls](#5-persistent-rate-limiting-and-brute-force-protection) for thresholds, cooldown behavior, configuration, and operational limitations.
 
 ## 6. Mandatory administrator 2FA and sensitive actions
 
@@ -87,7 +87,7 @@ If a global administrator loses both their authenticator and all unused recovery
 python tools/recover_admin_2fa.py --username <username>
 ```
 
-The helper requires the exact confirmation phrase, clears only that administrator's TOTP material, recovery codes, sessions, login challenges, and step-up grants, and writes a local audit event. It preserves the administrator role and account content; after restarting, the account is restricted to password login and mandatory TOTP re-enrollment. Do not make this script or its underlying operation available over HTTP. See [`docs/security/security-layer-4.md`](docs/security/security-layer-4.md) for the complete lifecycle, action scopes, recovery procedure, backup notes, and limitations.
+The helper requires the exact confirmation phrase, clears only that administrator's TOTP material, recovery codes, sessions, login challenges, and step-up grants, and writes a local audit event. It preserves the administrator role and account content; after restarting, the account is restricted to password login and mandatory TOTP re-enrollment. Do not make this script or its underlying operation available over HTTP. See [administrator authentication controls](#6-mandatory-administrator-2fa-and-sensitive-actions) for the complete lifecycle, action scopes, recovery procedure, backup notes, and limitations.
 
 ## 7. Host, origin, CSRF, and first-run protections
 
@@ -97,10 +97,12 @@ Unsafe HTTP methods (`POST`, `PUT`, `PATCH`, and `DELETE`) require a same-origin
 
 The normal first administrator is created from the server terminal by `python run.py`. The optional API bootstrap endpoint is disabled unless an operator sets `XACIONA_SETUP_TOKEN` to at least 32 bytes of high-entropy secret material. It is loopback-only by default; remote API setup additionally requires `XACIONA_SETUP_ALLOW_REMOTE=true`. Remove the setup secret and disable remote setup immediately after successful bootstrap. The database stores a one-way `bootstrap_completed` marker so the endpoint does not reopen if users are later deleted.
 
-Configure exact hostnames and proxy peers before deployment. `XACIONA_ALLOWED_HOSTS` accepts comma-separated hostnames/IP addresses without schemes or ports. `XACIONA_TRUSTED_PROXY_CIDRS` must contain only proxy addresses/CIDRs under your control; the proxy must overwrite forwarded scheme/client headers and preserve the original Host. See [`docs/security/security-layer-5.md`](docs/security/security-layer-5.md) for the CSRF lifecycle, legacy-session migration, setup-token operation, request-validation order, and reverse-proxy guidance.
+Configure exact hostnames and proxy peers before deployment. `XACIONA_ALLOWED_HOSTS` accepts comma-separated hostnames/IP addresses without schemes or ports. `XACIONA_TRUSTED_PROXY_CIDRS` must contain only proxy addresses/CIDRs under your control; the proxy must overwrite forwarded scheme/client headers and preserve the original Host. See [request security controls](#7-host-origin-csrf-and-first-run-protections) for the CSRF lifecycle, legacy-session migration, setup-token operation, request-validation order, and reverse-proxy guidance.
 
 
-Security Layer 6 records sensitive security activity in a central audit trail and provides HMAC-SHA-256 integrity chaining for new records. Keep `data/audit.key` protected and back it up together with the exact database snapshot it authenticates. Do not regenerate the key if it is missing or an integrity check fails; restore the matching key/database backup and investigate. Audit records are privacy-filtered and do not store passwords, authenticator codes, recovery-code plaintext, session tokens, CSRF tokens, private message contents, or uploaded file contents. The local hash chain is tamper-evident but does not independently protect against an attacker who controls both the host and the audit key. See [`docs/security/security-layer-6.md`](docs/security/security-layer-6.md).
+### Audit integrity
+
+Security Layer 6 records sensitive security activity in a central audit trail and provides HMAC-SHA-256 integrity chaining for new records. Keep `data/audit.key` protected and back it up together with the exact database snapshot it authenticates. Do not regenerate the key if it is missing or an integrity check fails; restore the matching key/database backup and investigate. Audit records are privacy-filtered and do not store passwords, authenticator codes, recovery-code plaintext, session tokens, CSRF tokens, private message contents, or uploaded file contents. The local hash chain is tamper-evident but does not independently protect against an attacker who controls both the host and the audit key. See [audit integrity controls](#audit-integrity).
 
 ## 8. Supported versions
 

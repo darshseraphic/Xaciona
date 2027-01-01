@@ -18,7 +18,7 @@ from deployment import windows_native as native
 from deployment import windows_native_runtime as rt
 from deployment import windows_web_tls as web
 from deployment.native_stages import stage
-from tests.integration.windows_process import owned_process
+from deployment.windows_process import owned_process
 
 REHEARSAL_SECONDS = 35 * 60
 

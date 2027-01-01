@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 
 from deployment import windows_native_runtime as rt
-from tests.integration.windows_process import owned_process
+from deployment.windows_process import owned_process
 
 
 def chromium_executable():

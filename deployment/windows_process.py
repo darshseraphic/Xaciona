@@ -1,4 +1,4 @@
-"""Bound disposable Windows test processes and their descendants to a job."""
+"""Contain Windows subprocesses and their descendants in a kill-on-close job."""
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes as w
@@ -8,7 +8,7 @@ import subprocess
 
 @contextmanager
 def owned_process(args, **kwargs):
-    """Kill only this test's process tree when the job handle closes."""
+    """Kill only the owned process tree when the job handle closes."""
     if os.name != "nt":
         raise RuntimeError("Windows job objects are required for this rehearsal.")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)

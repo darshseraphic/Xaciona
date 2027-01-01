@@ -1,4 +1,9 @@
-# WebSocket resource protection
+# WebSocket Security – COMPLETED – ENGINEERING: Resource Protection
+
+**Status** **COMPLETED – ENGINEERING** for the controls described below.
+The recorded quiet-workload latency exceeded the initial overhead target, and
+cross-worker broadcasting remains a deployment limitation. See the verification
+results below before selecting a production topology.
 
 XACIONA applies the following limits to authenticated WebSocket connections.
 

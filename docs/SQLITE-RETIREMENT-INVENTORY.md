@@ -1,4 +1,6 @@
-# SQLite retirement inventory
+# PG-12 – BLOCKED: SQLite Legacy-Mode Retirement
+
+**Status** **DEFERRED – OPTIONAL**. Retirement remains blocked until supported installations, cutover and recovery are verified and separately approved.
 
 Decision **BLOCKED – DATA OR RECOVERY REQUIREMENTS NOT SATISFIED**. PostgreSQL production cutover and owner acceptance are unapproved. Existing SQLite installations and recovery remain supported. No runtime support is removed.
 

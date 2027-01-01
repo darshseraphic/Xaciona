@@ -1,4 +1,7 @@
-# PG-9.4.2–PG-9.4.6 Operational Controls and Acceptance
+# PG-9.4 – BLOCKED: Operational Controls and Acceptance
+
+**Status** **BLOCKED** for operational acceptance. The controls are implemented.
+The register below identifies the remaining approved host evidence and sign-off.
 
 ## Current owner-authorized execution
 

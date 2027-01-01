@@ -1,10 +1,12 @@
 # PG-9.4 OA-1 Follow-up — Runbook
 
+Machine and account identifiers are redacted in this documentation copy.
+
 ## Why this follow-up exists
 
 The first OA-1 report found that the expected `XacionaPostgreSQL18` service was absent. It discovered `postgresql-x64-18`, running as `NT AUTHORITY\NetworkService`, with the data directory `C:\Program Files\PostgreSQL\18\data`. The initial ACL inventory did not inspect that actual data directory; it inspected the documented candidate under `C:\ProgramData\XACIONA\PostgreSQL\18\data` instead.
 
-The report also found inherited `ReadAndExecute` entries for `NON-CHALANT\CodexSandboxUsers` on the application data directory and its `files` and `uploads_tmp` subdirectories. The first report did not resolve that group's membership.
+The report also found inherited `ReadAndExecute` entries for `<local sandbox-users group>` on the application data directory and its `files` and `uploads_tmp` subdirectories. The first report did not resolve that group's membership.
 
 This follow-up resolves those evidence gaps without changing the host.
 

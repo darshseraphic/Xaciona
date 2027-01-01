@@ -1,4 +1,8 @@
-# PG-10 representative rehearsal
+# PG-10 – COMPLETED – ENGINEERING: Representative Data Rehearsal
+
+**Status** **COMPLETED – ENGINEERING** for the captured source scope. The
+snapshot had one account and one group. It contained no populated messaging,
+file, poll or TOTP ciphertext records. Production cutover remains unauthorized.
 
 ## Canonical WP-7 owner procedure
 

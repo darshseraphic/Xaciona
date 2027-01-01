@@ -1,4 +1,9 @@
-# PG-11 backup management
+# PG-11 – COMPLETED – ENGINEERING: Backup and Recovery Management
+
+**Status** **COMPLETED – ENGINEERING** for the implemented backup, restore and
+point-in-time recovery tooling tested on disposable PostgreSQL. Operational
+scheduling, retention, recovery objectives, alerting and ownership require
+separate approval. The [roadmap](POSTGRESQL-MIGRATION-ROADMAP.md) records scope.
 
 ## Owner review before operational acceptance
 

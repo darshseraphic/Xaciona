@@ -8,10 +8,10 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import secrets
+import re
 import stat
 import subprocess
 import tempfile
-import threading
 import time
 import urllib.request
 import zipfile
@@ -143,17 +143,23 @@ class _Blob(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
 
 
-def create_private_home(path):
-    """Create a new directory with a protected DACL. Never change an existing DACL."""
-    path = Path(path)
+def current_user_sid():
+    """Resolve the token user rather than relying on the token's default owner."""
     try:
         who = subprocess.run(["whoami.exe", "/user", "/fo", "csv", "/nh"],
                              capture_output=True, text=True, check=True, timeout=15)
-    except subprocess.SubprocessError:
+        sid = next(csv.reader(who.stdout.splitlines()))[1]
+    except (OSError, subprocess.SubprocessError, StopIteration, IndexError):
         raise NativeError("Could not verify the current Windows identity.") from None
-    sid = next(csv.reader(who.stdout.splitlines()))[1]
-    if not sid.startswith(("S-1-5-21-", "S-1-12-1-")):
+    if not re.fullmatch(r"S-1-(?:5-21|12-1)(?:-[0-9]+)+", sid):
         raise NativeError("Cannot establish the current Windows user identity.")
+    return sid
+
+
+def create_private_home(path):
+    """Create a new directory with a protected DACL. Never change an existing DACL."""
+    path = Path(path)
+    sid = current_user_sid()
     if path.exists():
         # Existing directories must already have an explicitly protected DACL.
         script = (
@@ -295,69 +301,30 @@ def pg_command(runtime, name, *args, input_text=None, timeout=90):
 
 
 def initdb_with_password(runtime, cluster, password):
-    """Supply initdb's password through a private, local, one-use named pipe.
+    """Hand off the password over a bounded local pipe and contain initdb's children."""
+    from deployment.windows_initdb_pipe import PasswordPipe
+    from deployment.windows_process import owned_process
+    from deployment.native_stages import stage
 
-    Windows initdb's console password prompt does not reliably read redirected
-    stdin. No plaintext password file or command-line argument is created.
-    """
-    class SecurityAttributes(ctypes.Structure):
-        _fields_ = [("length", wintypes.DWORD), ("descriptor", ctypes.c_void_p),
-                    ("inherit", wintypes.BOOL)]
-
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
-    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
-    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
-    descriptor = ctypes.c_void_p()
-    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            "D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)", 1, ctypes.byref(descriptor), None):
-        raise NativeError("Could not secure the initialization pipe.")
-    kernel.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-        wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
-        ctypes.POINTER(SecurityAttributes)]
-    kernel.CreateNamedPipeW.restype = wintypes.HANDLE
-    kernel.ConnectNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
-    kernel.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-                                 ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel.LocalFree.argtypes = [ctypes.c_void_p]
     name = r"\\.\pipe\xaciona-init-" + secrets.token_hex(24)
-    attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+    deadline = time.monotonic() + 120
+    pipe = None
     try:
-        # Outbound, first instance only, reject remote clients.
-        handle = kernel.CreateNamedPipeW(name, 0x00000002 | 0x00080000, 0x00000008,
-                                         1, 4096, 4096, 0, ctypes.byref(attributes))
+        pipe = PasswordPipe(name, current_user_sid())
+        args = [str(Path(runtime) / "bin/initdb.exe"), "-D", str(cluster), "-U", "postgres",
+                "--auth=scram-sha-256", "--pwfile=" + name, "--locale=C", "--encoding=UTF8"]
+        # Restricted children can inherit stdout pipes, keeping communicate() blocked.
+        with tempfile.TemporaryFile() as output, owned_process(args, stdin=subprocess.DEVNULL,
+                stdout=output, stderr=output, creationflags=subprocess.CREATE_NO_WINDOW) as process:
+            with stage("PostgreSQL initialization password handoff"):
+                pipe.send(password, process, deadline)
+            with stage("PostgreSQL initdb completion"):
+                code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+            return subprocess.CompletedProcess(args, code)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+            raise NativeError("Private initdb timed out; preserve the incomplete cluster.") from None
+        raise NativeError(f"Private initdb initialization failed: {exc} Preserve the incomplete cluster.") from None
     finally:
-        kernel.LocalFree(descriptor)
-    if handle == wintypes.HANDLE(-1).value:
-        raise NativeError("Could not create the initialization pipe.")
-
-    def send():
-        connected = kernel.ConnectNamedPipe(handle, None)
-        if not connected and ctypes.get_last_error() != 535:  # already connected
-            return
-        data = (password + "\n").encode("ascii")
-        written = wintypes.DWORD()
-        kernel.WriteFile(handle, data, len(data), ctypes.byref(written), None)
-
-    thread = threading.Thread(target=send, daemon=True)
-    thread.start()
-    try:
-        # initdb can launch a restricted child on Windows. Pipes inherited by
-        # that child can otherwise keep communicate() waiting after a timeout.
-        with tempfile.TemporaryFile() as output:
-            try:
-                result = subprocess.run([str(Path(runtime) / "bin/initdb.exe"), "-D", str(cluster),
-                    "-U", "postgres", "--auth=scram-sha-256", "--pwfile=" + name,
-                    "--locale=C", "--encoding=UTF8"], stdin=subprocess.DEVNULL,
-                    stdout=output, stderr=output, timeout=120,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            except subprocess.TimeoutExpired:
-                raise NativeError("Private initdb timed out; preserve the incomplete cluster.") from None
-            output.seek(0)
-            result.stdout = output.read(65536).decode(errors="replace")
-            return result
-    finally:
-        kernel.CloseHandle(handle)
-        thread.join(timeout=2)
+        if pipe is not None:
+            pipe.close()

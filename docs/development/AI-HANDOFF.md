@@ -90,7 +90,7 @@ Do not invent thresholds, owners, rotation schedules, TLS policy, retention peri
 
 ## 4. Repository and host environment
 
-- Windows working tree: `C:\Users\Darshvici\StudioProjects\Xaciona`.
+- Windows working tree: `<repository-root>`.
 - Shell: PowerShell.
 - Python environment: `.venv\Scripts\python.exe` (operator reports Python 3.14.11).
 - PostgreSQL utilities: `C:\Program Files\PostgreSQL\18\bin`.
