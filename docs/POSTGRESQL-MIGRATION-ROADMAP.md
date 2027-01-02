@@ -63,7 +63,7 @@ authenticated owner decision for the exact change window and target.
 | PG-6 | File management, polls and attachment migration | High | **Complete with documented PG-6.3 waiver:** five unavailable historical file payloads were not transferred; metadata and message relationships were preserved. Exact missing identities are reconciled in PG-9.3. |
 | PG-7 | Security Layers 2–6 database migration | Critical | **Complete — staging accepted** |
 | PG-8 | [Connection pooling and database optimization](PG-8-POSTGRESQL-OPTIMIZATION.md) | High | **Completed — staging accepted** |
-| PG-9 | SQLite-to-PostgreSQL migration utility and operational readiness | Critical | **In progress** — PG-9.1–PG-9.3 accepted, PG-9.4 blocked, PG-9.5 disposable technical testing passed, PG-9.6 pending. |
+| PG-9 | SQLite-to-PostgreSQL migration utility and operational readiness | Critical | **In progress** — PG-9.1–PG-9.3 accepted, PG-9.4 blocked, PG-9.5 soak stability accepted with latency issue open, PG-9.6 pending. |
 | PG-10 | Full regression testing and production cutover | Critical | **WP-10 engineering milestone accepted** — disposable migration and cutover tooling rehearsed. An owner-authorized offline WP-7 capture has now been migrated and restored with the limitations below. Production authorization remains outstanding. |
 | PG-11 | PostgreSQL backup and recovery management | High | **Implemented and synthetic recovery tested** — WP-10 milestone accepted. Operational policies remain owner-controlled. |
 | PG-12 | SQLite legacy-mode retirement (optional) | Medium | **Deferred / optional** |
@@ -76,7 +76,7 @@ authenticated owner decision for the exact change window and target.
 | PG-9.2 | Full application runtime acceptance on a generated disposable PostgreSQL clone using `xaciona_app` | **Accepted.** 22 passed, zero failures/errors/skips; disposable clone verified migrations `0001`–`0008`; zero known runtime gaps. |
 | PG-9.3 | PostgreSQL backup/restore, key and durable-data continuity, historical PG-6 waiver identity reconciliation, controlled pool recovery | **Accepted.** Final backup/restore report `PG93-recovery-20261228-112903-965-f1949fd1bc2d.json` returned `passed`; restart report `PG93-restart-drill-20261228-110915-809-ce094c86da33.json` returned `passed`. |
 | PG-9.4 | Operational readiness: service health, credential lifecycle, monitoring, alerts, diagnostics, capacity and runbooks | **BLOCKED** — host remediation, live evidence and operator approval remain pending. The WP-3 hard-link failures are historical. |
-| PG-9.5 | HTTP/WebSocket application load and soak testing | **Disposable technical testing passed** — 5-, 15-, 30- and 60-minute runs. Operational acceptance remains gated. |
+| PG-9.5 | HTTP/WebSocket application load and soak testing | **Soak stability accepted** for the provenance-bound 60-minute disposable run only. Higher latency remains open; broader operational acceptance is not established. |
 | PG-9.6 | Consolidated PG-9 acceptance and migration closure | **Blocked** pending accepted prerequisite evidence and owner sign-off. |
 
 ### PG-9.4 subphase status
@@ -113,7 +113,7 @@ The operator-controlled restart drill passed. It proved the postmaster start tim
 - Complete all eight non-destructive PG-9.4.6 drills and the consolidated PG-9.4 acceptance review.
 - Do not treat source implementation or synthetic unit-test fixtures as host acceptance.
 
-### PG-9.5 — Technical testing completed, acceptance pending
+### PG-9.5 — Soak stability accepted for the specified disposable run
 
 - Exercise representative HTTP APIs and WebSocket messaging end-to-end.
 - Test concurrent users, message fanout, upload/download workflows and group activity.
@@ -242,7 +242,7 @@ The dated milestones below retain their historical status at the time of each re
 | Gate | Implemented and tested | Operational decision |
 |---|---|---|
 | PG-9.4 | Partial Windows host metadata refreshed; existing tooling and disposable checks available | Blocked. Named runtime and operator identities, approved policies, live verification, alert delivery and eight accepted drills are outstanding. |
-| PG-9.5 | Disposable 5-, 15-, 30- and 60-minute workloads passed | Technical evidence reviewed. Formal approval and binding of the reports to the approved target and application version remain pending. |
+| PG-9.5 | Disposable 5-, 15-, 30- and 60-minute workloads passed | Owner accepted soak stability for the provenance-bound 60-minute run only. Higher latency remains open. |
 | PG-9.6 | Offline example-manifest preflight ran and rejected missing identity and approval bindings | Blocked until actual accepted evidence and OA-6 sign-off are supplied. |
 | PG-12 | [Dependency inventory](SQLITE-RETIREMENT-INVENTORY.md) reviewed | Blocked. Supported installation inventory, cutover and recovery acceptance remain unknown or pending. |
 
@@ -266,3 +266,28 @@ evidence binding before operational acceptance.
 | 15 minutes | 900.258 | 51,085 | `b05092165e56345b047b138dc200649d79b2528e4655b6209e1d732dec59119f` |
 | 30 minutes | 1,800.279 | 91,630 | `27549efa43684f4d7b9ca11ad8d12533dec1d483387f2f14fd4906b61d18940a` |
 | 60 minutes | 3,600.303 | 218,329 | `dcfeb80a58020c3158555c719a476762fd655e37a62f50b61ee687269647def6` |
+
+### PG-9.5 provenance-bound soak — 2 January 2027
+
+The new disposable 60-minute, eight-worker run passed on PostgreSQL 18.7.
+It measured 3,601.138 seconds, 57,352 successful operations, zero failed
+operations and zero socket errors. The checkout was clean at the start and end
+on commit `cadab3a397ee713979963e7b524dce01ca5751ca`.
+The report SHA-256 is
+`15485e481aa9f78b6548267ff110748eaafed461c6a28115f0e03a2c3022c800`.
+The original report is retained in the local `artifacts/pg95-results` directory.
+On 2 January 2027 the project owner accepted **soak stability only** for this
+report, commit `cadab3a397ee713979963e7b524dce01ca5751ca`, disposable database
+`xaciona_pg95_load_29290dd5e4ec_test`, system identifier
+`7726234536320757040`, and a 3,600-second minimum. The scoped record is in
+the protected local PG9-Operations directory as
+`PG95-Operational-Acceptance-cadab3a-20270102.json`.
+
+**Open performance issue.** Compared with `wp10-8w-3600.json`, P95 history
+latency rose from 268.033 to 756.867 ms, security-status latency from 35.355
+to 94.168 ms, and group fan-out latency from 26.636 to 120.530 ms. The
+workloads differ in send pacing and the older report lacks commit and database
+provenance. The cause of the latency increases remains unconfirmed.
+
+This decision grants no production authorization or full operational
+acceptance for PG-9.6. Other gates remain unchanged.

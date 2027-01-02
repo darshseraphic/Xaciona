@@ -1,25 +1,50 @@
-# XACIONA Administrator Guide
+# XACIONA User and Administrator Guide
 
-This guide is for a **global server administrator** who operates a XACIONA installation. It describes the controls present in the current repository revision, including account administration, group management, restricted-file upload approvals, storage monitoring, Security Layers 2–6, and the current Phase 7.2 file policy.
+This guide covers everyday conversations and the tasks available to global server administrators. Group roles have a narrower scope. Start with the [README](../README.md) to install XACIONA.
 
 For deployment, see the [native Windows guide](WINDOWS-NATIVE-POSTGRESQL.md) or [Docker Compose guide](DOCKER-DEPLOYMENT.md). For the product overview, see [`README.md`](../README.md). For security controls, see the [security policy](../SECURITY.md) and [WebSocket security guide](WEBSOCKET-SECURITY.md).
 
 ## Contents
 
-1. [Administrator roles and responsibilities](#administrator-roles-and-responsibilities)
-2. [First launch and mandatory administrator 2FA](#first-launch-and-mandatory-administrator-2fa)
-3. [Where administrator tools are located](#where-administrator-tools-are-located)
-4. [Review join requests](#review-join-requests)
-5. [Create and manage accounts](#create-and-manage-accounts)
-6. [Create and manage groups](#create-and-manage-groups)
-7. [Review restricted-file upload requests](#review-restricted-file-upload-requests)
-8. [Operate the Server dashboard](#operate-the-server-dashboard)
-9. [Review Security & Rate Limits](#security--rate-limits)
-10. [Use Security Audit Logs](#use-security-audit-logs)
-11. [Moderate messages and manage conversations](#moderate-messages-and-manage-conversations)
-12. [Help users with account security](#help-users-with-account-security)
-13. [Backups, updates, and recovery](#backups-updates-and-recovery)
-14. [Current security limitations](#current-security-limitations)
+- [Sign in and use conversations](#sign-in-and-use-conversations)
+- [Share a file or create a poll](#share-a-file-or-create-a-poll)
+- [First launch](#first-launch-and-mandatory-administrator-2fa)
+- [Manage accounts](#create-and-manage-accounts)
+- [Manage groups](#create-and-manage-groups)
+- [Review restricted files](#review-restricted-file-upload-requests)
+- [Server dashboard](#operate-the-server-dashboard)
+- [Security audit logs](#use-security-audit-logs)
+- [Moderation](#moderate-messages-and-manage-conversations)
+- [Account security](#help-users-with-account-security)
+- [Backups and updates](#backups-updates-and-recovery)
+- [Limitations](#current-security-limitations)
+
+## Sign in and use conversations
+
+1. Open the address supplied by your administrator. Check the certificate
+   warning with the administrator before signing in.
+2. Sign in with your username and password. Complete the authenticator prompt
+   when required. If you have no account, submit a join request and wait for
+   an administrator to review it.
+3. Open **Messages**. Use the new-chat button to find a person, then select
+   **Chat**. Select an existing conversation to read its history.
+4. Type in the message box and select Send. Use the message action menu to
+   reply, react, star or report when those actions are available.
+5. Use **Search messages** in the conversation header to filter loaded messages.
+   Load earlier history when you need older messages.
+
+## Share a file or create a poll
+
+1. Open a conversation where you can post.
+2. Select the plus button beside the message box. Choose **File**, **Picture**,
+   **Document** or **Music**, then select the item on your device.
+3. If approval is required, submit the request and wait for an administrator.
+   Select the same file again if the upload prompt has closed and the approval
+   is still valid.
+4. To create a poll, choose **Poll**, enter the question and options, and
+   follow the dialog. Open a poll in the conversation to vote.
+5. Use **Media** to browse shared media, documents and links. Access still
+   depends on conversation permissions.
 
 ## Administrator roles and responsibilities
 
@@ -38,16 +63,45 @@ Global server administrators must have authenticator-app TOTP enabled. The backe
 
 ## First launch and mandatory administrator 2FA
 
-1. Start the server using `start.bat` on Windows or `./start.sh` on Linux/macOS.
-2. On a new database, `run.py` prompts in the terminal for the first administrator username and password.
-3. Open the HTTPS address printed by the launcher. For the default HTTPS mode, the local address is normally `https://localhost:8484`; other devices use the LAN address printed in the terminal.
-4. Sign in with the first administrator credentials.
-5. Complete authenticator-app enrollment when prompted. Scan the QR code with a TOTP-compatible authenticator app, enter the current six-digit code, and securely save the one-time recovery codes shown after enrollment.
-6. Keep at least one unused recovery code in a protected offline location. Recovery codes are single-use and are not shown again after the enrollment screen closes.
+1. On native Windows, double-click `start.bat`. On first setup, the launcher
+   prepares its Python environment and private PostgreSQL installation; this
+   may require an internet connection to download and verify the database
+   runtime. Follow the console prompts to create the first administrator.
+   There is no default administrator password. On Docker Compose, follow the
+   [deployment guide](DOCKER-DEPLOYMENT.md) and run the first-admin command
+   for the installation's project name.
+2. During native Windows setup, some prompts depend on the current machine and
+   network:
+   - The launcher may request Windows administrator consent to add the managed
+     `xaciona.local` hosts entry.
+   - It may display the installation CA fingerprint and ask you to type
+     `TRUST` before the local certificate is trusted.
+   - Windows Firewall may ask to allow access on a private network. Public
+     network access requires separate, explicit consent; do not enable it
+     unless that exposure is intended.
+3. When setup completes, use the HTTPS address printed by the launcher. The
+   native Windows addresses are:
+   - `https://xaciona.local:8484/` — normal host address.
+   - `https://xaciona.localhost:8484/` — local fallback address on the host.
+   - `https://<LAN-IP>:8484/` — LAN address, when LAN verification succeeds.
 
-Do not disable or remove the only functioning global administrator account. Keep a second active administrator available for continuity where practical.
+   `http://xaciona.local:8484/` redirects to HTTPS when the wildcard listener
+   is active. For a local Compose installation, use the loopback address in
+   the deployment guide. Configure trusted HTTPS before remote use.
+4. Sign in with the administrator credentials.
+5. Complete authenticator enrollment when prompted. Scan the QR code with a
+   TOTP-compatible authenticator, enter the current code, and store the
+   one-time recovery codes in a protected offline location.
+6. Keep a second active administrator available when practical. Recovery codes
+   are single-use and are shown only once.
 
-See [administrator authentication controls](../SECURITY.md#6-mandatory-administrator-2fa-and-sensitive-actions) for mandatory enrollment, recovery-code handling, sensitive-action verification, and offline recovery.
+The Windows prompts are conditional: existing certificate trust, hostname
+configuration and network/firewall state affect which ones appear. The launcher
+prints the working address and, when available, the LAN URL and public CA
+fingerprint. For onboarding another device, follow [Connect another device over
+the LAN](#connect-another-device-over-the-lan).
+
+See [administrator authentication controls](../SECURITY.md#6-mandatory-administrator-2fa-and-sensitive-actions) for mandatory enrollment, recovery-code handling and sensitive-action verification.
 
 ## Where administrator tools are located
 
@@ -194,7 +248,8 @@ The Users table displays account file counts and total bytes, accessible groups/
 
 ### Security & Rate Limits
 
-This is an observability panel, not a policy editor. It displays fixed backend request/failure policies, active cooldowns, recent throttling events, and rate-limit store status. Administrators cannot disable the core login/2FA protections, change thresholds, or manually clear cooldowns from this panel in this release. Rate-limit telemetry has a 30-day retention policy.
+This is an observability panel, not a policy editor. It displays fixed backend request/failure policies, active cooldowns, recent throttling events, and rate-limit store status. Administrators cannot disable the core login/2FA protections, change thresholds, or manually clear cooldowns from this panel in this release. Rate-limit telemetry has a 30-day retention policy. This is separate from
+internal rate-limit bucket retention, which is seven days.
 
 See [rate-limit controls](../SECURITY.md#5-persistent-rate-limiting-and-brute-force-protection) for the enforced budgets and cooldown behavior.
 
@@ -212,7 +267,7 @@ In **Settings → Server → Security Audit Logs**, global administrators can:
 
 The central audit trail has a 365-day retention policy. New events are linked with an HMAC-SHA-256 chain and signed checkpoints. The audit console intentionally does not provide controls to edit or delete historical audit records. Audit generation, severity classification, privacy filtering, integrity checks, and retention are automated; administrators review, acknowledge, and export records.
 
-Keep `data/audit.key` protected and back it up with the exact matching `data/officechat.db` snapshot. If the key is missing, replaced, or an integrity check fails, do not generate a new key to make the error disappear. Preserve the database and key files, stop the server if necessary, and restore the matched backup set or investigate the integrity incident. See [audit integrity controls](../SECURITY.md#audit-integrity).
+Keep the audit key protected and back it up with the exact matching database snapshot. If the key is missing, replaced, or an integrity check fails, do not generate a new key to make the error disappear. Preserve the database and key files, stop the server if necessary, and restore the matched backup set or investigate the integrity incident. See [audit integrity controls](../SECURITY.md#audit-integrity).
 
 The existing Layer 6 coverage is not exhaustive for all file and application events. Security Layer 7 file-validation outcomes are expected to expand that coverage as later phases are implemented.
 
@@ -240,7 +295,7 @@ From a conversation row, right-click on desktop or long-press on mobile and sele
 
 ### Administrator 2FA and recovery codes
 
-Global administrators must retain TOTP. When a user enables TOTP, XACIONA generates twelve one-time recovery codes. The codes are shown once; users should store them securely and never send them to an administrator. Only hashes are stored in SQLite.
+Global administrators must retain TOTP. When a user enables TOTP, XACIONA generates twelve one-time recovery codes. The codes are shown once; users should store them securely and never send them to an administrator. Recovery codes are stored as hashes.
 
 For an administrator password reset, use **People** or **Manage Accounts**, set the new password, and enter the acting administrator's current six-digit authenticator code. The target account's sessions are revoked.
 
@@ -252,57 +307,150 @@ Users manage their own sessions under **Settings → Account → Active Sessions
 
 ### Lost administrator authenticator and recovery codes
 
-There is no remote 2FA reset endpoint. If an administrator loses both the authenticator and all unused recovery codes, an operator with direct filesystem/database access must stop XACIONA, make a protected backup, and use the local-only helper:
+There is no remote 2FA reset endpoint. First check for an unused recovery code
+or another functioning global administrator. If both factors are lost, stop
+XACIONA and make a protected backup before any offline recovery.
+
+For a **legacy SQLite** installation, an authorized operator can run the local
+helper interactively from the project directory, replacing the placeholder
+with the account username.
 
 ```sh
 python tools/recover_admin_2fa.py --username <username>
 ```
 
-Follow the exact interactive confirmation requested by the tool. Restart XACIONA and have the administrator sign in with their password and re-enroll TOTP. Do not expose this script through an HTTP route. For the exact recovery scope and backup requirements, see [administrator authentication controls](../SECURITY.md#6-mandatory-administrator-2fa-and-sensitive-actions).
+The helper revokes the account's sessions and requires fresh enrollment.
+For PostgreSQL installations, verify the supported recovery procedure and
+database identity with the operator before attempting a reset. Do not run this
+SQLite-oriented helper against a different installation or expose it over HTTP.
 
 ## Backups, updates, and recovery
 
-### Back up the application data
+### Back up a native Windows installation
 
-1. Stop XACIONA cleanly (Ctrl+C in the terminal running the server).
-2. Copy the complete `data/` directory to an access-controlled backup location.
-3. Protect the backup with filesystem permissions and, preferably, full-disk or backup encryption.
-4. Store backups so database and key files come from the same snapshot.
+1. From the XACIONA project directory, stop the application and confirm that
+   the private database is stopped:
 
-At minimum, protect:
+   ```powershell
+   .\start.bat --stop
+   .\start.bat --status
+   ```
 
-```text
-data/
-├── officechat.db
-├── files/
-├── uploads_tmp/
-├── totp.key
-├── rate_limit.key
-├── audit.key
-├── cert.pem       (if generated/used)
-└── key.pem        (if generated/used)
-```
+2. Back up the **entire native installation home as one matching set**. The
+   default location is `%LOCALAPPDATA%\XACIONA\native-postgresql`. Include
+   the PostgreSQL cluster, application storage, protected credentials, TLS
+   material and installation metadata. If the installation uses a custom home,
+   back up that complete home instead. Use protected, encrypted backup storage.
+3. Preserve the matching Windows profile and its DPAPI recovery material
+   through your approved recovery process. A copied credential bundle alone
+   may not work under a different Windows identity.
+4. Record the matching project checkout location as part of the recovery
+   record. The native installation marker binds the installation to its
+   expected paths.
 
-`totp.key`, `rate_limit.key`, and `audit.key` serve different purposes. Losing `totp.key` can make existing encrypted authenticator secrets unusable. Losing or replacing `rate_limit.key` or `audit.key` while the associated database remains in place causes integrity protection to fail closed. Never regenerate keys to bypass an integrity error; restore the key with the matching database backup.
+### Restore a native Windows backup on the original PC
+
+1. Preserve any existing installation separately before restoring files.
+2. Restore the complete matching installation home to its original absolute
+   path. Restore it under the original Windows profile, with the matching
+   project checkout at its expected location.
+3. From that project directory, run the preparation check:
+
+   ```powershell
+   .\start.bat --prepare-postgresql
+   ```
+
+4. Start XACIONA with `.\start.bat` and verify administrator sign-in, TOTP,
+   messages, file access and audit integrity before reopening normal access.
+
+Follow the [native recovery procedure](WINDOWS-NATIVE-POSTGRESQL.md) for the
+installation-specific checks and recovery details.
+
+**Restoring to a different PC is not an established portable procedure.** The
+native installation marker is path-bound and protected credentials use Windows
+CurrentUser DPAPI. Copying the installation directory to another computer is
+not sufficient to guarantee recovery. A full-home restore to a different
+physical PC has not been established by the documented tests; do not treat a
+simple directory copy as a verified migration or recovery plan.
+
+### Back up Compose or externally managed PostgreSQL
+
+1. Arrange a maintenance window and stop application writes and background
+   activity. Identify the database, file storage, matching security keys and
+   protected configuration for the same recovery point.
+2. Use the [PG-11 backup procedure](PG11-BACKUP-OPERATIONS.md) with a separately
+   authorized backup identity and protected configuration. Use PostgreSQL-native
+   backup tools for a running database. A copy of a live database directory
+   is not a consistent backup.
+3. Preserve the matching application volume and recovery material securely.
+   For a legacy SQLite installation, stop the application and copy its complete
+   data directory together.
+4. Restore only to a new, isolated disposable target using the documented
+   procedure. Verify database health, audit integrity, TOTP continuity and file
+   references before considering a separately approved recovery or cutover.
+
+Scheduling, retention, alert delivery and recovery ownership require explicit
+operational configuration and approval. Do not assume backups run automatically.
+Do not delete backups or regenerate keys to resolve a failure.
 
 ### Update the application
 
-1. Stop the server.
-2. Back up the current project and full `data/` directory.
-3. Replace application source files with the new release, preserving the runtime data directory.
-4. Do not copy an empty packaged `data/` directory over the live one.
-5. Restart using `start.bat` or `start.sh`.
-6. Check the server console for startup and migration errors.
-7. Confirm the application opens and test sign-in, 2FA, messaging, uploads, and the relevant administrator views.
-
-Do not reset the database to resolve a migration issue. Preserve the original database and error output, then diagnose the migration or restore a matched backup.
+1. Stop writes and create a verified, matching backup as described above.
+2. Update the source while preserving the installation's data and keys.
+   For Compose, use the same project name and volumes when rebuilding.
+3. Start the application using its original deployment method. Review startup
+   and migration output.
+4. Verify sign-in, 2FA, messaging and file access before reopening access.
+5. If an upgrade fails, preserve the failed state. Review the
+   [cutover and rollback procedure](PG10-CUTOVER-AND-ROLLBACK.md) before restoring
+   or switching back, especially if the new database has accepted writes.
 
 ### Network and host configuration
 
-For LAN use, permit the configured TCP port through the server firewall and use the address printed by the launcher. The default HTTPS certificate is self-signed and will not automatically be trusted by client browsers. Use a trusted internal certificate for managed deployments.
+For native Windows LAN access, follow the [network and certificate instructions](WINDOWS-NATIVE-POSTGRESQL.md#automatic-private-lan-access). Review the installation CA fingerprint before trusting it on another device. For Compose, configure a trusted HTTPS reverse proxy and restrict access as described in the [deployment guide](DOCKER-DEPLOYMENT.md).
 
-If using a reverse proxy, configure `XACIONA_ALLOWED_HOSTS` and `XACIONA_TRUSTED_PROXY_CIDRS` narrowly. Do not trust arbitrary forwarded headers. See [request security controls](../SECURITY.md#7-host-origin-csrf-and-first-run-protections).
+#### Connect another device over the LAN
 
+1. Start XACIONA on the Windows host and wait for the launcher to finish its
+   LAN checks. Copy the HTTPS LAN URL printed by the launcher, for example
+   `https://<LAN-IP>:8484/`.
+2. On the phone or other PC, obtain the **public CA certificate** from
+   `http://<LAN-IP>:8484/xaciona-ca.cer`, or transfer that public certificate
+   through another trusted channel.
+3. Compare the certificate's SHA-256 fingerprint with the fingerprint
+   independently displayed by the XACIONA host. Do not install or trust the
+   certificate unless the fingerprints match. Downloading a certificate over
+   HTTP by itself does not prove that the certificate is authentic.
+4. Install the public CA certificate using the device's certificate/trust
+   settings. On iOS, enable full trust for the installed certificate when the
+   device requires it.
+5. Open the HTTPS LAN URL from step 1 and sign in.
+
+Only the **public CA certificate** is distributed to client devices. Never
+copy or transfer the CA private key, server private key, or credential bundle.
+Some organization-managed Android and iOS devices prohibit user-installed
+certificate authorities. Device-specific screens and compatibility vary and
+have not been verified for every phone or operating-system version; follow the
+device owner's security policy if certificate installation is blocked.
+
+If using a reverse proxy, configure `XACIONA_ALLOWED_HOSTS` narrowly. Use
+`XACIONA_TRUSTED_PROXY_IPS` for the Compose server proxy and
+`XACIONA_TRUSTED_PROXY_CIDRS` for application-level client-address trust. Do not
+trust arbitrary forwarded headers. See [request security controls](../SECURITY.md#7-host-origin-csrf-and-first-run-protections).
+
+### Live delivery across workers
+
+1. Keep one application worker for the recommended deployment.
+2. If evaluating multiple workers, provision a dedicated Redis ACL account and
+   configure `XACIONA_REDIS_ENABLED`, `XACIONA_REDIS_URL` and
+   `XACIONA_WS_SHARED_CONNECTIONS` on every worker.
+3. Cross-worker delivery is off by default. Enabling `XACIONA_WS_PUBSUB`
+   also requires shared admission and the same database, Redis namespace and
+   rate-limit key across workers. Keep credentials in protected configuration.
+4. Test delivery and reconnection in an isolated environment. Redis admission
+   fails closed during outages. Pub/Sub notifications can be missed, so clients
+   refresh history. See [WebSocket security](WEBSOCKET-SECURITY.md) for setup,
+   limits and the single-worker recommendation.
 ## Current security limitations
 
 - XACIONA is not end-to-end encrypted. The server can access messages and uploaded files.

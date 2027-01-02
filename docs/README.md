@@ -8,14 +8,14 @@ start. The [administrator guide](GUIDE.md) covers first launch and daily use.
 - [Native Windows deployment](WINDOWS-NATIVE-POSTGRESQL.md)
 - [Docker Compose and external PostgreSQL](DOCKER-DEPLOYMENT.md)
 - [Administrator guide](GUIDE.md)
-- [Development setup](../README.md#14-development-setup-and-tests)
+- [Development setup](../README.md#development-and-documentation)
 
 ## Architecture and security
 
-- [Application and database architecture](../README.md#4-how-xaciona-works)
+- [Application and database architecture](../README.md#architecture-and-security-basics)
 - [Security policy and request protections](../SECURITY.md)
 - [WebSocket resource protection](WEBSOCKET-SECURITY.md)
-- [Configuration reference](../README.md#12-configuration-reference)
+- [Configuration reference](../README.md#configuration)
 
 ## PostgreSQL migration
 
@@ -48,6 +48,8 @@ start. The [administrator guide](GUIDE.md) covers first launch and daily use.
 - [Diagnostics tooling](../tools/diagnostics/README.md)
 
 ## Historical records
+
+- [Former README migration and CI notes](README-HISTORICAL-MIGRATION-NOTES.md)
 
 Historical reports retain their original results and time-specific decisions.
 Use the [roadmap](POSTGRESQL-MIGRATION-ROADMAP.md) for the current status.
