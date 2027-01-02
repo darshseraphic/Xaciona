@@ -16,6 +16,7 @@ import ipaddress
 import logging
 import os
 import threading
+import time
 from urllib.parse import parse_qsl, urlsplit
 from typing import Any
 
@@ -31,6 +32,7 @@ _MAX_CONNECTIONS = 16
 _CONNECT_TIMEOUT = 1.0
 _SOCKET_TIMEOUT = 1.0
 _KEY_RETENTION_SECONDS = 7 * 86400
+_WS_RECONNECT_AFTER = 0.0
 
 # All keys are supplied through KEYS; scripts never construct untrusted keys.
 _REQUEST_BUDGET_LUA = r"""
@@ -317,6 +319,15 @@ def websocket_lease(operation: str, user_hash: str, session_hash: str, lease: st
     Redis failure denies admission or renewal. Existing leases expire after
     60 seconds if a worker dies. Hashes are HMAC fingerprints, never cookies.
     """
+    global _WS_RECONNECT_AFTER
+    # The opt-in delivery service reconnects after outages. Shared admission
+    # remains fail-closed until the verified Redis connection is restored.
+    if (os.environ.get("XACIONA_WS_PUBSUB", "0").strip().lower() in {"1", "true", "yes", "on"}
+            and _ENABLED and not _AVAILABLE):
+        with _LOCK:
+            if not _AVAILABLE and time.monotonic() >= _WS_RECONNECT_AFTER:
+                _WS_RECONNECT_AFTER = time.monotonic() + 5
+                initialize()
     if operation not in {"acquire", "renew", "release"}:
         raise ValueError("Invalid WebSocket lease operation")
     _key("ws_user", user_hash)

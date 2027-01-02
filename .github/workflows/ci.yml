@@ -128,7 +128,7 @@ jobs:
           done
 
       - name: Run XACIONA browser unit tests
-        run: node --test tests/server-monitor-ui.test.js
+        run: node --test tests/server-monitor-ui.test.js tests/websocket-live-sync.test.js
 
   macos-compose-config:
     name: macOS Compose configuration

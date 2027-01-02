@@ -95,9 +95,13 @@ async def socket(ws: core.WebSocket):
         return
     session_id = auth_context["session"]["session_id"]
     try:
-        if not await core.hub.add(user["id"], session_id, ws, accept=True):
+        from ..ws_bus import bus
+        options = {"token_hash": auth_context["session"]["token_hash"]} if bus.hub is core.hub else {}
+        if not await core.hub.add(user["id"], session_id, ws, accept=True, **options):
             await ws.close(code=1008, reason="Connection limit reached")
             return
+        if bus.hub is core.hub:
+            await core.hub._send(ws, {"type": "sync_enabled"})
         # Capacity and refill period give 2 frames/second and 10 pings/minute.
         frames = TokenBucket(20, 10)
         heartbeats = TokenBucket(2, 12)

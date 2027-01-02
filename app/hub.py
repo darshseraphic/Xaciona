@@ -11,6 +11,7 @@ from .rate_limit import fingerprint
 from .ws_security import (WS_USER_CONNECTIONS, WS_SESSION_CONNECTIONS,
                           WS_OUTBOUND_QUEUE_SIZE, WS_OUTBOUND_QUEUE_BYTES, WS_SEND_TIMEOUT,
                           shared_connections_enabled)
+from .ws_bus import bus
 
 WS_LEASE_RENEW_SECONDS = 20
 
@@ -19,6 +20,7 @@ class Hub:
         self.conns: dict[int, set[WebSocket]] = {}
         self.session_conns: dict[str, set[WebSocket]] = {}
         self.socket_sessions: dict[WebSocket, tuple[int, str]] = {}
+        self._auth_hashes = {}
         self.presence_filter = None
         self._admission = asyncio.Lock()
         self._queues: dict[WebSocket, asyncio.Queue] = {}
@@ -68,7 +70,7 @@ class Hub:
         cleanup.add_done_callback(self._cleanup_tasks.discard)
         await asyncio.shield(cleanup)
 
-    async def add(self, user_id: int, session_id: str, ws: WebSocket, *, accept=False) -> bool:
+    async def add(self, user_id: int, session_id: str, ws: WebSocket, *, accept=False, token_hash=None) -> bool:
         # Check and register under one lock, including the optional shared lease.
         async with self._admission:
             if (self._shutting_down or ws in self.socket_sessions or
@@ -92,6 +94,8 @@ class Hub:
             self.conns.setdefault(user_id, set()).add(ws)
             self.session_conns.setdefault(session_id, set()).add(ws)
             self.socket_sessions[ws] = (user_id, session_id)
+            if token_hash:
+                self._auth_hashes[ws] = token_hash
             self._loops[ws] = asyncio.get_running_loop()
             self._queues[ws] = asyncio.Queue(maxsize=WS_OUTBOUND_QUEUE_SIZE)
             self._queued_bytes[ws] = 0
@@ -100,10 +104,16 @@ class Hub:
                 self._leases[ws] = lease
                 self._renewals[ws] = asyncio.create_task(self._renew(ws, lease))
         try:
-            if first:
+            if bus.hub is self:
+                try:
+                    await bus._sync_presence()
+                except Exception as exc:
+                    bus._warn("initial presence", exc)
+                bus.request_presence()
+            if first or bus.hub is self:
                 self._request_presence()
             else:
-                online = self.online_ids()
+                online = bus.online if bus.hub is self and bus.online is not None else self.online_ids()
                 visible = await asyncio.to_thread(self._visible_online, user_id, online)
                 await self._send(ws, {"type": "presence", "online": visible})
         except BaseException:
@@ -169,6 +179,7 @@ class Hub:
         if self.socket_sessions.get(ws) != (user_id, session_id):
             return
         self.socket_sessions.pop(ws, None)
+        self._auth_hashes.pop(ws, None)
         sockets = self.conns.get(user_id)
         if sockets is not None:
             sockets.discard(ws)
@@ -183,6 +194,8 @@ class Hub:
         self._queued_bytes.pop(ws, None)
         self._loops.pop(ws, None)
         self._closing.discard(ws)
+        if bus.hub is self:
+            bus.request_presence()
         tasks = [self._senders.pop(ws, None), self._renewals.pop(ws, None)]
         lease = self._leases.pop(ws, None)
         for task in tasks:
@@ -221,19 +234,24 @@ class Hub:
             task.exception()  # Retrieve failures even when no caller awaits it.
 
     async def broadcast_presence(self) -> None:
+        if bus.hub is self:
+            bus.request_presence()
         await asyncio.shield(self._request_presence())
 
     async def _broadcast_presence(self) -> None:
         while self._presence_dirty and not self._shutting_down:
             self._presence_dirty = False
-            online = self.online_ids()
+            online = bus.online if bus.hub is self and bus.online is not None else self.online_ids()
             # A socket added while a visibility query is running receives its
             # own initial presence. Do not deliver an older broadcast to it.
-            targets = {uid: tuple(self.conns.get(uid, ())) for uid in online}
-            for user_id in online:
+            targets = {uid: tuple(sockets) for uid, sockets in self.conns.items()}
+            for user_id in targets:
                 visible = await asyncio.to_thread(self._visible_online, user_id, online)
                 if self._presence_dirty or self._shutting_down:
                     break
+                if bus.hub is self:
+                    await bus.send_presence(user_id, visible, targets[user_id])
+                    continue
                 text, size = self._encode({"type": "presence", "online": visible})
                 for ws in targets[user_id]:
                     await self._send_encoded(ws, text, size)
@@ -270,6 +288,9 @@ class Hub:
             self._schedule_close(ws)
 
     async def send_to_users(self, user_ids, payload: dict) -> None:
+        if bus.hub is self:
+            await bus.notify(user_ids, payload)
+            return
         targets = [ws for uid in set(user_ids) for ws in tuple(self.conns.get(uid, ()))]
         if not targets:
             return
@@ -278,6 +299,9 @@ class Hub:
             await self._send_encoded(ws, text, size)
 
     async def send_to_all(self, payload: dict) -> None:
+        if bus.hub is self:
+            await bus.notify(None, payload)
+            return
         await self.send_to_users(list(self.conns), payload)
 
     async def _disconnect(self, targets: list[WebSocket]) -> None:
@@ -295,9 +319,13 @@ class Hub:
 
     async def kick_session(self, session_id: str) -> None:
         await self._disconnect(list(self.session_conns.get(session_id, ())))
+        if bus.hub is self:
+            await bus.publish({"kind": "kick_session", "session": fingerprint("ws_bus_session", session_id)})
 
     async def kick_user(self, user_id: int) -> None:
         await self._disconnect(list(self.conns.get(user_id, ())))
+        if bus.hub is self:
+            await bus.publish({"kind": "kick_user", "user": user_id})
 
     async def kick(self, user_id: int) -> None:
         await self.kick_user(user_id)
