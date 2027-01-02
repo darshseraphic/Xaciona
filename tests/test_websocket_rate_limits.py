@@ -107,7 +107,7 @@ def test_quota_failure_closes_without_storing_or_broadcasting(admin, monkeypatch
     group = next(g for g in admin.get("/api/groups").json() if g["name"] == "General")
     calls = []
 
-    def unavailable(*args):
+    def unavailable(*args, **kwargs):
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(websocket, "consume_request_budgets", unavailable)
@@ -210,11 +210,11 @@ def test_slow_quota_lookup_does_not_block_other_socket(admin, monkeypatch):
     entered, release = threading.Event(), threading.Event()
     original = websocket.consume_request_budgets
 
-    def delayed(budgets):
+    def delayed(budgets, **kwargs):
         entered.set()
         if not release.wait(15):
             raise RuntimeError("Test quota lookup timed out")
-        return original(budgets)
+        return original(budgets, **kwargs)
 
     monkeypatch.setattr(websocket, "consume_request_budgets", delayed)
     group = next(g for g in admin.get("/api/groups").json() if g["name"] == "General")
@@ -275,9 +275,28 @@ def test_websocket_transaction_cost_and_latency(admin, monkeypatch):
                     ws.receive_json()
             rejected_cost = len(transactions) - before
     # Pings still revalidate the session, but never use the persistent limiter.
-    assert costs == [3] * 6  # session, combined quota, message transaction
+    assert costs == [2] * 6  # session, combined quota and message transaction
     assert rejected_cost == 2  # session and combined quota
     assert ping_costs == [1]
     print(f"SQLite WS accepted transactions={costs}, rejected={rejected_cost}, "
           f"ping={ping_costs[0]}, ping_ms={ping_ms:.1f}, mean_ms={sum(latencies)/len(latencies):.1f}, "
           f"messages_per_second={1000*len(latencies)/sum(latencies):.1f}")
+
+
+def test_message_failure_rolls_back_quota(admin, monkeypatch):
+    from app.routes import websocket
+    token = admin.cookies.get("oc_session")
+    context = websocket.core.auth_context_from_token(token)
+    user, session = context["user"], context["session"]["session_id"]
+    group = next(g for g in admin.get("/api/groups").json() if g["name"] == "General")
+
+    def fail_store(*args, **kwargs):
+        raise RuntimeError("Synthetic storage failure")
+
+    monkeypatch.setattr(websocket.core, "store_message", fail_store)
+    with pytest.raises(RuntimeError, match="Synthetic storage failure"):
+        websocket._send_with_quota({"group_id": group["id"], "body": "rollback probe"}, user, session, token)
+    with db() as conn:
+        for scope, key in (("websocket_send_user", str(user["id"])), ("websocket_send_session", session)):
+            assert not conn.execute("SELECT 1 FROM rate_limit_buckets WHERE scope=? AND key_hash=?",
+                                    (scope, fingerprint(scope, key))).fetchone()
