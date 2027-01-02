@@ -66,6 +66,8 @@ async def lifespan(_: FastAPI):
         redis_available = core.initialize_redis_ephemeral()
         from .ws_security import validate_worker_configuration
         validate_worker_configuration(redis_available)
+        from .ws_bus import bus
+        await bus.start(core.hub)
         core.logger.info("XACIONA Redis ephemeral auth service available=%s", redis_available)
         core._upload_chunk_semaphore = asyncio.Semaphore(core.MAX_CONCURRENT_CHUNK_REQUESTS)
         core._signup_body_semaphore = asyncio.Semaphore(core.MAX_CONCURRENT_SIGNUP_BODIES)
@@ -91,6 +93,8 @@ async def lifespan(_: FastAPI):
         try:
             await core.hub.close_all()
         finally:
+            from .ws_bus import bus
+            await bus.stop()
             core._upload_chunk_semaphore = None
             core._signup_body_semaphore = None
             try:
