@@ -52,6 +52,37 @@ missed notification can therefore delay display until the next refresh.
 Delivery ordering across publishers is not guaranteed. Continue to use a
 single application worker in deployment until a separate approval is given.
 
+For a two-process verification, set `XACIONA_WS_PG_BIN` and
+`XACIONA_WS_OPENSSL` as described below and set `XACIONA_WS_REDIS_TEST_PORT`
+to the port of a dedicated disposable loopback Redis instance with an
+administrative default user. Run
+`python -m pytest tests/integration/test_websocket_pubsub.py -q`. The test
+creates a temporary ACL user and key prefix and removes them afterward.
+Never use a shared Redis instance. The test covers duplicate notifications,
+outage recovery, revoked membership and sessions, and crashed-worker presence.
+
+For three paired latency runs, use
+`python -m scripts.testing.ws_pubsub_latency --pg-bin <postgresql-18-bin> --openssl <openssl-executable> --redis-server <redis-server-executable>`.
+This starts disposable local services and compares same-worker delivery with
+opt-in cross-worker delivery using synthetic accounts. Results depend on the
+host and workload.
+
+The Windows local comparison used PostgreSQL 18, Redis 7, 10 senders and one
+observer, with 120 sequential sends per run. The observer was on the sender
+worker with Pub/Sub off and on a second worker with Pub/Sub on. Both modes
+used shared Redis admission. Three alternating pairs produced these results.
+
+| Run | Off P95 | On P95 | P95 overhead |
+| --- | ---: | ---: | ---: |
+| 1 | 54.22 ms | 75.93 ms | 40.04% |
+| 2 | 54.41 ms | 73.14 ms | 34.42% |
+| 3 | 58.04 ms | 75.45 ms | 30.00% |
+
+These measurements include the extra worker and authorization work. They
+exceed the historical 20% target and do not establish production acceptance.
+Publication runs alongside local resolution to avoid delaying remote workers
+until all local recipients have been resolved.
+
 ## Verification
 
 `tests/test_websocket_security.py` exercises the local controls and a real WebSocket transport. The CI Redis job tests shared leases against a disposable Redis service. To run the PostgreSQL integration test locally, set `XACIONA_WS_PG_BIN` to the PostgreSQL 18 binary directory and `XACIONA_WS_OPENSSL` to the OpenSSL executable, then run `python -m pytest tests/integration/test_websocket_postgresql.py -q -s`. It creates and removes its own private cluster and never accepts an existing database target.
