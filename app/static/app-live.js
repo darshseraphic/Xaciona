@@ -14,7 +14,13 @@ async function syncLiveState() {
   if (liveSyncInProgress || !state.user) return;
   liveSyncInProgress = true;
   try {
+    const previousGroup = state.activeId;
     await Promise.all([refreshGroups(), refreshUsers()]);
+    if (previousGroup && !state.activeId) {
+      state.msgs.delete(previousGroup);
+      state.hasMore.delete(previousGroup);
+      renderConvo();
+    }
     const gid = state.activeId;
     if (gid) {
       const cached = state.msgs.get(gid) || [];

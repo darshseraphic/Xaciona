@@ -181,5 +181,8 @@ def test_two_workers_recover_and_authorize_notifications():
                                 if uid_a not in event["online"]:
                                     break
     finally:
+        keys = list(admin.scan_iter(match=prefix + ":*"))
+        if keys:
+            admin.delete(*keys)
         admin.execute_command("ACL", "DELUSER", username)
         admin.close()
