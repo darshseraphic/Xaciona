@@ -7,10 +7,49 @@ function setNet(ok) {
   n.textContent = ok ? "This network only" : "Reconnecting to the server";
 }
 
+// Pub/Sub can lose notifications during outages. Refresh the active history
+// from its newest page through the oldest cached message, including deletions.
+let liveSyncInProgress = false;
+async function syncLiveState() {
+  if (liveSyncInProgress || !state.user) return;
+  liveSyncInProgress = true;
+  try {
+    await Promise.all([refreshGroups(), refreshUsers()]);
+    const gid = state.activeId;
+    if (gid) {
+      const cached = state.msgs.get(gid) || [];
+      const cachedIds = new Set(cached.map(m => m.id));
+      const oldest = cached[0]?.id || 0;
+      const fresh = [];
+      let before, more = true;
+      while (more) {
+        const query = before ? `?before=${before}&limit=200` : "?limit=200";
+        const page = await api(`/api/groups/${gid}/messages${query}`);
+        fresh.push(...page.messages);
+        more = page.has_more && page.messages.length > 0;
+        const first = page.messages[0]?.id;
+        if (!more || !oldest || first <= oldest) break;
+        before = first;
+      }
+      if (state.activeId !== gid) return;
+      fresh.sort((a, b) => a.id - b.id);
+      const low = more ? (fresh[0]?.id || 0) : 0;
+      const high = fresh[fresh.length - 1]?.id || 0;
+      const newer = (state.msgs.get(gid) || []).filter(m => (m.id > high && !cachedIds.has(m.id)) || m.id < low);
+      state.msgs.set(gid, mergeById(newer, fresh));
+      state.hasMore.set(gid, more);
+      renderRows();
+      await loadMembers(gid);
+    }
+    if (state.user?.is_admin) await syncAdminJoinRequests(false);
+  } catch { /* Retry on the next interval or reconnect. */ }
+  finally { liveSyncInProgress = false; }
+}
+
 function connectSocket() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
   state.ws = ws;
-  let ping = null;
+  let ping = null, sync = null;
   ws.onopen = async () => {
     state.retry = 0; setNet(true);
     ping = setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 25000);
@@ -22,7 +61,11 @@ function connectSocket() {
   };
   ws.onmessage = (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
-    if (msg.type === "message") onIncoming(msg.message);
+    if (msg.type === "sync_enabled") {
+      if (!sync) sync = setInterval(() => { if (!document.hidden) syncLiveState(); }, 30000);
+      syncLiveState();
+    }
+    else if (msg.type === "message") onIncoming(msg.message);
     else if (msg.type === "message_refresh") {
       if (msg.group_id === state.activeId) refreshMessageData(msg.group_id).catch(() => {});
     }
@@ -53,6 +96,7 @@ function connectSocket() {
   };
   ws.onclose = async () => {
     clearInterval(ping);
+    clearInterval(sync);
     if (state.closing || state.ws !== ws || !state.user) return;
     setNet(false);
     try { await api("/api/me", { quiet401: true }); }       // still signed in? then it's just the network

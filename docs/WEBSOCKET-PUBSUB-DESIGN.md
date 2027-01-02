@@ -29,6 +29,7 @@ clients refresh their active history and group list on reconnect and periodicall
 while connected to recover missed notifications. Presence is refreshed after
 reconnection and lease expiry.
 
-The feature is disabled by default. Existing limits and the single-worker
+The feature is disabled by default. See [WebSocket security](WEBSOCKET-SECURITY.md)
+for configuration and verification. Existing limits and the single-worker
 deployment recommendation remain unchanged. No PostgreSQL gate status changes
 are part of this work.

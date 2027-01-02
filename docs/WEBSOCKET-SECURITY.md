@@ -1,8 +1,7 @@
 # WebSocket Security – COMPLETED – ENGINEERING: Resource Protection
 
 **Status** **COMPLETED – ENGINEERING** for the controls described below.
-The recorded quiet-workload latency exceeded the initial overhead target, and
-cross-worker broadcasting remains a deployment limitation. See the verification
+The recorded quiet-workload latency exceeded the initial overhead target. See the verification
 results below before selecting a production topology.
 
 XACIONA applies the following limits to authenticated WebSocket connections.
@@ -28,7 +27,30 @@ Single-worker deployments use the local connection registry. For multiple worker
 
 All workers for one installation must share the same Redis key prefix, database and rate-limit key. Redis needs `EVAL`, `TIME`, `ZREMRANGEBYSCORE`, `ZCARD`, `ZSCORE`, `ZADD`, `ZREM` and `EXPIRE` for the lease script, plus commands required by the enabled authentication cache.
 
-Shared admission fails closed if Redis is unavailable. Leases renew every 20 seconds and expire after 60 seconds if a worker disappears. The existing in-process message and presence broadcasts remain local to each worker, so use a single worker for complete real-time delivery until a cross-worker broadcast mechanism is deployed. Session revalidation continues on each accepted event and during idle periods.
+Shared admission fails closed if Redis is unavailable. Leases renew every 20 seconds and expire after 60 seconds if a worker disappears. Session revalidation continues on each accepted event and during idle periods.
+
+### Optional cross-worker delivery
+
+`XACIONA_WS_PUBSUB=1` enables Redis Pub/Sub delivery. It defaults to `0` and
+requires `XACIONA_WS_SHARED_CONNECTIONS=1` and the Redis settings above on
+every worker. The dedicated Redis ACL also needs `PUBLISH`, `SUBSCRIBE`,
+`UNSUBSCRIBE`, `SADD`, `SMEMBERS`, `DEL` and `ZRANGEBYSCORE`, access to
+the `<prefix>:ws:events:v1` channel and `<prefix>:{ws-presence}:*` keys.
+Use the same database, Redis prefix and rate-limit key across workers.
+
+Events contain identifiers only. Each worker checks current sessions and
+membership and reloads message data with viewer-specific privacy rules.
+Revocations close matching sockets; presence uses renewed 45-second Redis
+entries and a 10-second reconciliation cycle. A crashed worker's presence
+expires automatically. Redis failures are logged without connection details.
+Committed messages remain in the database, and subscribers reconnect with
+bounded backoff. Shared admission remains fail-closed during an outage.
+
+Pub/Sub is transient. Browsers reconnect and refresh history, and when enabled
+also reconcile active history and lists every 30 seconds while visible. A
+missed notification can therefore delay display until the next refresh.
+Delivery ordering across publishers is not guaranteed. Continue to use a
+single application worker in deployment until a separate approval is given.
 
 ## Verification
 
@@ -44,7 +66,7 @@ Shared admission fails closed if Redis is unavailable. Leases renew every 20 sec
 | Redis and PostgreSQL outages, worker death | Opt-in `tests/integration/test_websocket_failure_recovery.py` |
 | Cross-process quota and admission | PostgreSQL and Redis integration tests |
 
-The live failure tests also require `XACIONA_WS_VALIDATION_REDIS_URL` pointing to a dedicated disposable loopback Redis instance. They wait for real lease expiry after terminating a verified test worker. Redis recovery currently requires restarting the affected application process after a Redis operation fails. Never point these tests at a shared or production service.
+The live failure tests also require `XACIONA_WS_VALIDATION_REDIS_URL` pointing to a dedicated disposable loopback Redis instance. They wait for real lease expiry after terminating a verified test worker. With Pub/Sub enabled, shared WebSocket admission retries Redis initialization after an outage. The default authentication-cache fallback still requires a process restart to re-enable Redis. Never point these tests at a shared or production service.
 
 For an isolated load run, provide that same Redis URL in the environment and run `python -m scripts.testing.ws_validation --pg-bin <postgresql-18-bin> --openssl <openssl-executable>`. The runner creates its own PostgreSQL cluster, seeds synthetic sessions and measures staged connections, delivery latency, database transactions and process resources. It reports aggregate values only. The load run uses a single application worker for message delivery. Use the integration tests for cross-worker admission.
 
@@ -73,4 +95,4 @@ The matched, settled 50-connection comparison used the historical pre-protection
 
 Concurrent PostgreSQL sends exposed a deadlock in conversation-state updates. Message writes now serialize per conversation on PostgreSQL. Presence visibility checks use batched read-only queries and run off the event loop. The privacy regression test compares the batched decisions with the existing per-user rules.
 
-Compose configuration validation does not establish container runtime acceptance. Run the Compose integration job and the macOS CI check on their supported hosts before release. Multi-worker admission is shared through Redis, while real-time broadcasting remains worker-local.
+Compose configuration validation does not establish container runtime acceptance. Run the Compose integration job and the macOS CI check on their supported hosts before release. Cross-worker broadcasting requires the explicit opt-in described above.
