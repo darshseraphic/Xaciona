@@ -382,3 +382,9 @@ privileged-role verifier entry points are
 | PG-9.5 | Owner-approved workload scope, minimum duration, target/application identity binding and operational acceptance of the historical results | Owner-controlled acceptance record. Suggested `%LOCALAPPDATA%\XACIONA\PG9-Operations\PG95-Operational-Acceptance.json`; reference it in the PG-9.6 manifest. |
 | PG-9.6 | Actual manifest with accepted PG-9.1 through PG-9.5 and OA-6 evidence, hashes, scope, target and approval references | Owner-supplied path passed to `pg96_acceptance.py --manifest`. Suggested `%LOCALAPPDATA%\XACIONA\PG9-Operations\PG96-Evidence.json`; the repository example is unapproved. |
 | PG-12 | Supported installation inventory, approved cutover and recovery/rollback evidence, and separate retirement approval | Owner-controlled release and recovery records. Suggested `%LOCALAPPDATA%\XACIONA\PG9-Operations\PG12-Retirement-Approval.json`. No retirement is authorized. |
+
+## Update: 2 January 2027 - data folder access
+
+Removed `CodexSandboxUsers` read access from the project `data` folder and
+disabled inheritance on it. Verified with `icacls`. The environment is a
+sandbox with sample data only. This does not approve or close PG-9.4.
