@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from fastapi import APIRouter
 from .. import main as core
 from ..request_security import same_origin_request, host_allowed, valid_csrf_pair
@@ -9,7 +11,7 @@ from ..ws_security import TokenBucket, WS_MAX_MESSAGE_BYTES
 
 router = APIRouter()
 
-def _process_send(msg, fresh, session_id, token):
+def _process_send(msg, fresh, session_id, token, connection=None):
     gid = msg.get("group_id")
     body = str(msg.get("body", "")).strip()
     reply_to_id = msg.get("reply_to_id")
@@ -18,15 +20,15 @@ def _process_send(msg, fresh, session_id, token):
     error = None
     ids: list[int] = []
     stored = None
-    with core.db() as c:
+    with (core.db() if connection is None else nullcontext(connection)) as c:
         # Recheck the exact session immediately before the state-changing
         # operation, not merely the user account or socket registration.
         valid = c.execute(
-            "SELECT 1 FROM sessions WHERE session_id=? AND token_hash=? AND user_id=? AND expires_at>?",
+            "SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id "
+            "WHERE s.session_id=? AND s.token_hash=? AND s.user_id=? AND s.expires_at>? AND u.is_active=1",
             (session_id, core.hash_token(token), fresh["id"], core.now()),
         ).fetchone()
-        active_user = c.execute("SELECT is_active FROM users WHERE id=?", (fresh["id"],)).fetchone()
-        if not valid or not active_user or not active_user["is_active"]:
+        if not valid:
             return None, [], None, False
         g = c.execute("SELECT * FROM groups WHERE id = ?", (gid,)).fetchone() if isinstance(gid, int) else None
         role = core.role_of(c, gid, fresh["id"]) if g else None
@@ -48,6 +50,26 @@ def _process_send(msg, fresh, session_id, token):
             stored = core.store_message(c, gid, fresh["id"], body, reply_to_id=reply_to_id)
             ids = core.member_ids(c, gid)
     return error, ids, stored, True
+
+
+class _QuotaUnavailable(Exception):
+    pass
+
+
+def _send_with_quota(msg, fresh, session_id, token):
+    # Keep quota enforcement and message storage in one transaction. A denied
+    # request exits normally so the quota audit event is committed.
+    with core.db() as c:
+        try:
+            retry = consume_request_budgets((
+                ("websocket_send_user", str(fresh["id"])),
+                ("websocket_send_session", session_id),
+            ), connection=c)
+        except Exception as exc:
+            raise _QuotaUnavailable from exc
+        if retry:
+            return retry, None
+        return 0, _process_send(msg, fresh, session_id, token, c)
 
 
 @router.websocket("/ws")
@@ -156,19 +178,15 @@ async def socket(ws: core.WebSocket):
                                            "message": f"Messages are limited to {core.MAX_MESSAGE_CHARS} characters"})
                 continue
             try:
-                retry = await core.asyncio.to_thread(consume_request_budgets, (
-                    ("websocket_send_user", str(fresh["id"])),
-                    ("websocket_send_session", session_id),
-                ))
-            except Exception as exc:
-                core.logger.warning("WebSocket message quota unavailable (%s)", type(exc).__name__)
+                retry, result = await core.asyncio.to_thread(_send_with_quota, msg, fresh, session_id, token)
+            except _QuotaUnavailable as exc:
+                core.logger.warning("WebSocket message quota unavailable (%s)", type(exc.__cause__).__name__)
                 await core.hub.disconnect(ws, code=1013, reason="Message quota unavailable")
                 return
             if retry:
                 await core.hub.disconnect(ws, code=1013, reason=f"Message rate exceeded; retry in {retry}s")
                 return
-            error, ids, stored, authorized = await core.asyncio.to_thread(
-                _process_send, msg, fresh, session_id, token)
+            error, ids, stored, authorized = result
             if not authorized:
                 await core.hub.disconnect(ws, code=1008)
                 return

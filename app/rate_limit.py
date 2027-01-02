@@ -6,6 +6,7 @@ rate-limit buckets or security-event records.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import hmac
 import json
@@ -261,7 +262,7 @@ def consume_request_budget(scope: str, raw_key: str, limit: int, period_seconds:
 
 
 def consume_request_budgets(budgets: Iterable[tuple[str, str]], *,
-                            timestamp: int | None = None) -> int:
+                            timestamp: int | None = None, connection=None) -> int:
     """Consume configured request policies together, using one transaction.
 
     A rejected request consumes no tokens from the other buckets. Locks are
@@ -280,16 +281,28 @@ def consume_request_budgets(budgets: Iterable[tuple[str, str]], *,
     ts = int(timestamp if timestamp is not None else time.time())
     pending = []
     retry = 0
-    with db() as c:
+    # A caller may include quota consumption in its own fresh transaction.
+    # It must commit even on denial so the audit event is retained.
+    with (db() if connection is None else nullcontext(connection)) as c:
         # SQLite needs the writer reservation before reading. PostgreSQL
         # starts a transaction on the first statement and uses the individual
         # advisory locks below, avoiding the global BEGIN IMMEDIATE lock.
         if getattr(get_database_backend(), "name", "") != "postgresql":
             c.execute("BEGIN IMMEDIATE")
-        for scope, key, limit, period in sorted(entries):
+        ordered = sorted(entries)
+        for scope, key, _, _ in ordered:
             _lock_rate_limit_bucket(c, scope, key)
-            row = c.execute("SELECT tokens,updated_at FROM rate_limit_buckets WHERE scope=? AND key_hash=?",
-                            (scope, key)).fetchone()
+        # Read the locked buckets together to avoid one database round trip
+        # per bucket. Only the placeholder count is constructed dynamically.
+        predicates = " OR ".join("(scope=? AND key_hash=?)" for _ in ordered)
+        keys = tuple(value for scope, key, _, _ in ordered for value in (scope, key))
+        rows = c.execute(
+            "SELECT scope,key_hash,tokens,updated_at FROM rate_limit_buckets WHERE " + predicates,
+            keys,
+        ).fetchall()
+        existing = {(row["scope"], row["key_hash"]): row for row in rows}
+        for scope, key, limit, period in ordered:
+            row = existing.get((scope, key))
             previous = int(row["updated_at"]) if row else ts
             tokens = (min(float(limit), max(0.0, float(row["tokens"]) +
                       max(0, ts - previous) * limit / period)) if row else float(limit))
@@ -303,12 +316,14 @@ def consume_request_budgets(budgets: Iterable[tuple[str, str]], *,
                     _event(c, scope, key, "request_throttled", retry, None,
                            metadata={"limit": limit, "period_seconds": period}, timestamp=ts)
             return retry
-        for scope, key, tokens, updated, _, _ in pending:
-            c.execute(
-                "INSERT INTO rate_limit_buckets (scope,key_hash,tokens,updated_at,window_started_at,counter,consecutive_failures,blocked_until,penalty_level) "
-                "VALUES (?,?,?,?,0,0,0,0,0) ON CONFLICT(scope,key_hash) DO UPDATE SET tokens=excluded.tokens,updated_at=excluded.updated_at",
-                (scope, key, tokens - 1, updated),
-            )
+        values = ",".join("(?,?,?,?,0,0,0,0,0)" for _ in pending)
+        parameters = tuple(value for scope, key, tokens, updated, _, _ in pending
+                           for value in (scope, key, tokens - 1, updated))
+        c.execute(
+            "INSERT INTO rate_limit_buckets (scope,key_hash,tokens,updated_at,window_started_at,counter,consecutive_failures,blocked_until,penalty_level) "
+            "VALUES " + values + " ON CONFLICT(scope,key_hash) DO UPDATE SET tokens=excluded.tokens,updated_at=excluded.updated_at",
+            parameters,
+        )
     return 0
 
 
