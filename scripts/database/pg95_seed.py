@@ -41,7 +41,7 @@ def main() -> None:
         for table in ("groups", "members", "user_settings", "sessions", "login_challenges",
                       "messages", "message_reactions", "message_stars", "message_user_hidden",
                       "message_user_deletions", "conversation_user_state", "files", "uploads",
-                      "polls", "poll_options", "poll_votes", "blocked_users", "group_member_events",
+                      "polls", "poll_options", "poll_votes", "blocked_users", "privacy_exceptions", "group_member_events",
                       "rate_limit_buckets"):
             conn.execute(sql.SQL("GRANT SELECT,INSERT,UPDATE,DELETE ON xaciona.{} TO xaciona_app")
                          .format(sql.Identifier(table)))
