@@ -66,6 +66,9 @@ def make_evidence(root):
     for phase in PHASES:
         report = dict(reports[phase], **{TIME_FIELDS[phase]: STAMP})
         if phase == "PG-9.5":
+            report["provenance"] = {"git_commit": "a" * 40, "working_tree_clean": True,
+                                    "database": "load_test", "postgresql_version": "18.7",
+                                    "system_identifier": "654321"}
             report["workload"]["operations"] = {k: {"count": 1, "errors": 0} for k in
                 ("login", "logout", "sessions", "account", "direct_delivery", "group_fanout", "upload_complete",
                  "download", "poll_create", "poll_vote", "security_verify", "reconnect")}
@@ -235,3 +238,35 @@ def test_load_evidence_cannot_claim_another_identity_or_production_acceptance(tm
     path.write_text(json.dumps(report), encoding="utf-8")
     entry["sha256"] = entry["approval"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     assert blocker in assess(manifest, tmp_path, now=NOW, consolidate=True)["blockers"]
+
+
+@pytest.mark.parametrize("field", ["git_commit", "working_tree_clean", "database",
+                                    "postgresql_version", "system_identifier"])
+def test_pg95_rejects_each_missing_provenance_field(tmp_path, field):
+    manifest = make_evidence(tmp_path)
+    entry = manifest["evidence"]["PG-9.5"]
+    path = tmp_path / entry["file"]
+    report = json.loads(path.read_text(encoding="utf-8"))
+    del report["provenance"][field]
+    path.write_text(json.dumps(report), encoding="utf-8")
+    entry["sha256"] = entry["approval"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert "PG-9.5:provenance_missing_invalid_or_dirty" in assess(manifest, tmp_path, now=NOW)["blockers"]
+
+
+@pytest.mark.parametrize("field,value,blocker", [
+    ("working_tree_clean", False, "provenance_missing_invalid_or_dirty"),
+    ("working_tree_clean", "true", "provenance_missing_invalid_or_dirty"),
+    ("git_commit", "HEAD", "provenance_missing_invalid_or_dirty"),
+    ("postgresql_version", "17.9", "provenance_missing_invalid_or_dirty"),
+    ("database", "different_test", "native_identity_mismatch"),
+    ("system_identifier", "987654", "native_identity_mismatch"),
+])
+def test_pg95_rejects_invalid_or_mismatched_provenance(tmp_path, field, value, blocker):
+    manifest = make_evidence(tmp_path)
+    entry = manifest["evidence"]["PG-9.5"]
+    path = tmp_path / entry["file"]
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report["provenance"][field] = value
+    path.write_text(json.dumps(report), encoding="utf-8")
+    entry["sha256"] = entry["approval"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert "PG-9.5:" + blocker in assess(manifest, tmp_path, now=NOW)["blockers"]

@@ -20,6 +20,7 @@ import threading
 import time
 
 from scripts.database.pg95_disposable import ROOT, clean_environment, command, private_cluster
+from scripts.database.pg95_provenance import database_provenance, finish_git_provenance, git_snapshot
 from scripts.database.pg95_workload import run_workload, WorkloadFailure
 
 
@@ -186,8 +187,14 @@ def run(pg_bin, openssl, workers, seconds):
     report = {"phase": "PG-9.5", "status": "failed", "workers": workers,
               "requested_seconds": seconds, "production_acceptance": False}
     stage = "provision"
+    git_start = None
     try:
+        stage = "git_provenance"
+        git_start = git_snapshot()
+        stage = "provision"
         with private_cluster(pg_bin, openssl, workers) as (env, identity):
+            stage = "database_provenance"
+            report["provenance"] = database_provenance(identity)
             stage = "application_start"
             with application(env, identity["database"]) as (proc, port, nonce):
                 url = f"http://127.0.0.1:{port}"
@@ -255,6 +262,9 @@ def run(pg_bin, openssl, workers, seconds):
                 "initdb failed (exit 1)", "Private application exited before readiness",
                 "Private application readiness timed out", "Pool saturation did not recover as expected"}:
             report["detail"] = str(exc)
+    finally:
+        if git_start is not None:
+            report.setdefault("provenance", {}).update(finish_git_provenance(git_start))
     return report
 
 

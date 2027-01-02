@@ -22,6 +22,7 @@ TIME_FIELDS = {"PG-9.1": "generated_at_utc", "PG-9.2": "generated_at",
                "PG-9.3": "generated_at", "PG-9.4": "generated_at_utc",
                "PG-9.5": "timestamp_utc", "OA6": "generated_utc"}
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+GIT_COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 STAGING_DATABASE = re.compile(r"xaciona_pg[a-z0-9_]*_test\Z")
 
 
@@ -39,6 +40,19 @@ def _time(value):
 
 def _present(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def _pg95_provenance_valid(report):
+    provenance = _object(report.get("provenance"))
+    commit = provenance.get("git_commit")
+    database = provenance.get("database")
+    version = provenance.get("postgresql_version")
+    system_id = provenance.get("system_identifier")
+    return (isinstance(commit, str) and bool(GIT_COMMIT.fullmatch(commit)) and bool(commit.strip("0"))
+            and provenance.get("working_tree_clean") is True
+            and isinstance(database, str) and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*_test", database))
+            and isinstance(version, str) and bool(re.fullmatch(r"18(?:\.\d+)?(?: [^\r\n]+)?", version))
+            and isinstance(system_id, str) and bool(re.fullmatch(r"[1-9][0-9]*", system_id)))
 
 
 def _identity_valid(phase, identity, target):
@@ -207,9 +221,13 @@ def assess(manifest: dict, root: Path, *, now: datetime | None = None, consolida
         stamp = _time(report.get(TIME_FIELDS[phase]))
         age = entry.get("max_age_seconds")
         native_target = _object(report.get("target"))
-        if (phase in {"PG-9.2", "PG-9.3"} and native_target.get("database") != identity["database"]
+        if phase == "PG-9.5" and not _pg95_provenance_valid(report):
+            issues.append(phase + ":provenance_missing_invalid_or_dirty")
+        elif (phase in {"PG-9.2", "PG-9.3"} and native_target.get("database") != identity["database"]
                 or phase == "PG-9.5" and native_target.get("database") is not None
                 and native_target["database"] != identity["database"]
+                or phase == "PG-9.5" and (report["provenance"]["database"] != identity["database"]
+                    or report["provenance"]["system_identifier"] != identity["system_identifier"])
                 or native_target.get("system_identifier") is not None
                 and native_target["system_identifier"] != identity["system_identifier"]):
             issues.append(phase + ":native_identity_mismatch")
