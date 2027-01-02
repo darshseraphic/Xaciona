@@ -13,7 +13,7 @@ monitor currently reports local socket counts.
 
 An opt-in Redis Pub/Sub channel carries event kinds and identifiers only.
 Workers ignore their own publications and deduplicate event IDs. The existing
-post-commit notification sites publish after local handling. Receivers resolve
+post-commit notification sites publish alongside local handling. Receivers resolve
 messages and current membership from the database, validate each socket's
 session and account, and apply the existing privacy and direct-message block
 rules before enqueueing. Other notifications carry identifiers for a fresh

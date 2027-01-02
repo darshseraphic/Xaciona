@@ -59,3 +59,21 @@ def test_notifications_contain_only_identifiers_and_chunk_recipients():
         assert "private content" not in json.dumps(published)
 
     asyncio.run(exercise())
+
+
+def test_publication_does_not_wait_for_local_resolution():
+    async def exercise():
+        bus = WebSocketBus()
+        published = asyncio.Event()
+
+        async def deliver(event):
+            await published.wait()
+
+        async def publish(event):
+            published.set()
+
+        bus.deliver, bus.publish = deliver, publish
+        await asyncio.wait_for(bus.notify([1], {"type": "groups_changed"}), timeout=2)
+        assert published.is_set()
+
+    asyncio.run(exercise())

@@ -255,8 +255,9 @@ class WebSocketBus:
         chunks = [None] if users is None else (users[i:i+500] for i in range(0, len(users), 500))
         for chunk in chunks:
             notification = dict(event, users=chunk)
-            await self.deliver(notification)
-            await self.publish(notification)
+            # The caller has committed. Remote workers can resolve immediately
+            # while this worker independently resolves its local recipients.
+            await asyncio.gather(self.deliver(notification), self.publish(notification))
 
     async def receive(self, raw):
         if not isinstance(raw, str) or len(raw) > 1_000_000:
